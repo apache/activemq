@@ -46,9 +46,11 @@ import org.apache.activemq.command.SessionId;
 import org.apache.activemq.command.SubscriptionInfo;
 import org.apache.activemq.store.NoLocalSubscriptionAware;
 import org.apache.activemq.store.PersistenceAdapter;
+import org.apache.activemq.store.SharedSubscriptionAware;
 import org.apache.activemq.store.TopicMessageStore;
 import org.apache.activemq.thread.TaskRunnerFactory;
 import org.apache.activemq.usage.SystemUsage;
+import org.apache.activemq.util.JMSExceptionSupport;
 import org.apache.activemq.util.LongSequenceGenerator;
 import org.apache.activemq.util.SubscriptionKey;
 import org.slf4j.Logger;
@@ -729,14 +731,32 @@ public class TopicRegion extends AbstractRegion {
     }
 
     /**
-     * The shared flag of a durable subscription is only written to the store
-     * from OpenWire v13. An older store version would bring the subscription
-     * back as an ordinary durable subscription after a restart.
+     * A shared durable subscription is only allowed where the store can
+     * record that it is shared. Otherwise it would come back as an ordinary
+     * durable subscription after a restart. An adapter that implements
+     * {@link SharedSubscriptionAware} says so itself. Any other adapter stores
+     * the SubscriptionInfo with its wire format, which carries the shared flag
+     * from OpenWire v13.
      */
     private void checkStoreKeepsSharedFlag(ConsumerInfo info) throws JMSException {
         final BrokerService brokerService = broker.getBrokerService();
-        if (brokerService.isPersistent()
-                && brokerService.getStoreOpenWireVersion() < CommandTypes.PROTOCOL_VERSION_SHARED_SUBSCRIPTION) {
+        if (!brokerService.isPersistent()) {
+            return;
+        }
+        final PersistenceAdapter adapter;
+        try {
+            adapter = brokerService.getPersistenceAdapter();
+        } catch (IOException e) {
+            throw JMSExceptionSupport.create(e);
+        }
+        if (adapter instanceof SharedSubscriptionAware) {
+            if (!((SharedSubscriptionAware) adapter).isPersistShared()) {
+                throw new JMSException("Cannot create shared durable subscription '" + info.getSubscriptionName()
+                        + "': the persistence adapter " + adapter + " cannot record that a subscription is shared");
+            }
+            return;
+        }
+        if (brokerService.getStoreOpenWireVersion() < CommandTypes.PROTOCOL_VERSION_SHARED_SUBSCRIPTION) {
             throw new JMSException("Cannot create shared durable subscription '" + info.getSubscriptionName()
                     + "': it requires storeOpenWireVersion " + CommandTypes.PROTOCOL_VERSION_SHARED_SUBSCRIPTION
                     + " or higher but the store uses version " + brokerService.getStoreOpenWireVersion());

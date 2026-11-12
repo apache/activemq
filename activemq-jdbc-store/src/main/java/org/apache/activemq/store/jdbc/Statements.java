@@ -24,6 +24,12 @@ package org.apache.activemq.store.jdbc;
  */
 public class Statements {
 
+    /**
+     * Optional column of the durable subscription table that marks a shared
+     * subscription: 1 when shared, 0 or NULL otherwise.
+     */
+    public static final String SHARED_SUBSCRIPTION_COLUMN = "SUB_SHARED";
+
     protected String messageTableName = "ACTIVEMQ_MSGS";
     protected String durableSubAcksTableName = "ACTIVEMQ_ACKS";
     protected String lockTableName = "ACTIVEMQ_LOCK";
@@ -48,6 +54,10 @@ public class Statements {
     private String createDurableSubStatement;
     private String findDurableSubStatement;
     private String findAllDurableSubsStatement;
+    private String findDurableSubWithSharedStatement;
+    private String findAllDurableSubsWithSharedStatement;
+    private String updateDurableSubSharedStatement;
+    private String findSharedSubscriptionColumnStatement;
     private String updateLastPriorityAckRowOfDurableSubStatement;
     private String deleteSubscriptionStatement;
     private String findAllDurableSubMessagesStatement;
@@ -116,7 +126,9 @@ public class Statements {
                 "ALTER TABLE " + getFullAckTableName() + " ADD PRIMARY KEY (CONTAINER, CLIENT_ID, SUB_NAME, PRIORITY)",
                 "CREATE INDEX " + getFullMessageTableName() + "_XIDX ON " + getFullMessageTableName() + " (XID)",
                 "CREATE INDEX " + getFullAckTableName() + "_XIDX ON " + getFullAckTableName() + " (XID)",
-                "CREATE INDEX " + getFullMessageTableName() + "_IIDX ON " + getFullMessageTableName() + " (ID ASC, XID, CONTAINER)"
+                "CREATE INDEX " + getFullMessageTableName() + "_IIDX ON " + getFullMessageTableName() + " (ID ASC, XID, CONTAINER)",
+                // optional: without it shared durable subscriptions are refused and everything else works as before
+                "ALTER TABLE " + getFullAckTableName() + " ADD " + SHARED_SUBSCRIPTION_COLUMN + " " + sequenceDataType
             };
         }
         getCreateLockSchemaStatements();
@@ -280,6 +292,52 @@ public class Statements {
                                           + getFullAckTableName() + " WHERE CONTAINER=? AND PRIORITY=0";
         }
         return findAllDurableSubsStatement;
+    }
+
+    /**
+     * As {@link #getFindDurableSubStatement()} with the optional shared
+     * subscription column added. Only used when that column exists.
+     */
+    public String getFindDurableSubWithSharedStatement() {
+        if (findDurableSubWithSharedStatement == null) {
+            findDurableSubWithSharedStatement = "SELECT SELECTOR, SUB_DEST, " + SHARED_SUBSCRIPTION_COLUMN + " FROM "
+                                      + getFullAckTableName()
+                                      + " WHERE CONTAINER=? AND CLIENT_ID=? AND SUB_NAME=?";
+        }
+        return findDurableSubWithSharedStatement;
+    }
+
+    /**
+     * As {@link #getFindAllDurableSubsStatement()} with the optional shared
+     * subscription column added. Only used when that column exists.
+     */
+    public String getFindAllDurableSubsWithSharedStatement() {
+        if (findAllDurableSubsWithSharedStatement == null) {
+            findAllDurableSubsWithSharedStatement = "SELECT SELECTOR, SUB_NAME, CLIENT_ID, SUB_DEST, "
+                                          + SHARED_SUBSCRIPTION_COLUMN + " FROM "
+                                          + getFullAckTableName() + " WHERE CONTAINER=? AND PRIORITY=0";
+        }
+        return findAllDurableSubsWithSharedStatement;
+    }
+
+    public String getUpdateDurableSubSharedStatement() {
+        if (updateDurableSubSharedStatement == null) {
+            updateDurableSubSharedStatement = "UPDATE " + getFullAckTableName() + " SET " + SHARED_SUBSCRIPTION_COLUMN + "=?"
+                                      + " WHERE CONTAINER=? AND CLIENT_ID=? AND SUB_NAME=?";
+        }
+        return updateDurableSubSharedStatement;
+    }
+
+    /**
+     * A query that returns no rows and only succeeds when the optional shared
+     * subscription column exists.
+     */
+    public String getFindSharedSubscriptionColumnStatement() {
+        if (findSharedSubscriptionColumnStatement == null) {
+            findSharedSubscriptionColumnStatement = "SELECT " + SHARED_SUBSCRIPTION_COLUMN + " FROM "
+                                      + getFullAckTableName() + " WHERE 1=0";
+        }
+        return findSharedSubscriptionColumnStatement;
     }
 
     public String getUpdateLastPriorityAckRowOfDurableSubStatement() {
@@ -810,6 +868,22 @@ public class Statements {
 
     public void setFindAllDurableSubsStatement(String findAllDurableSubsStatment) {
         this.findAllDurableSubsStatement = findAllDurableSubsStatment;
+    }
+
+    public void setFindDurableSubWithSharedStatement(String findDurableSubWithSharedStatement) {
+        this.findDurableSubWithSharedStatement = findDurableSubWithSharedStatement;
+    }
+
+    public void setFindAllDurableSubsWithSharedStatement(String findAllDurableSubsWithSharedStatement) {
+        this.findAllDurableSubsWithSharedStatement = findAllDurableSubsWithSharedStatement;
+    }
+
+    public void setUpdateDurableSubSharedStatement(String updateDurableSubSharedStatement) {
+        this.updateDurableSubSharedStatement = updateDurableSubSharedStatement;
+    }
+
+    public void setFindSharedSubscriptionColumnStatement(String findSharedSubscriptionColumnStatement) {
+        this.findSharedSubscriptionColumnStatement = findSharedSubscriptionColumnStatement;
     }
 
     public void setFindAllMessagesStatement(String findAllMessagesStatment) {

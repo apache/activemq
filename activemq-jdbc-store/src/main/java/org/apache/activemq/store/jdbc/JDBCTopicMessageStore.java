@@ -353,6 +353,27 @@ public class JDBCTopicMessageStore extends JDBCMessageStore implements TopicMess
         TransactionContext c = persistenceAdapter.getTransactionContext();
         try {
             c = persistenceAdapter.getTransactionContext();
+            if (adapter instanceof SharedSubscriptionJDBCAdapter
+                    && ((SharedSubscriptionJDBCAdapter) adapter).doCheckSharedSubscriptionColumn(c)) {
+                final SharedSubscriptionJDBCAdapter sharedAdapter = (SharedSubscriptionJDBCAdapter) adapter;
+                final SubscriptionInfo existing = adapter.doGetSubscriberEntry(c, destination,
+                        subscriptionInfo.getClientId(), subscriptionInfo.getSubscriptionName());
+                if (existing != null) {
+                    // Only the shared flag of an existing subscription changes. Its
+                    // position, and so the messages waiting for it, stays as it is.
+                    if (existing.isShared() != subscriptionInfo.isShared()) {
+                        sharedAdapter.doSetSubscriptionShared(c, destination, subscriptionInfo.getClientId(),
+                                subscriptionInfo.getSubscriptionName(), subscriptionInfo.isShared());
+                    }
+                    return;
+                }
+                adapter.doSetSubscriberEntry(c, subscriptionInfo, retroactive, isPrioritizedMessages());
+                if (subscriptionInfo.isShared()) {
+                    sharedAdapter.doSetSubscriptionShared(c, destination, subscriptionInfo.getClientId(),
+                            subscriptionInfo.getSubscriptionName(), true);
+                }
+                return;
+            }
             adapter.doSetSubscriberEntry(c, subscriptionInfo, retroactive, isPrioritizedMessages());
         } catch (SQLException e) {
             JDBCPersistenceAdapter.log("JDBC Failure: ", e);
