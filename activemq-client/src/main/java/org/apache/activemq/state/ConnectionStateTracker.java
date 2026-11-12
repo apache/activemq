@@ -29,6 +29,7 @@ import jakarta.jms.TransactionRolledBackException;
 import javax.transaction.xa.XAResource;
 
 import org.apache.activemq.command.Command;
+import org.apache.activemq.command.CommandTypes;
 import org.apache.activemq.command.ConnectionId;
 import org.apache.activemq.command.ConnectionInfo;
 import org.apache.activemq.command.ConsumerControl;
@@ -44,9 +45,11 @@ import org.apache.activemq.command.ProducerInfo;
 import org.apache.activemq.command.Response;
 import org.apache.activemq.command.SessionId;
 import org.apache.activemq.command.SessionInfo;
+import org.apache.activemq.command.SharedConsumerInfo;
 import org.apache.activemq.command.TransactionInfo;
 import org.apache.activemq.transport.Transport;
 import org.apache.activemq.util.IOExceptionSupport;
+import org.apache.activemq.wireformat.WireFormat;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -193,6 +196,9 @@ public class ConnectionStateTracker extends CommandVisitorAdapter {
     }
 
     public void restore(Transport transport) throws IOException {
+        if (restoreSessions && restoreConsumers) {
+            checkSharedSubscriptionSupport(transport);
+        }
         // Restore the connections.
         for (Iterator<ConnectionState> iter = connectionStates.values().iterator(); iter.hasNext();) {
             ConnectionState connectionState = iter.next();
@@ -297,6 +303,34 @@ public class ConnectionStateTracker extends CommandVisitorAdapter {
 
             if (restoreConsumers) {
                 restoreConsumers(transport, sessionState);
+            }
+        }
+    }
+
+    /**
+     * A shared consumer replayed over a wire format older than OpenWire v13
+     * loses its shared flags, and the broker would create an ordinary durable
+     * subscription for it. Checked before anything is sent, so the broker is
+     * left untouched and failover moves on to the next one.
+     */
+    private void checkSharedSubscriptionSupport(Transport transport) throws IOException {
+        final WireFormat wireFormat = transport.getWireFormat();
+        if (wireFormat == null || wireFormat.getVersion() >= CommandTypes.PROTOCOL_VERSION_SHARED_SUBSCRIPTION) {
+            return;
+        }
+        for (ConnectionState connectionState : connectionStates.values()) {
+            for (SessionState sessionState : connectionState.getSessionStates()) {
+                for (ConsumerState consumerState : sessionState.getConsumerStates()) {
+                    final ConsumerInfo info = consumerState.getInfo();
+                    if (info instanceof SharedConsumerInfo && ((SharedConsumerInfo) info).isShared()) {
+                        final String reason = "Cannot restore shared subscription '" + info.getSubscriptionName()
+                            + "' over " + transport + ": it requires OpenWire version "
+                            + CommandTypes.PROTOCOL_VERSION_SHARED_SUBSCRIPTION + " but version "
+                            + wireFormat.getVersion() + " was negotiated";
+                        LOG.warn(reason);
+                        throw new IOException(reason);
+                    }
+                }
             }
         }
     }

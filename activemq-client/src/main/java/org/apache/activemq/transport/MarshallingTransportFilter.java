@@ -43,5 +43,15 @@ public class MarshallingTransportFilter extends TransportFilter {
             getTransportListener().onException(e);
         }
     }
+
+    /**
+     * The transport underneath passes commands by reference and reports no
+     * wire format, but every command sent through this filter is marshalled
+     * with the local one.
+     */
+    @Override
+    public WireFormat getWireFormat() {
+        return localWireFormat;
+    }
     
 }

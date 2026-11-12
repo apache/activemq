@@ -32,6 +32,8 @@ import org.apache.activemq.command.ConsumerInfo;
 import org.apache.activemq.command.Response;
 import org.apache.activemq.command.SessionId;
 import org.apache.activemq.command.SharedConsumerInfo;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Session extension that implements JMS 3.1 shared topic subscriptions.
@@ -42,6 +44,8 @@ import org.apache.activemq.command.SharedConsumerInfo;
  * a {@link SharedConsumerInfo} before it reaches the broker.
  */
 public class SharedTopicSession extends ActiveMQSession {
+
+    private static final Logger LOG = LoggerFactory.getLogger(SharedTopicSession.class);
 
     private Boolean pendingSharedDurable;
 
@@ -93,6 +97,7 @@ public class SharedTopicSession extends ActiveMQSession {
 
     private MessageConsumer createSharedMessageConsumer(Topic topic, String name,
             String messageSelector, boolean durable) throws JMSException {
+        connection.checkSharedSubscriptionSupport();
         ActiveMQPrefetchPolicy prefetchPolicy = connection.getPrefetchPolicy();
         int prefetch;
         if (durable) {
@@ -106,12 +111,37 @@ public class SharedTopicSession extends ActiveMQSession {
         ActiveMQDestination dest = ActiveMQMessageTransformation.transformDestination(topic);
 
         pendingSharedDurable = durable;
+        final ActiveMQMessageConsumer consumer;
         try {
-            return new ActiveMQMessageConsumer(this, getNextConsumerId(), dest, name,
+            consumer = new ActiveMQMessageConsumer(this, getNextConsumerId(), dest, name,
                     messageSelector, prefetch, maxPendingLimit, false, false,
                     isAsyncDispatch(), null);
         } finally {
             pendingSharedDurable = null;
+        }
+        // A failover reconnect while the consumer was being created can land
+        // it on a broker with an older wire format than the one checked above.
+        try {
+            connection.checkSharedSubscriptionSupport();
+        } catch (UnsupportedOperationException e) {
+            removeUnsupportedConsumer(consumer, name);
+            throw e;
+        }
+        return consumer;
+    }
+
+    /**
+     * Over an older wire format the broker registered the consumer as an
+     * ordinary durable subscriber under this connection's client id. Remove
+     * both the consumer and that subscription so nothing is left behind.
+     */
+    private void removeUnsupportedConsumer(ActiveMQMessageConsumer consumer, String name) {
+        try {
+            consumer.close();
+            connection.unsubscribe(name);
+        } catch (JMSException | RuntimeException e) {
+            LOG.warn("Could not remove subscription '{}' created over a connection that does not support"
+                    + " shared subscriptions", name, e);
         }
     }
 

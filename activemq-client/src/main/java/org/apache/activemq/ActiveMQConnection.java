@@ -108,6 +108,7 @@ import org.apache.activemq.util.JMSExceptionSupport;
 import org.apache.activemq.util.LongSequenceGenerator;
 import org.apache.activemq.util.ServiceSupport;
 import org.apache.activemq.util.ThreadPoolUtils;
+import org.apache.activemq.wireformat.WireFormat;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -209,6 +210,8 @@ public class ActiveMQConnection implements Connection, TopicConnection, QueueCon
     // Assume that protocol is the latest. Change to the actual protocol
     // version when a WireFormatInfo is received.
     private final AtomicInteger protocolVersion = new AtomicInteger(CommandTypes.PROTOCOL_VERSION);
+    // set once the peer's WireFormatInfo has been received
+    private volatile boolean wireFormatNegotiated;
     private final AtomicLong maxFrameSize = new AtomicLong(Long.MAX_VALUE);
     private final long timeCreated;
     private final ConnectionAudit connectionAudit = new ConnectionAudit();
@@ -2080,6 +2083,7 @@ public class ActiveMQConnection implements Connection, TopicConnection, QueueCon
 
     protected void onWireFormatInfo(WireFormatInfo info) {
         protocolVersion.set(info.getVersion());
+        wireFormatNegotiated = true;
 
         long tmpMaxFrameSize = 0;
         try {
@@ -2463,6 +2467,36 @@ public class ActiveMQConnection implements Connection, TopicConnection, QueueCon
 
     public int getProtocolVersion() {
         return protocolVersion.get();
+    }
+
+    /**
+     * The shared subscription flags only exist on the wire from OpenWire v13.
+     * An older wire format drops them, and the broker would then create an
+     * ordinary durable subscription instead of a shared one, so the shared
+     * subscription methods must not run over it. A transport that hands
+     * commands over by reference, as the vm transport does unless it is asked
+     * to marshal, has no wire format and carries the flags intact.
+     *
+     * @throws UnsupportedOperationException if this connection cannot carry
+     *         the shared subscription flags to the broker
+     */
+    void checkSharedSubscriptionSupport() {
+        final int version;
+        if (wireFormatNegotiated) {
+            version = protocolVersion.get();
+        } else {
+            final WireFormat wireFormat = transport.getWireFormat();
+            if (wireFormat == null) {
+                return;
+            }
+            version = wireFormat.getVersion();
+        }
+        if (version < CommandTypes.PROTOCOL_VERSION_SHARED_SUBSCRIPTION) {
+            throw new UnsupportedOperationException("Shared subscriptions require OpenWire version "
+                + CommandTypes.PROTOCOL_VERSION_SHARED_SUBSCRIPTION + " but this connection uses version " + version
+                + ". Set wireFormat.version=" + CommandTypes.PROTOCOL_VERSION_SHARED_SUBSCRIPTION
+                + " on the client URL and on the broker transport connector.");
+        }
     }
 
     public int getProducerWindowSize() {
