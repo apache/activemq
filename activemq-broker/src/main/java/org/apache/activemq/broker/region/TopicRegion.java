@@ -31,10 +31,13 @@ import java.util.concurrent.ConcurrentMap;
 import jakarta.jms.InvalidDestinationException;
 import jakarta.jms.JMSException;
 
+import org.apache.activemq.ActiveMQErrorCode;
 import org.apache.activemq.advisory.AdvisorySupport;
+import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.ConnectionContext;
 import org.apache.activemq.broker.region.policy.PolicyEntry;
 import org.apache.activemq.command.ActiveMQDestination;
+import org.apache.activemq.command.CommandTypes;
 import org.apache.activemq.command.ConnectionId;
 import org.apache.activemq.command.ConsumerId;
 import org.apache.activemq.command.ConsumerInfo;
@@ -60,6 +63,13 @@ public class TopicRegion extends AbstractRegion {
     private final LongSequenceGenerator recoveredDurableSubIdGenerator = new LongSequenceGenerator();
     private final SessionId recoveredDurableSubSessionId = new SessionId(new ConnectionId("OFFLINE"), recoveredDurableSubIdGenerator.getNextSequenceId());
     private boolean keepDurableSubsActive;
+
+    // Shared subscriptions, where the consumers of one subscription name share
+    // its messages. A shared durable subscription is also in durableSubscriptions.
+    private final ConcurrentMap<SubscriptionKey, SharedDurableTopicSubscription> sharedDurableSubs = new ConcurrentHashMap<>();
+    private final ConcurrentMap<SubscriptionKey, SharedTopicSubscription> sharedNonDurableSubs = new ConcurrentHashMap<>();
+    private final ConcurrentMap<ConsumerId, SubscriptionKey> consumerToSharedKey = new ConcurrentHashMap<>();
+    private boolean topicSubscriptionConversionEnabled;
 
     private Timer cleanupTimer;
     private TimerTask cleanupTask;
@@ -113,6 +123,73 @@ public class TopicRegion extends AbstractRegion {
 
     @Override
     public Subscription addConsumer(ConnectionContext context, ConsumerInfo info) throws Exception {
+        // a consumer forwarded by a network bridge is never joined to a shared subscription here
+        if (!info.isShared() || !info.getNetworkConsumerIds().isEmpty()) {
+            if (info.isDurable() && !sharedDurableSubs.isEmpty()) {
+                checkUnsharedToSharedConflict(context, info);
+            }
+            return doAddConsumer(context, info);
+        }
+
+        if (info.getSubscriptionName() == null || info.getSubscriptionName().isEmpty()) {
+            throw new JMSException("Shared subscription name cannot be null or empty",
+                    ActiveMQErrorCode.INVALID_SUBSCRIPTION_NAME);
+        }
+        final SubscriptionKey sharedKey = sharedKey(effectiveClientId(context, info), info.getSubscriptionName());
+        if (info.isDurable()) {
+            return addSharedDurableConsumer(context, info, sharedKey);
+        } else {
+            return addSharedNonDurableConsumer(context, info, sharedKey);
+        }
+    }
+
+    private Subscription addSharedDurableConsumer(ConnectionContext context, ConsumerInfo info,
+            SubscriptionKey sharedKey) throws Exception {
+        normalizeClientId(context);
+
+        SharedDurableTopicSubscription existing = sharedDurableSubs.get(sharedKey);
+        if (existing != null) {
+            validateSharedSubscriptionMatch(info, existing.getConsumerInfo());
+            existing.addConsumer(context, info);
+            subscriptions.put(info.getConsumerId(), existing);
+            consumerToSharedKey.put(info.getConsumerId(), sharedKey);
+            if (!existing.isActive()) {
+                existing.activate(usageManager, context, info, broker);
+                onSharedDurableReactivated(context, existing);
+            }
+            LOG.debug("Consumer {} joined shared durable subscription '{}'", info.getConsumerId(), sharedKey);
+            return existing;
+        }
+
+        checkSharedToUnsharedConflict(context, info);
+        checkStoreKeepsSharedFlag(info);
+        LOG.debug("Consumer {} creating new shared durable subscription '{}'", info.getConsumerId(), sharedKey);
+        Subscription sub = doAddConsumer(context, info);
+        consumerToSharedKey.put(info.getConsumerId(), sharedKey);
+        persistSharedFlag(context, info);
+        return sub;
+    }
+
+    private Subscription addSharedNonDurableConsumer(ConnectionContext context, ConsumerInfo info,
+            SubscriptionKey sharedKey) throws Exception {
+        normalizeClientId(context);
+
+        SharedTopicSubscription existing = sharedNonDurableSubs.get(sharedKey);
+        if (existing != null) {
+            validateSharedSubscriptionMatch(info, existing.getConsumerInfo());
+            existing.addConsumer(context, info);
+            subscriptions.put(info.getConsumerId(), existing);
+            consumerToSharedKey.put(info.getConsumerId(), sharedKey);
+            LOG.debug("Consumer {} joined shared non-durable subscription '{}'", info.getConsumerId(), sharedKey);
+            return existing;
+        }
+
+        Subscription sub = doAddConsumer(context, info);
+        consumerToSharedKey.put(info.getConsumerId(), sharedKey);
+        return sub;
+    }
+
+    private Subscription doAddConsumer(ConnectionContext context, ConsumerInfo info) throws Exception {
         if (info.isDurable()) {
             if (broker.getBrokerService().isRejectDurableConsumers()) {
                 throw new JMSException("Durable Consumers are not allowed");
@@ -208,6 +285,62 @@ public class TopicRegion extends AbstractRegion {
 
     @Override
     public void removeConsumer(ConnectionContext context, ConsumerInfo info) throws Exception {
+        final SubscriptionKey sharedKey = consumerToSharedKey.remove(info.getConsumerId());
+        if (sharedKey == null) {
+            doRemoveConsumer(context, info);
+        } else if (info.isDurable()) {
+            removeSharedDurableConsumer(context, info, sharedKey);
+        } else {
+            removeSharedNonDurableConsumer(context, info, sharedKey);
+        }
+    }
+
+    private void removeSharedDurableConsumer(ConnectionContext context, ConsumerInfo info,
+            SubscriptionKey sharedKey) throws Exception {
+        SharedDurableTopicSubscription sub = sharedDurableSubs.get(sharedKey);
+        if (sub == null) {
+            doRemoveConsumer(context, info);
+            return;
+        }
+
+        subscriptions.remove(info.getConsumerId());
+        sub.removeConsumer(info.getConsumerId());
+        LOG.debug("Consumer {} left shared durable subscription '{}', {} remaining",
+                info.getConsumerId(), sharedKey, sub.getConsumerCount());
+
+        if (!sub.hasConsumers()) {
+            sub.deactivate(keepDurableSubsActive, info.getLastDeliveredSequenceId());
+        }
+    }
+
+    private void removeSharedNonDurableConsumer(ConnectionContext context, ConsumerInfo info,
+            SubscriptionKey sharedKey) throws Exception {
+        SharedTopicSubscription sub = sharedNonDurableSubs.get(sharedKey);
+        if (sub == null) {
+            doRemoveConsumer(context, info);
+            return;
+        }
+
+        subscriptions.remove(info.getConsumerId());
+        sub.removeConsumer(info.getConsumerId());
+
+        // a shared non-durable subscription goes away with its last consumer
+        if (!sub.hasConsumers()) {
+            sharedNonDurableSubs.remove(sharedKey);
+            destinationsLock.readLock().lock();
+            try {
+                for (Destination dest : (Set<Destination>) destinationMap.unsynchronizedGet(info.getDestination())) {
+                    dest.removeSubscription(context, sub, info.getLastDeliveredSequenceId());
+                }
+            } finally {
+                destinationsLock.readLock().unlock();
+            }
+            onSharedNonDurableDestroyed(sub);
+            sub.destroy();
+        }
+    }
+
+    private void doRemoveConsumer(ConnectionContext context, ConsumerInfo info) throws Exception {
         if (info.isDurable()) {
             SubscriptionKey key = new SubscriptionKey(context.getClientId(), info.getSubscriptionName());
             DurableTopicSubscription sub = durableSubscriptions.get(key);
@@ -226,6 +359,57 @@ public class TopicRegion extends AbstractRegion {
 
     @Override
     public void removeSubscription(ConnectionContext context, RemoveSubscriptionInfo info) throws Exception {
+        if (sharedDurableSubs.isEmpty()) {
+            doRemoveSubscription(context, info);
+            return;
+        }
+
+        // a shared durable subscription is known by its name alone unless the
+        // application set a client id
+        SubscriptionKey sharedKey = sharedKey("", info.getSubscriptionName());
+        SharedDurableTopicSubscription sharedSub = sharedDurableSubs.get(sharedKey);
+        if (sharedSub == null && info.getClientId() != null) {
+            sharedKey = sharedKey(info.getClientId(), info.getSubscriptionName());
+            sharedSub = sharedDurableSubs.get(sharedKey);
+        }
+        if (sharedSub == null) {
+            doRemoveSubscription(context, info);
+            return;
+        }
+
+        if (sharedSub.isActive()) {
+            throw new JMSException("Shared durable consumer is in use", ActiveMQErrorCode.SUBSCRIPTION_IN_USE);
+        }
+
+        sharedDurableSubs.remove(sharedKey);
+
+        SubscriptionKey durableKey = null;
+        for (Map.Entry<SubscriptionKey, DurableTopicSubscription> entry : durableSubscriptions.entrySet()) {
+            if (entry.getValue() == sharedSub) {
+                durableKey = entry.getKey();
+                break;
+            }
+        }
+        if (durableKey != null) {
+            durableSubscriptions.remove(durableKey);
+            destinationsLock.readLock().lock();
+            try {
+                Set<Destination> dests = destinationMap.unsynchronizedGet(sharedSub.getConsumerInfo().getDestination());
+                if (dests != null) {
+                    for (Destination dest : dests) {
+                        if (dest instanceof Topic) {
+                            ((Topic) dest).deleteSubscription(context, durableKey);
+                        }
+                    }
+                }
+            } finally {
+                destinationsLock.readLock().unlock();
+            }
+        }
+        destroySubscription(sharedSub);
+    }
+
+    private void doRemoveSubscription(ConnectionContext context, RemoveSubscriptionInfo info) throws Exception {
         // clientId from connection context
         final String clientId = context.getClientId();
         SubscriptionKey key = new SubscriptionKey(clientId, info.getSubscriptionName());
@@ -320,6 +504,14 @@ public class TopicRegion extends AbstractRegion {
                 }
             }
         }
+        for (Subscription sub : rc) {
+            if (sub instanceof SharedDurableTopicSubscription) {
+                SharedDurableTopicSubscription sharedSub = (SharedDurableTopicSubscription) sub;
+                SubscriptionKey restoredKey = sharedSub.getSubscriptionKey();
+                sharedDurableSubs.putIfAbsent(sharedKey(restoredKey.getClientId(), restoredKey.getSubscriptionName()), sharedSub);
+                LOG.debug("Restored shared durable subscription '{}'", restoredKey);
+            }
+        }
         return rc;
     }
 
@@ -330,6 +522,10 @@ public class TopicRegion extends AbstractRegion {
         rc.setDestination(info.getSubscribedDestination());
         rc.setConsumerId(createConsumerId());
         rc.setNoLocal(info.isNoLocal());
+        if (info.isShared()) {
+            rc.setShared(true);
+            rc.setDurable(true);
+        }
         return rc;
     }
 
@@ -349,6 +545,12 @@ public class TopicRegion extends AbstractRegion {
     @Override
     protected Subscription createSubscription(ConnectionContext context, ConsumerInfo info) throws JMSException {
         ActiveMQDestination destination = info.getDestination();
+
+        if (info.isShared()) {
+            return info.isDurable()
+                ? createSharedDurableSubscription(context, info, destination)
+                : createSharedNonDurableSubscription(context, info, destination);
+        }
 
         if (info.isDurable()) {
             if (AdvisorySupport.isAdvisoryTopic(info.getDestination())) {
@@ -392,6 +594,196 @@ public class TopicRegion extends AbstractRegion {
             jmsEx.setLinkedException(e);
             throw jmsEx;
         }
+    }
+
+    private Subscription createSharedDurableSubscription(ConnectionContext context, ConsumerInfo info,
+            ActiveMQDestination destination) throws JMSException {
+        final SubscriptionKey sharedKey = sharedKey(effectiveClientId(context, info), info.getSubscriptionName());
+        final SubscriptionKey key = sharedKey(context.getClientId(), info.getSubscriptionName());
+
+        if (durableSubscriptions.containsKey(key)) {
+            throw new JMSException("Shared durable subscription is already active: " + info.getSubscriptionName(),
+                    ActiveMQErrorCode.SUBSCRIPTION_ALREADY_EXISTS);
+        }
+
+        SharedDurableTopicSubscription sub = new SharedDurableTopicSubscription(broker, usageManager, context, info,
+                keepDurableSubsActive);
+        if (destination != null && broker.getDestinationPolicy() != null) {
+            PolicyEntry entry = broker.getDestinationPolicy().getEntryFor(destination);
+            if (entry != null) {
+                entry.configure(broker, usageManager, sub);
+            }
+        }
+        durableSubscriptions.put(key, sub);
+        sharedDurableSubs.put(sharedKey, sub);
+        return sub;
+    }
+
+    private Subscription createSharedNonDurableSubscription(ConnectionContext context, ConsumerInfo info,
+            ActiveMQDestination destination) throws JMSException {
+        try {
+            final SubscriptionKey sharedKey = sharedKey(effectiveClientId(context, info), info.getSubscriptionName());
+            SharedTopicSubscription sub = new SharedTopicSubscription(broker, usageManager, context, info);
+            if (destination != null && broker.getDestinationPolicy() != null) {
+                PolicyEntry entry = broker.getDestinationPolicy().getEntryFor(destination);
+                if (entry != null) {
+                    entry.configurePrefetch(sub);
+                }
+            }
+            sharedNonDurableSubs.put(sharedKey, sub);
+            return sub;
+        } catch (Exception e) {
+            JMSException jmsEx = new JMSException("Couldn't create shared TopicSubscription");
+            jmsEx.setLinkedException(e);
+            throw jmsEx;
+        }
+    }
+
+    /**
+     * Records in the store that a durable subscription is shared, so it comes
+     * back as a shared subscription after a restart.
+     */
+    private void persistSharedFlag(ConnectionContext context, ConsumerInfo info) {
+        ActiveMQDestination destination = info.getDestination();
+        if (destination == null || destination.isPattern()) {
+            return;
+        }
+
+        destinationsLock.readLock().lock();
+        try {
+            Set<Destination> dests = destinationMap.unsynchronizedGet(destination);
+            if (dests != null) {
+                for (Destination dest : dests) {
+                    if (dest instanceof Topic) {
+                        TopicMessageStore store = (TopicMessageStore) dest.getMessageStore();
+                        if (store != null) {
+                            SubscriptionInfo subscriptionInfo = new SubscriptionInfo();
+                            subscriptionInfo.setClientId(context.getClientId());
+                            subscriptionInfo.setSubscriptionName(info.getSubscriptionName());
+                            subscriptionInfo.setSelector(info.getSelector());
+                            subscriptionInfo.setDestination(dest.getActiveMQDestination());
+                            subscriptionInfo.setSubscribedDestination(destination);
+                            subscriptionInfo.setNoLocal(info.isNoLocal());
+                            subscriptionInfo.setShared(true);
+                            store.addSubscription(subscriptionInfo, info.isRetroactive());
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            LOG.warn("Failed to persist shared flag for subscription '{}': {}", info.getSubscriptionName(), e.getMessage(), e);
+        } finally {
+            destinationsLock.readLock().unlock();
+        }
+    }
+
+    /**
+     * The shared flag of a durable subscription is only written to the store
+     * from OpenWire v13. An older store version would bring the subscription
+     * back as an ordinary durable subscription after a restart.
+     */
+    private void checkStoreKeepsSharedFlag(ConsumerInfo info) throws JMSException {
+        final BrokerService brokerService = broker.getBrokerService();
+        if (brokerService.isPersistent()
+                && brokerService.getStoreOpenWireVersion() < CommandTypes.PROTOCOL_VERSION_SHARED_SUBSCRIPTION) {
+            throw new JMSException("Cannot create shared durable subscription '" + info.getSubscriptionName()
+                    + "': it requires storeOpenWireVersion " + CommandTypes.PROTOCOL_VERSION_SHARED_SUBSCRIPTION
+                    + " or higher but the store uses version " + brokerService.getStoreOpenWireVersion());
+        }
+    }
+
+    // A shared durable subscription and an unshared one may not have the same
+    // name and client identifier.
+    private void checkSharedToUnsharedConflict(ConnectionContext context, ConsumerInfo info) throws JMSException {
+        SubscriptionKey key = sharedKey(context.getClientId(), info.getSubscriptionName());
+        DurableTopicSubscription existing = durableSubscriptions.get(key);
+        if (existing != null && !(existing instanceof SharedDurableTopicSubscription)) {
+            if (!topicSubscriptionConversionEnabled) {
+                throw new JMSException(
+                        "A shared durable subscription and an unshared durable subscription " +
+                        "may not have the same name and client identifier. " +
+                        "Subscription '" + info.getSubscriptionName() +
+                        "' exists as an unshared durable subscription.",
+                        ActiveMQErrorCode.SUBSCRIPTION_TYPE_CONFLICT);
+            }
+            LOG.warn("Converting unshared durable subscription '{}' to shared " +
+                    "(topicSubscriptionConversionEnabled=true)", info.getSubscriptionName());
+            durableSubscriptions.remove(key);
+        }
+    }
+
+    private void checkUnsharedToSharedConflict(ConnectionContext context, ConsumerInfo info) throws JMSException {
+        SubscriptionKey key = sharedKey(context.getClientId(), info.getSubscriptionName());
+        DurableTopicSubscription existing = durableSubscriptions.get(key);
+        if (existing instanceof SharedDurableTopicSubscription) {
+            if (!topicSubscriptionConversionEnabled) {
+                throw new JMSException(
+                        "A shared durable subscription and an unshared durable subscription " +
+                        "may not have the same name and client identifier. " +
+                        "Subscription '" + info.getSubscriptionName() +
+                        "' exists as a shared durable subscription.",
+                        ActiveMQErrorCode.SUBSCRIPTION_TYPE_CONFLICT);
+            }
+            LOG.warn("Converting shared durable subscription '{}' to unshared " +
+                    "(topicSubscriptionConversionEnabled=true)", info.getSubscriptionName());
+            sharedDurableSubs.remove(key);
+            durableSubscriptions.remove(key);
+        }
+    }
+
+    // A consumer may only join a shared subscription that has the same topic
+    // and selector. A different topic is an attempt to create a subscription
+    // under a name that is already in use.
+    private void validateSharedSubscriptionMatch(ConsumerInfo incoming, ConsumerInfo existing) throws JMSException {
+        if (existing.getDestination() != null && !existing.getDestination().equals(incoming.getDestination())) {
+            throw new JMSException(
+                    "Topic mismatch for shared subscription '" + incoming.getSubscriptionName() +
+                    "': existing='" + existing.getDestination() + "', incoming='" + incoming.getDestination() + "'",
+                    ActiveMQErrorCode.TOPIC_MISMATCH);
+        }
+        String incomingSelector = incoming.getSelector();
+        String existingSelector = existing.getSelector();
+        if (incomingSelector == null && existingSelector == null) {
+            return;
+        }
+        if (incomingSelector == null || !incomingSelector.equals(existingSelector)) {
+            throw new JMSException(
+                    "Selector mismatch for shared subscription '" + incoming.getSubscriptionName() +
+                    "': existing='" + existingSelector + "', incoming='" + incomingSelector + "'",
+                    ActiveMQErrorCode.SELECTOR_MISMATCH);
+        }
+    }
+
+    /**
+     * Called when a consumer joins a shared durable subscription that had no
+     * consumers.
+     */
+    protected void onSharedDurableReactivated(ConnectionContext context, Subscription sub) {
+    }
+
+    /**
+     * Called when the last consumer of a shared non-durable subscription has
+     * left and the subscription is about to be destroyed.
+     */
+    protected void onSharedNonDurableDestroyed(Subscription sub) {
+    }
+
+    private static SubscriptionKey sharedKey(String clientId, String subscriptionName) {
+        return new SubscriptionKey(clientId != null ? clientId : "", subscriptionName);
+    }
+
+    private static void normalizeClientId(ConnectionContext context) {
+        if (context.getClientId() == null) {
+            context.setClientId("");
+        }
+    }
+
+    // A shared subscription only belongs to a client id that the application set.
+    private static String effectiveClientId(ConnectionContext context, ConsumerInfo info) {
+        if (!info.isUserSpecifiedClientId()) {
+            return "";
+        }
+        return context.getClientId() != null ? context.getClientId() : "";
     }
 
     private boolean hasDurableSubChanged(ConsumerInfo info1, ConsumerInfo info2) throws IOException {
@@ -450,6 +842,19 @@ public class TopicRegion extends AbstractRegion {
 
     public void setKeepDurableSubsActive(boolean keepDurableSubsActive) {
         this.keepDurableSubsActive = keepDurableSubsActive;
+    }
+
+    public boolean isTopicSubscriptionConversionEnabled() {
+        return topicSubscriptionConversionEnabled;
+    }
+
+    /**
+     * Whether a durable subscription may change between shared and unshared
+     * when a consumer of the other kind asks for the same name and client
+     * identifier. When false, which is the default, that request is rejected.
+     */
+    public void setTopicSubscriptionConversionEnabled(boolean topicSubscriptionConversionEnabled) {
+        this.topicSubscriptionConversionEnabled = topicSubscriptionConversionEnabled;
     }
 
     public boolean durableSubscriptionExists(SubscriptionKey key) {

@@ -52,6 +52,16 @@ public class ManagedTopicRegion extends TopicRegion {
         super.destroySubscription(sub);
     }
 
+    @Override
+    protected void onSharedDurableReactivated(ConnectionContext context, Subscription sub) {
+        regionBroker.registerSubscription(context, sub);
+    }
+
+    @Override
+    protected void onSharedNonDurableDestroyed(Subscription sub) {
+        regionBroker.unregisterSubscription(sub);
+    }
+
     protected Destination createDestination(ConnectionContext context, ActiveMQDestination destination) throws Exception {
         Destination rc = super.createDestination(context, destination);
         regionBroker.register(destination, rc);

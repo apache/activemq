@@ -56,7 +56,7 @@ public class SharedDurableTopicSubscriptionTest {
     }
 
     /**
-     * Builds a subscription in the state SharedTopicRegion leaves it in for a
+     * Builds a subscription in the state TopicRegion leaves it in for a
      * newly created shared durable sub: constructed and activated.
      *
      * <p>Activation matters for any test that adds a second consumer.

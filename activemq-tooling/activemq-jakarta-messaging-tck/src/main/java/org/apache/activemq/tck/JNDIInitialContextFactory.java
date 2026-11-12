@@ -29,8 +29,7 @@ import javax.naming.NamingException;
 import javax.naming.spi.InitialContextFactory;
 
 import org.apache.activemq.ActiveMQPrefetchPolicy;
-import org.apache.activemq.broker.SharedTopicBrokerService;
-import org.apache.activemq.SharedTopicConnectionFactory;
+import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.BrokerPlugin;
 import org.apache.activemq.security.AuthenticationUser;
 import org.apache.activemq.security.SimpleAuthenticationPlugin;
@@ -52,7 +51,7 @@ public class JNDIInitialContextFactory implements InitialContextFactory {
 
     private static final String BROKER_URL = "vm://localhost";
 
-    private static volatile SharedTopicBrokerService broker;
+    private static volatile BrokerService broker;
     private static final Object BROKER_LOCK = new Object();
 
     private static final Set<String> QUEUE_NAMES = Set.of(
@@ -112,7 +111,7 @@ public class JNDIInitialContextFactory implements InitialContextFactory {
         // which reject a prefetch of 0.
         prefetchPolicy.setDurableTopicPrefetch(1);
         prefetchPolicy.setOptimizeDurableTopicPrefetch(1);
-        final ActiveMQConnectionFactory factory = new SharedTopicConnectionFactory(BROKER_URL);
+        final ActiveMQConnectionFactory factory = new ActiveMQConnectionFactory(BROKER_URL);
         factory.setPrefetchPolicy(prefetchPolicy);
         factory.setNestedMapAndListEnabled(false);
         // The TCK sends JDK types (e.g. StringBuffer) as ObjectMessage payloads.
@@ -154,7 +153,7 @@ public class JNDIInitialContextFactory implements InitialContextFactory {
                 return;
             }
             try {
-                final SharedTopicBrokerService bs = new SharedTopicBrokerService();
+                final BrokerService bs = new BrokerService();
                 bs.setBrokerName("localhost");
                 bs.setPersistent(false);
                 bs.setUseJmx(false);

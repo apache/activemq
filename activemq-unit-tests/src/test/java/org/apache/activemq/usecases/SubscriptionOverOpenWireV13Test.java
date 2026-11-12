@@ -27,8 +27,7 @@ import jakarta.jms.Session;
 import jakarta.jms.TextMessage;
 
 import org.apache.activemq.ActiveMQConnectionFactory;
-import org.apache.activemq.SharedTopicConnectionFactory;
-import org.apache.activemq.broker.SharedTopicBrokerService;
+import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.region.RegionBroker;
 import org.apache.activemq.broker.region.TopicRegion;
 import org.apache.activemq.util.Wait;
@@ -38,19 +37,19 @@ import org.junit.Test;
 
 /**
  * Topic subscribers that reach the broker over a TCP connection negotiated at
- * OpenWire v13, where every consumer is unmarshalled as a SharedConsumerInfo.
+ * OpenWire v13, where every consumer is unmarshalled as a ConsumerInfo.
  */
 public class SubscriptionOverOpenWireV13Test {
 
     private static final String TOPIC_NAME = "test.subscription.v13";
     private static final String V13 = "?wireFormat.version=13";
 
-    private SharedTopicBrokerService broker;
+    private BrokerService broker;
     private String url;
 
     @Before
     public void setUp() throws Exception {
-        broker = new SharedTopicBrokerService();
+        broker = new BrokerService();
         broker.setBrokerName("v13-subscriptions");
         broker.setPersistent(false);
         broker.setUseJmx(false);
@@ -100,7 +99,7 @@ public class SubscriptionOverOpenWireV13Test {
     // without a client id is a separate subscription, so each gets every message.
     @Test(timeout = 60000)
     public void testSharedDurableSubscriptionKeepsItsClientId() throws Exception {
-        final var factory = new SharedTopicConnectionFactory(url);
+        final var factory = new ActiveMQConnectionFactory(url);
 
         try (var identified = factory.createConnection(); var unidentified = factory.createConnection()) {
             identified.setClientID("client-1");

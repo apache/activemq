@@ -34,9 +34,11 @@ import jakarta.jms.Session;
 import jakarta.jms.TextMessage;
 import jakarta.jms.Topic;
 
-import org.apache.activemq.broker.SharedTopicBrokerService;
-import org.apache.activemq.SharedTopicConnectionFactory;
+import org.apache.activemq.broker.BrokerService;
+import org.apache.activemq.ActiveMQConnectionFactory;
 import org.apache.activemq.broker.jmx.BrokerView;
+import org.apache.activemq.broker.region.RegionBroker;
+import org.apache.activemq.broker.region.TopicRegion;
 import org.apache.activemq.util.Wait;
 import org.junit.After;
 import org.junit.Before;
@@ -47,8 +49,8 @@ import org.apache.activemq.test.annotations.ParallelTest;
 
 /**
  * End-to-end JMS integration tests for shared topic subscriptions.
- * Uses {@link SharedTopicConnectionFactory} (client) and
- * {@link SharedTopicBrokerService} (broker) to exercise the full stack.
+ * Uses {@link ActiveMQConnectionFactory} (client) and
+ * {@link BrokerService} (broker) to exercise the full stack.
  */
 @Category(ParallelTest.class)
 public class SharedSubscriptionJmsTest {
@@ -56,14 +58,14 @@ public class SharedSubscriptionJmsTest {
     private static final int WAIT_TIMEOUT = 10_000;
     private static final int WAIT_INTERVAL = 10;
 
-    private SharedTopicBrokerService broker;
-    private SharedTopicConnectionFactory factory;
+    private BrokerService broker;
+    private ActiveMQConnectionFactory factory;
     private Connection connection1;
     private Connection connection2;
 
     @Before
     public void setUp() throws Exception {
-        broker = new SharedTopicBrokerService();
+        broker = new BrokerService();
         broker.setPersistent(false);
         broker.setUseJmx(true);
         broker.setBrokerName("shared-jms-test");
@@ -71,7 +73,7 @@ public class SharedSubscriptionJmsTest {
         broker.start();
         broker.waitUntilStarted();
 
-        factory = new SharedTopicConnectionFactory("vm://shared-jms-test");
+        factory = new ActiveMQConnectionFactory("vm://shared-jms-test");
     }
 
     @After
@@ -577,7 +579,7 @@ public class SharedSubscriptionJmsTest {
         broker.stop();
         broker.waitUntilStopped();
 
-        broker = new SharedTopicBrokerService();
+        broker = new BrokerService();
         broker.setPersistent(false);
         broker.setUseJmx(true);
         broker.setBrokerName("shared-jms-conv1");
@@ -586,7 +588,7 @@ public class SharedSubscriptionJmsTest {
         broker.start();
         broker.waitUntilStarted();
 
-        factory = new SharedTopicConnectionFactory("vm://shared-jms-conv1");
+        factory = new ActiveMQConnectionFactory("vm://shared-jms-conv1");
 
         connection1 = factory.createConnection();
         connection1.setClientID("client-conv1");
@@ -626,7 +628,7 @@ public class SharedSubscriptionJmsTest {
         broker.stop();
         broker.waitUntilStopped();
 
-        broker = new SharedTopicBrokerService();
+        broker = new BrokerService();
         broker.setPersistent(false);
         broker.setUseJmx(true);
         broker.setBrokerName("shared-jms-conv2");
@@ -635,7 +637,7 @@ public class SharedSubscriptionJmsTest {
         broker.start();
         broker.waitUntilStarted();
 
-        factory = new SharedTopicConnectionFactory("vm://shared-jms-conv2");
+        factory = new ActiveMQConnectionFactory("vm://shared-jms-conv2");
 
         connection1 = factory.createConnection();
         connection1.setClientID("client-conv2");
@@ -677,7 +679,7 @@ public class SharedSubscriptionJmsTest {
 
         String brokerName = "shared-persist-test";
         broker = createPersistentBroker(brokerName, true);
-        factory = new SharedTopicConnectionFactory("vm://" + brokerName);
+        factory = new ActiveMQConnectionFactory("vm://" + brokerName);
 
         connection1 = factory.createConnection();
         connection1.start();
@@ -710,7 +712,7 @@ public class SharedSubscriptionJmsTest {
 
         // Restart broker — preserve data
         broker = createPersistentBroker(brokerName, false);
-        factory = new SharedTopicConnectionFactory("vm://" + brokerName);
+        factory = new ActiveMQConnectionFactory("vm://" + brokerName);
 
         BrokerView adminView2 = broker.getAdminView();
         assertTrue("Subscription should be restored as inactive after restart",
@@ -739,7 +741,7 @@ public class SharedSubscriptionJmsTest {
 
         String brokerName = "shared-nondurable-persist";
         broker = createPersistentBroker(brokerName, true);
-        factory = new SharedTopicConnectionFactory("vm://" + brokerName);
+        factory = new ActiveMQConnectionFactory("vm://" + brokerName);
 
         connection1 = factory.createConnection();
         connection1.start();
@@ -768,13 +770,55 @@ public class SharedSubscriptionJmsTest {
                 0, adminView.getInactiveDurableTopicSubscribers().length);
     }
 
-    private SharedTopicBrokerService createPersistentBroker(String name, boolean deleteOnStartup)
+    // At the default store version the shared flag would be lost on restart
+    // and the subscription would come back as an ordinary durable one.
+    @Test
+    public void testSharedDurableRejectedWhenStoreVersionIsBelowThirteen() throws Exception {
+        broker.stop();
+        broker.waitUntilStopped();
+
+        final String brokerName = "shared-jms-store-version";
+        broker = new BrokerService();
+        broker.setPersistent(true);
+        broker.setUseJmx(false);
+        broker.setBrokerName(brokerName);
+        broker.setDataDirectory("target/test-data/" + brokerName);
+        broker.setDeleteAllMessagesOnStartup(true);
+        broker.addConnector("vm://" + brokerName);
+        broker.start();
+        broker.waitUntilStarted();
+        assertTrue(broker.getStoreOpenWireVersion() < 13);
+
+        factory = new ActiveMQConnectionFactory("vm://" + brokerName);
+        connection1 = factory.createConnection();
+        connection1.start();
+        Session session = connection1.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        Topic topic = session.createTopic("test.shared.store.version");
+
+        try {
+            session.createSharedDurableConsumer(topic, "storeVersionSub");
+            fail("a shared durable subscription needs store OpenWire version 13");
+        } catch (JMSException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("storeOpenWireVersion"));
+        }
+        TopicRegion region = (TopicRegion) ((RegionBroker) broker.getRegionBroker()).getTopicRegion();
+        assertEquals("nothing may be left behind", 0, region.getDurableSubscriptions().size());
+
+        // nothing is stored for a shared non-durable subscription, so it is not affected
+        MessageConsumer nonDurable = session.createSharedConsumer(topic, "storeVersionSub");
+        session.createProducer(topic).send(session.createTextMessage("hello"));
+        assertNotNull(nonDurable.receive(WAIT_TIMEOUT));
+    }
+
+    private BrokerService createPersistentBroker(String name, boolean deleteOnStartup)
             throws Exception {
-        SharedTopicBrokerService b = new SharedTopicBrokerService();
+        BrokerService b = new BrokerService();
         b.setPersistent(true);
         b.setUseJmx(true);
         b.setBrokerName(name);
         b.setDataDirectory("target/test-data/" + name);
+        // the store keeps the shared flag of a durable subscription only from OpenWire v13
+        b.setStoreOpenWireVersion(13);
         b.setDeleteAllMessagesOnStartup(deleteOnStartup);
         b.addConnector("vm://" + name);
         b.start();

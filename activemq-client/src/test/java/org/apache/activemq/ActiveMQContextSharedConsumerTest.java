@@ -25,28 +25,26 @@ import jakarta.jms.Session;
 
 import org.apache.activemq.command.ActiveMQTopic;
 import org.apache.activemq.command.ConsumerInfo;
-import org.apache.activemq.command.SharedConsumerInfo;
 import org.apache.activemq.transport.Transport;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
 /**
- * Verifies that {@link SharedTopicConnectionFactory} produces a
- * {@link SharedJMSContext} whose JMS 3.1 simplified-API shared-consumer methods
- * route through to the underlying {@link SharedTopicSession}, emitting a
- * {@link SharedConsumerInfo} to the broker rather than throwing.
+ * Verifies that the shared consumer methods of the JMSContext created by
+ * {@link ActiveMQConnectionFactory} route through to the underlying
+ * {@link ActiveMQSession} and send a shared {@link ConsumerInfo} to the broker.
  */
-public class SharedJMSContextTest {
+public class ActiveMQContextSharedConsumerTest {
 
     private StubTransport transport;
-    private SharedTopicConnectionFactory factory;
+    private ActiveMQConnectionFactory factory;
     private JMSContext context;
 
     @Before
     public void setUp() {
         transport = new StubTransport();
-        factory = new SharedTopicConnectionFactory("tcp://localhost:61616") {
+        factory = new ActiveMQConnectionFactory("tcp://localhost:61616") {
             @Override
             protected Transport createTransport() {
                 return transport;
@@ -62,41 +60,27 @@ public class SharedJMSContextTest {
     }
 
     @Test
-    public void testFactoryCreatesSharedJMSContext() {
-        context = factory.createContext();
-        assertTrue("Factory should create a SharedJMSContext",
-                context instanceof SharedJMSContext);
-    }
-
-    @Test
-    public void testFactoryCreatesSharedJMSContextForAllOverloads() {
-        assertTrue(factory.createContext() instanceof SharedJMSContext);
-        assertTrue(factory.createContext(Session.AUTO_ACKNOWLEDGE) instanceof SharedJMSContext);
-        // Credential overloads take the same routing path.
-        assertTrue(factory.createContext("u", "p") instanceof SharedJMSContext);
-        assertTrue(factory.createContext("u", "p", Session.AUTO_ACKNOWLEDGE) instanceof SharedJMSContext);
-    }
-
-    @Test
-    public void testChildContextStaysShared() {
+    public void testChildContextCreatesSharedConsumer() {
         context = factory.createContext();
         JMSContext child = context.createContext(Session.AUTO_ACKNOWLEDGE);
         try {
-            assertTrue("createContext(int) must return a SharedJMSContext, not a plain one",
-                    child instanceof SharedJMSContext);
+            child.createSharedConsumer(new ActiveMQTopic("test.topic"), "mySub");
+            ConsumerInfo sent = findSharedConsumerInfo();
+            assertNotNull("a child context must also send a shared ConsumerInfo", sent);
+            assertTrue(sent.isShared());
         } finally {
             child.close();
         }
     }
 
     @Test
-    public void testCreateSharedConsumerEmitsSharedConsumerInfo() {
+    public void testCreateSharedConsumerEmitsConsumerInfo() {
         context = factory.createContext();
         JMSConsumer consumer = context.createSharedConsumer(new ActiveMQTopic("test.topic"), "mySub");
         assertNotNull(consumer);
 
-        SharedConsumerInfo sent = findSharedConsumerInfo();
-        assertNotNull("createSharedConsumer must reach the broker as a SharedConsumerInfo", sent);
+        ConsumerInfo sent = findSharedConsumerInfo();
+        assertNotNull("createSharedConsumer must reach the broker as a shared ConsumerInfo", sent);
         assertTrue(sent.isShared());
         assertFalse("Non-durable shared consumer", sent.isDurable());
         assertEquals("mySub", sent.getSubscriptionName());
@@ -107,20 +91,20 @@ public class SharedJMSContextTest {
         context = factory.createContext();
         context.createSharedConsumer(new ActiveMQTopic("test.topic"), "mySub", "color = 'red'");
 
-        SharedConsumerInfo sent = findSharedConsumerInfo();
+        ConsumerInfo sent = findSharedConsumerInfo();
         assertNotNull(sent);
         assertTrue(sent.isShared());
         assertEquals("color = 'red'", sent.getSelector());
     }
 
     @Test
-    public void testCreateSharedDurableConsumerEmitsDurableSharedConsumerInfo() {
+    public void testCreateSharedDurableConsumerEmitsDurableConsumerInfo() {
         context = factory.createContext();
         context.setClientID("cts");
         context.createSharedDurableConsumer(new ActiveMQTopic("test.topic"), "myDurableSub");
 
-        SharedConsumerInfo sent = findSharedConsumerInfo();
-        assertNotNull("createSharedDurableConsumer must reach the broker as a SharedConsumerInfo", sent);
+        ConsumerInfo sent = findSharedConsumerInfo();
+        assertNotNull("createSharedDurableConsumer must reach the broker as a shared ConsumerInfo", sent);
         assertTrue(sent.isShared());
         assertTrue("Durable shared consumer", sent.isDurable());
         assertEquals("myDurableSub", sent.getSubscriptionName());
@@ -132,7 +116,7 @@ public class SharedJMSContextTest {
         context.setClientID("cts");
         context.createSharedDurableConsumer(new ActiveMQTopic("test.topic"), "myDurableSub", "n > 1");
 
-        SharedConsumerInfo sent = findSharedConsumerInfo();
+        ConsumerInfo sent = findSharedConsumerInfo();
         assertNotNull(sent);
         assertTrue(sent.isShared());
         assertTrue(sent.isDurable());
@@ -151,10 +135,10 @@ public class SharedJMSContextTest {
         context.createSharedDurableConsumer(null, "mySub");
     }
 
-    private SharedConsumerInfo findSharedConsumerInfo() {
+    private ConsumerInfo findSharedConsumerInfo() {
         for (Object cmd : transport.getSent()) {
-            if (cmd instanceof SharedConsumerInfo) {
-                return (SharedConsumerInfo) cmd;
+            if (cmd instanceof ConsumerInfo && ((ConsumerInfo) cmd).isShared()) {
+                return (ConsumerInfo) cmd;
             }
         }
         return null;

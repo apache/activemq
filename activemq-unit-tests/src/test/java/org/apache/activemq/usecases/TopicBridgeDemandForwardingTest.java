@@ -30,8 +30,7 @@ import jakarta.jms.MessageConsumer;
 import jakarta.jms.MessageProducer;
 import jakarta.jms.Session;
 
-import org.apache.activemq.broker.SharedTopicBrokerService;
-import org.apache.activemq.SharedTopicConnectionFactory;
+import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.ActiveMQConnectionFactory;
 import org.apache.activemq.broker.region.Destination;
 import org.apache.activemq.broker.region.Topic;
@@ -109,8 +108,8 @@ public class TopicBridgeDemandForwardingTest {
     private final boolean conduit;
     private final int expectedDemand;
 
-    private SharedTopicBrokerService brokerA;
-    private SharedTopicBrokerService brokerB;
+    private BrokerService brokerA;
+    private BrokerService brokerB;
     private NetworkConnector networkConnector;
     private final List<Connection> connections = new ArrayList<>();
 
@@ -211,7 +210,7 @@ public class TopicBridgeDemandForwardingTest {
         List<MessageConsumer> consumers = new ArrayList<>();
 
         if (shared) {
-            SharedTopicConnectionFactory sharedFactory = new SharedTopicConnectionFactory(
+            ActiveMQConnectionFactory sharedFactory = new ActiveMQConnectionFactory(
                     "vm://" + brokerB.getBrokerName() + "?create=false&jms.watchTopicAdvisories=false");
             for (int i = 0; i < remoteConsumerCount; i++) {
                 Connection conn = sharedFactory.createConnection();
@@ -247,8 +246,8 @@ public class TopicBridgeDemandForwardingTest {
         return consumers;
     }
 
-    private SharedTopicBrokerService createBroker(String name) throws Exception {
-        SharedTopicBrokerService broker = new SharedTopicBrokerService();
+    private BrokerService createBroker(String name) throws Exception {
+        BrokerService broker = new BrokerService();
         broker.setPersistent(false);
         broker.setUseJmx(false);
         broker.setBrokerName(name);
@@ -256,8 +255,8 @@ public class TopicBridgeDemandForwardingTest {
         return broker;
     }
 
-    private NetworkConnector bridgeBrokers(SharedTopicBrokerService local,
-            SharedTopicBrokerService remote) throws Exception {
+    private NetworkConnector bridgeBrokers(BrokerService local,
+            BrokerService remote) throws Exception {
         String uri = "static:(tcp://localhost:" + remote.getTransportConnectorByScheme("tcp")
                 .getConnectUri().getPort() + (shared ? V13 : "") + ")";
         DiscoveryNetworkConnector connector = new DiscoveryNetworkConnector(new URI(uri));

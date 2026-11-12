@@ -210,6 +210,7 @@ public class BrokerService implements Service {
     private final AtomicBoolean preShutdownHooksInvoked = new AtomicBoolean(false);
     private BrokerPlugin[] plugins;
     private boolean keepDurableSubsActive = true;
+    private boolean topicSubscriptionConversionEnabled;
     private boolean enableMessageExpirationOnActiveDurableSubs = false;
     private boolean useVirtualTopics = true;
     private boolean useMirroredQueues = false;
@@ -1734,6 +1735,20 @@ public class BrokerService implements Service {
         this.shutdownOnMasterFailure = shutdownOnMasterFailure;
     }
 
+    public boolean isTopicSubscriptionConversionEnabled() {
+        return topicSubscriptionConversionEnabled;
+    }
+
+    /**
+     * Whether a durable topic subscription may change between shared and
+     * unshared when a consumer of the other kind asks for the same name and
+     * client identifier. When false, which is the default, that request is
+     * rejected as Jakarta Messaging requires.
+     */
+    public void setTopicSubscriptionConversionEnabled(boolean topicSubscriptionConversionEnabled) {
+        this.topicSubscriptionConversionEnabled = topicSubscriptionConversionEnabled;
+    }
+
     public boolean isKeepDurableSubsActive() {
         return keepDurableSubsActive;
     }
@@ -2482,6 +2497,7 @@ public class BrokerService implements Service {
         }
         destinationFactory.setRegionBroker(regionBroker);
         regionBroker.setKeepDurableSubsActive(keepDurableSubsActive);
+        regionBroker.setTopicSubscriptionConversionEnabled(topicSubscriptionConversionEnabled);
         regionBroker.getDestinationStatistics().setEnabled(enableStatistics);
         openTransactionLimitExceeded.setEnabled(enableStatistics);
         regionBroker.setAllowTempAutoCreationOnSend(isAllowTempAutoCreationOnSend());

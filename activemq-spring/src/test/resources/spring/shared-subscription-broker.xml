@@ -16,13 +16,10 @@
     limitations under the License.
 -->
 <!--
-    Wires a broker with JMS 3.1 shared topic subscription support.
+    Broker settings that matter for Jakarta Messaging shared topic subscriptions.
 
-    Use <sharedTopicBrokerService> in place of <broker>. It accepts every
-    attribute <broker> does, and additionally installs the SharedTopicRegion
-    and pins storeOpenWireVersion to 13 so the shared flag survives restart.
-
-    Clients must connect with SharedTopicConnectionFactory to negotiate v13.
+    Clients reach shared subscriptions over OpenWire v13, so remote clients set
+    wireFormat.version=13 on their connection URL and on the transport connector.
 -->
 <beans
   xmlns="http://www.springframework.org/schema/beans"
@@ -30,16 +27,20 @@
   xsi:schemaLocation="http://www.springframework.org/schema/beans http://www.springframework.org/schema/beans/spring-beans-2.0.xsd
   http://activemq.apache.org/schema/core http://activemq.apache.org/schema/core/activemq-core.xsd">
 
-  <sharedTopicBrokerService xmlns="http://activemq.apache.org/schema/core"
-      brokerName="sharedTopicXBeanBroker"
+  <!-- storeOpenWireVersion 13 is needed for shared durable subscriptions on a
+       persistent store. topicSubscriptionConversionEnabled lets a durable
+       subscription change between shared and unshared. -->
+  <broker xmlns="http://activemq.apache.org/schema/core"
+      brokerName="sharedSubscriptionXBeanBroker"
       useJmx="false"
       persistent="false"
+      storeOpenWireVersion="13"
       topicSubscriptionConversionEnabled="true">
 
     <transportConnectors>
       <transportConnector uri="tcp://localhost:0" />
     </transportConnectors>
 
-  </sharedTopicBrokerService>
+  </broker>
 
 </beans>

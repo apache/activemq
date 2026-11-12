@@ -155,6 +155,20 @@ public interface SubscriptionViewMBean {
     boolean isDurable();
 
     /**
+     * @return whether this is a shared subscription, where the consumers of
+     *         one subscription name share its messages
+     */
+    @MBeanInfo("The subscription is a shared subscription.")
+    boolean isShared();
+
+    /**
+     * @return the number of consumers attached to a shared subscription, or
+     *         zero when the subscription is not shared
+     */
+    @MBeanInfo("Number of consumers attached to this shared subscription.")
+    int getSharedConsumerCount();
+
+    /**
      * @return whether or not the subscriber ignores local messages
      */
     @MBeanInfo("The subscription ignores local messages.")

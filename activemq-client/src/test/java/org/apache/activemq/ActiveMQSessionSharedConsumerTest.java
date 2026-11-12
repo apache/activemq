@@ -29,29 +29,28 @@ import jakarta.jms.Session;
 import org.apache.activemq.ActiveMQSession;
 import org.apache.activemq.command.ActiveMQTopic;
 import org.apache.activemq.command.ConsumerInfo;
-import org.apache.activemq.command.SharedConsumerInfo;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
-public class SharedTopicSessionTest {
+public class ActiveMQSessionSharedConsumerTest {
 
     private Connection connection;
-    private SharedTopicSession session;
+    private ActiveMQSession session;
     private StubTransport transport;
 
     @Before
     public void setUp() throws Exception {
         transport = new StubTransport();
-        SharedTopicConnectionFactory factory =
-                new SharedTopicConnectionFactory("tcp://localhost:61616") {
+        ActiveMQConnectionFactory factory =
+                new ActiveMQConnectionFactory("tcp://localhost:61616") {
                     @Override
                     protected org.apache.activemq.transport.Transport createTransport() {
                         return transport;
                     }
                 };
         connection = factory.createConnection();
-        session = (SharedTopicSession) connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        session = (ActiveMQSession) connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
     }
 
     @After
@@ -62,18 +61,13 @@ public class SharedTopicSessionTest {
     }
 
     @Test
-    public void testIsInstanceOfActiveMQSession() {
-        assertTrue(session instanceof ActiveMQSession);
-    }
-
-    @Test
     public void testCreateSharedConsumer() throws Exception {
         ActiveMQTopic topic = new ActiveMQTopic("test.topic");
         MessageConsumer consumer = session.createSharedConsumer(topic, "mySub");
         assertNotNull(consumer);
 
-        SharedConsumerInfo sent = findSharedConsumerInfo();
-        assertNotNull("Should have sent SharedConsumerInfo to broker", sent);
+        ConsumerInfo sent = findSharedConsumerInfo();
+        assertNotNull("Should have sent a shared ConsumerInfo to broker", sent);
         assertTrue(sent.isShared());
         assertFalse("Non-durable shared consumer", sent.isDurable());
         assertEquals("mySub", sent.getSubscriptionName());
@@ -85,7 +79,7 @@ public class SharedTopicSessionTest {
         MessageConsumer consumer = session.createSharedConsumer(topic, "mySub", "color = 'blue'");
         assertNotNull(consumer);
 
-        SharedConsumerInfo sent = findSharedConsumerInfo();
+        ConsumerInfo sent = findSharedConsumerInfo();
         assertTrue(sent.isShared());
         assertFalse(sent.isDurable());
         assertEquals("color = 'blue'", sent.getSelector());
@@ -112,8 +106,8 @@ public class SharedTopicSessionTest {
         MessageConsumer consumer = session.createSharedDurableConsumer(topic, "durSub");
         assertNotNull(consumer);
 
-        SharedConsumerInfo sent = findSharedConsumerInfo();
-        assertNotNull("Should have sent SharedConsumerInfo to broker", sent);
+        ConsumerInfo sent = findSharedConsumerInfo();
+        assertNotNull("Should have sent a shared ConsumerInfo to broker", sent);
         assertTrue(sent.isShared());
         assertTrue("Should be durable", sent.isDurable());
         assertEquals("durSub", sent.getSubscriptionName());
@@ -125,7 +119,7 @@ public class SharedTopicSessionTest {
         MessageConsumer consumer = session.createSharedDurableConsumer(topic, "durSub", "price > 10");
         assertNotNull(consumer);
 
-        SharedConsumerInfo sent = findSharedConsumerInfo();
+        ConsumerInfo sent = findSharedConsumerInfo();
         assertTrue(sent.isShared());
         assertTrue(sent.isDurable());
         assertEquals("price > 10", sent.getSelector());
@@ -142,44 +136,21 @@ public class SharedTopicSessionTest {
     }
 
     @Test
-    public void testNonSharedConsumerInfoPassedThrough() throws Exception {
+    public void testNonSharedConsumerIsNotMarkedShared() throws Exception {
         ActiveMQTopic topic = new ActiveMQTopic("test.topic");
         session.createConsumer(topic);
 
-        SharedConsumerInfo shared = findSharedConsumerInfo();
-        assertNull("Regular createConsumer should NOT produce SharedConsumerInfo", shared);
+        ConsumerInfo shared = findSharedConsumerInfo();
+        assertNull("Regular createConsumer should not send a shared ConsumerInfo", shared);
 
         ConsumerInfo regular = findConsumerInfo();
         assertNotNull("Regular ConsumerInfo should be sent", regular);
     }
 
-    @Test
-    public void testToSharedConsumerInfoCopiesFields() {
-        ConsumerInfo original = new ConsumerInfo();
-        original.setSubscriptionName("sub1");
-        original.setPrefetchSize(50);
-        original.setSelector("x = 1");
-
-        SharedConsumerInfo result = SharedTopicSession.toSharedConsumerInfo(original, true);
-        assertTrue(result.isShared());
-        assertTrue(result.isDurable());
-        assertEquals("sub1", result.getSubscriptionName());
-        assertEquals(50, result.getPrefetchSize());
-        assertEquals("x = 1", result.getSelector());
-    }
-
-    @Test
-    public void testToSharedConsumerInfoNonDurable() {
-        ConsumerInfo original = new ConsumerInfo();
-        SharedConsumerInfo result = SharedTopicSession.toSharedConsumerInfo(original, false);
-        assertTrue(result.isShared());
-        assertFalse(result.isDurable());
-    }
-
-    private SharedConsumerInfo findSharedConsumerInfo() {
+    private ConsumerInfo findSharedConsumerInfo() {
         for (Object cmd : transport.getSent()) {
-            if (cmd instanceof SharedConsumerInfo) {
-                return (SharedConsumerInfo) cmd;
+            if (cmd instanceof ConsumerInfo && ((ConsumerInfo) cmd).isShared()) {
+                return (ConsumerInfo) cmd;
             }
         }
         return null;
@@ -187,7 +158,7 @@ public class SharedTopicSessionTest {
 
     private ConsumerInfo findConsumerInfo() {
         for (Object cmd : transport.getSent()) {
-            if (cmd instanceof ConsumerInfo && !(cmd instanceof SharedConsumerInfo)) {
+            if (cmd instanceof ConsumerInfo && !((ConsumerInfo) cmd).isShared()) {
                 return (ConsumerInfo) cmd;
             }
         }

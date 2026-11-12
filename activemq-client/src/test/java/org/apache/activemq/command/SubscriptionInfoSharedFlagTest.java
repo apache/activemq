@@ -14,21 +14,34 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package org.apache.activemq.broker.jmx;
+package org.apache.activemq.command;
 
-import org.apache.activemq.broker.jmx.DurableSubscriptionViewMBean;
-import org.apache.activemq.broker.jmx.MBeanInfo;
+import static org.junit.Assert.*;
 
-/**
- * JMX MBean interface for shared durable topic subscriptions.
- * Extends the standard durable subscription view with shared-specific
- * attributes.
- */
-public interface SharedDurableSubscriptionViewMBean extends DurableSubscriptionViewMBean {
+import org.junit.Test;
 
-    @MBeanInfo("Whether this is a JMS 3.1 shared subscription")
-    boolean isShared();
+public class SubscriptionInfoSharedFlagTest {
 
-    @MBeanInfo("Number of consumers currently sharing this subscription")
-    int getConsumerCount();
+    @Test
+    public void testDefaultsToNonShared() {
+        SubscriptionInfo info = new SubscriptionInfo();
+        assertFalse(info.isShared());
+    }
+
+    @Test
+    public void testSharedFlag() {
+        SubscriptionInfo info = new SubscriptionInfo();
+        info.setShared(true);
+        assertTrue(info.isShared());
+    }
+
+    @Test
+    public void testEqualsIgnoresSharedFlag() {
+        SubscriptionInfo shared = new SubscriptionInfo("client1", "mySub");
+        shared.setShared(true);
+        SubscriptionInfo plain = new SubscriptionInfo("client1", "mySub");
+
+        assertTrue(plain.equals(shared));
+        assertTrue(shared.equals(plain));
+    }
 }

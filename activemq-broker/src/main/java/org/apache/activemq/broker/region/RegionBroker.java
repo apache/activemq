@@ -735,6 +735,10 @@ public class RegionBroker extends EmptyBroker {
         ((TopicRegion) topicRegion).setKeepDurableSubsActive(keepDurableSubsActive);
     }
 
+    public void setTopicSubscriptionConversionEnabled(boolean topicSubscriptionConversionEnabled) {
+        ((TopicRegion) topicRegion).setTopicSubscriptionConversionEnabled(topicSubscriptionConversionEnabled);
+    }
+
     public DestinationInterceptor getDestinationInterceptor() {
         return destinationInterceptor;
     }

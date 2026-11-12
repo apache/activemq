@@ -29,8 +29,7 @@ import jakarta.jms.MessageConsumer;
 import jakarta.jms.Session;
 import jakarta.jms.Topic;
 
-import org.apache.activemq.broker.SharedTopicBrokerService;
-import org.apache.activemq.SharedTopicConnectionFactory;
+import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.ActiveMQConnectionFactory;
 import org.apache.activemq.advisory.AdvisorySupport;
 import org.apache.activemq.command.ActiveMQTopic;
@@ -82,7 +81,7 @@ public class TopicConsumerAdvisoryTest {
     private final boolean multiple;
     private final boolean expected;
 
-    private SharedTopicBrokerService broker;
+    private BrokerService broker;
     private String brokerUrl;
     private final List<Connection> connections = new ArrayList<>();
 
@@ -100,7 +99,7 @@ public class TopicConsumerAdvisoryTest {
         String brokerName = "adv-test-" + BROKER_SEQ.incrementAndGet();
         brokerUrl = "vm://" + brokerName;
 
-        broker = new SharedTopicBrokerService();
+        broker = new BrokerService();
         broker.setPersistent(false);
         broker.setUseJmx(false);
         broker.setBrokerName(brokerName);
@@ -170,7 +169,7 @@ public class TopicConsumerAdvisoryTest {
     }
 
     private void createSharedConsumers(int count) throws Exception {
-        SharedTopicConnectionFactory sharedFactory = new SharedTopicConnectionFactory(brokerUrl);
+        ActiveMQConnectionFactory sharedFactory = new ActiveMQConnectionFactory(brokerUrl);
         for (int i = 0; i < count; i++) {
             Connection conn = sharedFactory.createConnection();
             connections.add(conn);

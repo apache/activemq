@@ -20,7 +20,6 @@ import static org.junit.Assert.*;
 
 import jakarta.jms.JMSException;
 
-import org.apache.activemq.broker.SharedTopicBrokerService;
 import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.ConnectionContext;
 import org.apache.activemq.broker.region.Subscription;
@@ -29,18 +28,17 @@ import org.apache.activemq.command.ConnectionId;
 import org.apache.activemq.command.ConsumerId;
 import org.apache.activemq.command.ConsumerInfo;
 import org.apache.activemq.command.SessionId;
-import org.apache.activemq.command.SharedConsumerInfo;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
-public class SharedTopicRegionTest {
+public class TopicRegionSharedSubscriptionTest {
 
     private BrokerService brokerService;
 
     @Before
     public void setUp() throws Exception {
-        brokerService = new SharedTopicBrokerService();
+        brokerService = new BrokerService();
         brokerService.setPersistent(false);
         brokerService.setUseJmx(false);
         brokerService.setBrokerName("shared-test");
@@ -63,12 +61,12 @@ public class SharedTopicRegionTest {
         return ctx;
     }
 
-    private SharedConsumerInfo createSharedConsumerInfo(String connId, int session, int consumer,
+    private ConsumerInfo createSharedConsumerInfo(String connId, int session, int consumer,
             String subName, boolean durable) {
         ConnectionId cid = new ConnectionId(connId);
         SessionId sid = new SessionId(cid, session);
         ConsumerId consumerId = new ConsumerId(sid, consumer);
-        SharedConsumerInfo info = new SharedConsumerInfo(consumerId);
+        ConsumerInfo info = new ConsumerInfo(consumerId);
         info.setDestination(new ActiveMQTopic("test.shared.topic"));
         info.setPrefetchSize(10);
         info.setSubscriptionName(subName);
@@ -90,7 +88,7 @@ public class SharedTopicRegionTest {
     @Test
     public void testSharedDurableCreatesCorrectType() throws Exception {
         ConnectionContext ctx = createContext("client-1");
-        SharedConsumerInfo info = createSharedConsumerInfo("conn-1", 1, 1, "durSub", true);
+        ConsumerInfo info = createSharedConsumerInfo("conn-1", 1, 1, "durSub", true);
 
         Subscription sub = brokerService.getBroker().addConsumer(ctx, info);
         assertNotNull(sub);
@@ -101,11 +99,11 @@ public class SharedTopicRegionTest {
     @Test
     public void testSharedDurableSecondConsumerJoins() throws Exception {
         ConnectionContext ctx1 = createContext(null);
-        SharedConsumerInfo info1 = createSharedConsumerInfo("conn-1", 1, 1, "durSub", true);
+        ConsumerInfo info1 = createSharedConsumerInfo("conn-1", 1, 1, "durSub", true);
         Subscription sub1 = brokerService.getBroker().addConsumer(ctx1, info1);
 
         ConnectionContext ctx2 = createContext(null);
-        SharedConsumerInfo info2 = createSharedConsumerInfo("conn-2", 1, 2, "durSub", true);
+        ConsumerInfo info2 = createSharedConsumerInfo("conn-2", 1, 2, "durSub", true);
         Subscription sub2 = brokerService.getBroker().addConsumer(ctx2, info2);
 
         assertSame("Second consumer should join same subscription", sub1, sub2);
@@ -115,11 +113,11 @@ public class SharedTopicRegionTest {
     @Test
     public void testSharedDurableRemoveOneConsumer() throws Exception {
         ConnectionContext ctx1 = createContext(null);
-        SharedConsumerInfo info1 = createSharedConsumerInfo("conn-1", 1, 1, "durSub", true);
+        ConsumerInfo info1 = createSharedConsumerInfo("conn-1", 1, 1, "durSub", true);
         Subscription sub = brokerService.getBroker().addConsumer(ctx1, info1);
 
         ConnectionContext ctx2 = createContext(null);
-        SharedConsumerInfo info2 = createSharedConsumerInfo("conn-2", 1, 2, "durSub", true);
+        ConsumerInfo info2 = createSharedConsumerInfo("conn-2", 1, 2, "durSub", true);
         brokerService.getBroker().addConsumer(ctx2, info2);
 
         brokerService.getBroker().removeConsumer(ctx2, info2);
@@ -132,7 +130,7 @@ public class SharedTopicRegionTest {
     @Test
     public void testSharedDurableRemoveAllConsumersPreserves() throws Exception {
         ConnectionContext ctx = createContext("client-1");
-        SharedConsumerInfo info = createSharedConsumerInfo("conn-1", 1, 1, "durSub", true);
+        ConsumerInfo info = createSharedConsumerInfo("conn-1", 1, 1, "durSub", true);
         brokerService.getBroker().addConsumer(ctx, info);
 
         brokerService.getBroker().removeConsumer(ctx, info);
@@ -140,7 +138,7 @@ public class SharedTopicRegionTest {
         // Durable subscription should still exist (deactivated, not destroyed)
         // A new consumer with the same name should be able to join
         ConnectionContext ctx2 = createContext("client-2");
-        SharedConsumerInfo info2 = createSharedConsumerInfo("conn-2", 1, 2, "durSub", true);
+        ConsumerInfo info2 = createSharedConsumerInfo("conn-2", 1, 2, "durSub", true);
         Subscription sub2 = brokerService.getBroker().addConsumer(ctx2, info2);
         assertNotNull(sub2);
         assertTrue(sub2 instanceof SharedDurableTopicSubscription);
@@ -149,7 +147,7 @@ public class SharedTopicRegionTest {
     @Test
     public void testSharedNonDurableCreatesCorrectType() throws Exception {
         ConnectionContext ctx = createContext("client-1");
-        SharedConsumerInfo info = createSharedConsumerInfo("conn-1", 1, 1, "nonDurSub", false);
+        ConsumerInfo info = createSharedConsumerInfo("conn-1", 1, 1, "nonDurSub", false);
 
         Subscription sub = brokerService.getBroker().addConsumer(ctx, info);
         assertNotNull(sub);
@@ -160,11 +158,11 @@ public class SharedTopicRegionTest {
     @Test
     public void testSharedNonDurableSecondConsumerJoins() throws Exception {
         ConnectionContext ctx1 = createContext(null);
-        SharedConsumerInfo info1 = createSharedConsumerInfo("conn-1", 1, 1, "nonDurSub", false);
+        ConsumerInfo info1 = createSharedConsumerInfo("conn-1", 1, 1, "nonDurSub", false);
         Subscription sub1 = brokerService.getBroker().addConsumer(ctx1, info1);
 
         ConnectionContext ctx2 = createContext(null);
-        SharedConsumerInfo info2 = createSharedConsumerInfo("conn-2", 1, 2, "nonDurSub", false);
+        ConsumerInfo info2 = createSharedConsumerInfo("conn-2", 1, 2, "nonDurSub", false);
         Subscription sub2 = brokerService.getBroker().addConsumer(ctx2, info2);
 
         assertSame("Second consumer should join same subscription", sub1, sub2);
@@ -174,14 +172,14 @@ public class SharedTopicRegionTest {
     @Test
     public void testSharedNonDurableRemoveLastConsumerDestroys() throws Exception {
         ConnectionContext ctx = createContext("client-1");
-        SharedConsumerInfo info = createSharedConsumerInfo("conn-1", 1, 1, "nonDurSub", false);
+        ConsumerInfo info = createSharedConsumerInfo("conn-1", 1, 1, "nonDurSub", false);
         brokerService.getBroker().addConsumer(ctx, info);
 
         brokerService.getBroker().removeConsumer(ctx, info);
 
         // Non-durable should be destroyed — a new consumer creates a fresh subscription
         ConnectionContext ctx2 = createContext("client-2");
-        SharedConsumerInfo info2 = createSharedConsumerInfo("conn-2", 1, 2, "nonDurSub", false);
+        ConsumerInfo info2 = createSharedConsumerInfo("conn-2", 1, 2, "nonDurSub", false);
         Subscription sub2 = brokerService.getBroker().addConsumer(ctx2, info2);
         assertNotNull(sub2);
         assertTrue(sub2 instanceof SharedTopicSubscription);
@@ -202,12 +200,12 @@ public class SharedTopicRegionTest {
     @Test(expected = JMSException.class)
     public void testSelectorMismatchOnJoinThrows() throws Exception {
         ConnectionContext ctx1 = createContext(null);
-        SharedConsumerInfo info1 = createSharedConsumerInfo("conn-1", 1, 1, "selSub", true);
+        ConsumerInfo info1 = createSharedConsumerInfo("conn-1", 1, 1, "selSub", true);
         info1.setSelector("color = 'red'");
         brokerService.getBroker().addConsumer(ctx1, info1);
 
         ConnectionContext ctx2 = createContext(null);
-        SharedConsumerInfo info2 = createSharedConsumerInfo("conn-2", 1, 2, "selSub", true);
+        ConsumerInfo info2 = createSharedConsumerInfo("conn-2", 1, 2, "selSub", true);
         info2.setSelector("color = 'blue'");
         brokerService.getBroker().addConsumer(ctx2, info2);
     }
@@ -215,12 +213,12 @@ public class SharedTopicRegionTest {
     @Test
     public void testMatchingSelectorAllowsJoin() throws Exception {
         ConnectionContext ctx1 = createContext(null);
-        SharedConsumerInfo info1 = createSharedConsumerInfo("conn-1", 1, 1, "selSub", true);
+        ConsumerInfo info1 = createSharedConsumerInfo("conn-1", 1, 1, "selSub", true);
         info1.setSelector("color = 'red'");
         Subscription sub1 = brokerService.getBroker().addConsumer(ctx1, info1);
 
         ConnectionContext ctx2 = createContext(null);
-        SharedConsumerInfo info2 = createSharedConsumerInfo("conn-2", 1, 2, "selSub", true);
+        ConsumerInfo info2 = createSharedConsumerInfo("conn-2", 1, 2, "selSub", true);
         info2.setSelector("color = 'red'");
         Subscription sub2 = brokerService.getBroker().addConsumer(ctx2, info2);
 
@@ -230,7 +228,7 @@ public class SharedTopicRegionTest {
     @Test
     public void testSharedDurableWithNullClientId() throws Exception {
         ConnectionContext ctx = createContext(null);
-        SharedConsumerInfo info = createSharedConsumerInfo("conn-1", 1, 1, "noClientSub", true);
+        ConsumerInfo info = createSharedConsumerInfo("conn-1", 1, 1, "noClientSub", true);
 
         Subscription sub = brokerService.getBroker().addConsumer(ctx, info);
         assertNotNull(sub);
@@ -240,7 +238,7 @@ public class SharedTopicRegionTest {
     @Test
     public void testSharedNonDurableWithNullClientId() throws Exception {
         ConnectionContext ctx = createContext(null);
-        SharedConsumerInfo info = createSharedConsumerInfo("conn-1", 1, 1, "noClientSub", false);
+        ConsumerInfo info = createSharedConsumerInfo("conn-1", 1, 1, "noClientSub", false);
 
         Subscription sub = brokerService.getBroker().addConsumer(ctx, info);
         assertNotNull(sub);
@@ -248,9 +246,17 @@ public class SharedTopicRegionTest {
     }
 
     @Test(expected = JMSException.class)
+    public void testSharedConsumerWithoutSubscriptionNameIsRejected() throws Exception {
+        ConnectionContext ctx = createContext("client-1");
+        ConsumerInfo info = createSharedConsumerInfo("conn-1", 1, 1, null, false);
+
+        brokerService.getBroker().addConsumer(ctx, info);
+    }
+
+    @Test(expected = JMSException.class)
     public void testSharedToUnsharedConflictThrows() throws Exception {
         ConnectionContext ctx1 = createContext("client-1");
-        SharedConsumerInfo sharedInfo = createSharedConsumerInfo("conn-1", 1, 1, "conflictSub", true);
+        ConsumerInfo sharedInfo = createSharedConsumerInfo("conn-1", 1, 1, "conflictSub", true);
         brokerService.getBroker().addConsumer(ctx1, sharedInfo);
 
         ConnectionContext ctx2 = createContext("client-1");
@@ -265,7 +271,7 @@ public class SharedTopicRegionTest {
         brokerService.getBroker().addConsumer(ctx1, unsharedInfo);
 
         ConnectionContext ctx2 = createContext("client-1");
-        SharedConsumerInfo sharedInfo = createSharedConsumerInfo("conn-2", 1, 2, "conflictSub", true);
+        ConsumerInfo sharedInfo = createSharedConsumerInfo("conn-2", 1, 2, "conflictSub", true);
         brokerService.getBroker().addConsumer(ctx2, sharedInfo);
     }
 
@@ -274,7 +280,7 @@ public class SharedTopicRegionTest {
         brokerService.stop();
         brokerService.waitUntilStopped();
 
-        SharedTopicBrokerService convBroker = new SharedTopicBrokerService();
+        BrokerService convBroker = new BrokerService();
         convBroker.setTopicSubscriptionConversionEnabled(true);
         convBroker.setPersistent(false);
         convBroker.setUseJmx(false);
@@ -285,7 +291,7 @@ public class SharedTopicRegionTest {
             ConnectionContext ctx1 = new ConnectionContext();
             ctx1.setClientId("client-1");
             ctx1.setBroker(convBroker.getBroker());
-            SharedConsumerInfo sharedInfo = createSharedConsumerInfo("conn-1", 1, 1, "convertSub", true);
+            ConsumerInfo sharedInfo = createSharedConsumerInfo("conn-1", 1, 1, "convertSub", true);
             convBroker.getBroker().addConsumer(ctx1, sharedInfo);
             convBroker.getBroker().removeConsumer(ctx1, sharedInfo);
 
@@ -308,7 +314,7 @@ public class SharedTopicRegionTest {
         brokerService.stop();
         brokerService.waitUntilStopped();
 
-        SharedTopicBrokerService convBroker = new SharedTopicBrokerService();
+        BrokerService convBroker = new BrokerService();
         convBroker.setTopicSubscriptionConversionEnabled(true);
         convBroker.setPersistent(false);
         convBroker.setUseJmx(false);
@@ -326,7 +332,7 @@ public class SharedTopicRegionTest {
             ConnectionContext ctx2 = new ConnectionContext();
             ctx2.setClientId("client-1");
             ctx2.setBroker(convBroker.getBroker());
-            SharedConsumerInfo sharedInfo = createSharedConsumerInfo("conn-2", 1, 2, "convertSub", true);
+            ConsumerInfo sharedInfo = createSharedConsumerInfo("conn-2", 1, 2, "convertSub", true);
             Subscription sub = convBroker.getBroker().addConsumer(ctx2, sharedInfo);
             assertNotNull(sub);
             assertTrue("Should be shared after conversion",

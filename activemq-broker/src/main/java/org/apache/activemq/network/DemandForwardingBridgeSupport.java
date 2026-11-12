@@ -84,7 +84,6 @@ import org.apache.activemq.command.RemoveInfo;
 import org.apache.activemq.command.RemoveSubscriptionInfo;
 import org.apache.activemq.command.Response;
 import org.apache.activemq.command.SessionInfo;
-import org.apache.activemq.command.SharedConsumerInfo;
 import org.apache.activemq.command.ShutdownInfo;
 import org.apache.activemq.command.SubscriptionInfo;
 import org.apache.activemq.command.WireFormatInfo;
@@ -1698,9 +1697,9 @@ public abstract class DemandForwardingBridgeSupport implements NetworkBridge, Br
     protected DemandSubscription createDemandSubscription(ConsumerInfo info) throws IOException {
         // ConduitBridge/DurableConduitBridge override this method entirely
         // and use their own destination-based naming.
-        final boolean shared = info instanceof SharedConsumerInfo && ((SharedConsumerInfo) info).isShared();
+        final boolean shared = info.isShared();
         if (shared && info.isDurable()) {
-            return createSharedDurableDemandSubscription((SharedConsumerInfo) info);
+            return createSharedDurableDemandSubscription(info);
         }
         // add our original id to ourselves
         info.addNetworkConsumerId(info.getConsumerId());
@@ -1730,7 +1729,7 @@ public abstract class DemandForwardingBridgeSupport implements NetworkBridge, Br
      * @return the new demand subscription, or null when the consumer joined
      *         an existing one
      */
-    private DemandSubscription createSharedDurableDemandSubscription(SharedConsumerInfo info) throws IOException {
+    private DemandSubscription createSharedDurableDemandSubscription(ConsumerInfo info) throws IOException {
         final String localName = getSharedDurableSubscriberName(info);
         for (DemandSubscription existing : subscriptionMapByLocalId.values()) {
             final SubscriptionInfo local = existing.getLocalDurableSubscriber();
@@ -1751,13 +1750,11 @@ public abstract class DemandForwardingBridgeSupport implements NetworkBridge, Br
         result.setLocalDurableSubscriber(new SubscriptionInfo(info.getClientId(), localName));
         // On the local broker the bridge is the only subscriber, so the local
         // subscription is an ordinary durable one, not a shared one.
-        if (result.getLocalInfo() instanceof SharedConsumerInfo) {
-            ((SharedConsumerInfo) result.getLocalInfo()).setShared(false);
-        }
+        result.getLocalInfo().setShared(false);
         return result;
     }
 
-    protected String getSharedDurableSubscriberName(SharedConsumerInfo info) {
+    protected String getSharedDurableSubscriberName(ConsumerInfo info) {
         // A connection with no client id of its own is given a generated one
         // that changes on every reconnect, so it is left out of the name.
         final String clientId = info.isUserSpecifiedClientId() && info.getClientId() != null ? info.getClientId() : "";

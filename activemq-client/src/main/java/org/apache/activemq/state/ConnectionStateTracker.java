@@ -45,7 +45,6 @@ import org.apache.activemq.command.ProducerInfo;
 import org.apache.activemq.command.Response;
 import org.apache.activemq.command.SessionId;
 import org.apache.activemq.command.SessionInfo;
-import org.apache.activemq.command.SharedConsumerInfo;
 import org.apache.activemq.command.TransactionInfo;
 import org.apache.activemq.transport.Transport;
 import org.apache.activemq.util.IOExceptionSupport;
@@ -322,7 +321,7 @@ public class ConnectionStateTracker extends CommandVisitorAdapter {
             for (SessionState sessionState : connectionState.getSessionStates()) {
                 for (ConsumerState consumerState : sessionState.getConsumerStates()) {
                     final ConsumerInfo info = consumerState.getInfo();
-                    if (info instanceof SharedConsumerInfo && ((SharedConsumerInfo) info).isShared()) {
+                    if (info.isShared()) {
                         final String reason = "Cannot restore shared subscription '" + info.getSubscriptionName()
                             + "' over " + transport + ": it requires OpenWire version "
                             + CommandTypes.PROTOCOL_VERSION_SHARED_SUBSCRIPTION + " but version "

@@ -296,22 +296,26 @@ public class ActiveMQJMS2ContextTest extends ActiveMQJMS2TestBase {
         }
     }
 
-    @Test(expected = UnsupportedOperationException.class)
+    // The in-VM transport passes commands by reference, so shared subscriptions
+    // are available on this connection and a missing subscription name is what
+    // gets rejected. Over a wire format older than OpenWire v13 these methods
+    // throw UnsupportedOperationException, see SharedSubscriptionWireVersionTest.
+    @Test(expected = JMSException.class)
     public void testSessionSharedConsumer() throws JMSException {
         session.createSharedConsumer(session.createTopic("test"), null);
     }
 
-    @Test(expected = UnsupportedOperationException.class)
+    @Test(expected = JMSException.class)
     public void testSessionSharedConsumerSelector() throws JMSException {
         session.createSharedConsumer(session.createTopic("test"), null, null);
     }
 
-    @Test(expected = UnsupportedOperationException.class)
+    @Test(expected = JMSException.class)
     public void testSessionSharedDurableConsumer() throws JMSException {
         session.createSharedDurableConsumer(session.createTopic("test"), null);
     }
 
-    @Test(expected = UnsupportedOperationException.class)
+    @Test(expected = JMSException.class)
     public void testSessionSharedDurableConsumerSelector() throws JMSException {
         session.createSharedDurableConsumer(session.createTopic("test"), null, null);
     }

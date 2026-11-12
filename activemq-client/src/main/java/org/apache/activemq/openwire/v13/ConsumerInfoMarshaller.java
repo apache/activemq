@@ -21,8 +21,6 @@ import java.io.DataOutput;
 import java.io.IOException;
 
 import org.apache.activemq.command.ConsumerInfo;
-import org.apache.activemq.command.DataStructure;
-import org.apache.activemq.command.SharedConsumerInfo;
 import org.apache.activemq.openwire.BooleanStream;
 import org.apache.activemq.openwire.OpenWireFormat;
 
@@ -31,25 +29,14 @@ import org.apache.activemq.openwire.OpenWireFormat;
  *
  * <p>Extends the v12 marshaller with three additional boolean fields:
  * {@code shared}, {@code durable} and {@code userSpecifiedClientId}.
- * Creates {@link SharedConsumerInfo} instances on unmarshal so the broker
- * can detect shared consumers via {@code instanceof}.
- *
- * <p>An ordinary {@link ConsumerInfo} is written as not shared, with the
- * durable flag taken from {@link ConsumerInfo#isDurable()}, so an ordinary
- * durable subscriber is still durable on the receiving side.
  */
 public class ConsumerInfoMarshaller extends org.apache.activemq.openwire.v12.ConsumerInfoMarshaller {
-
-    @Override
-    public DataStructure createObject() {
-        return new SharedConsumerInfo();
-    }
 
     @Override
     public void tightUnmarshal(OpenWireFormat wireFormat, Object o, DataInput dataIn, BooleanStream bs) throws IOException {
         super.tightUnmarshal(wireFormat, o, dataIn, bs);
 
-        SharedConsumerInfo info = (SharedConsumerInfo) o;
+        ConsumerInfo info = (ConsumerInfo) o;
         info.setShared(bs.readBoolean());
         info.setDurable(bs.readBoolean());
         info.setUserSpecifiedClientId(bs.readBoolean());
@@ -59,16 +46,10 @@ public class ConsumerInfoMarshaller extends org.apache.activemq.openwire.v12.Con
     public int tightMarshal1(OpenWireFormat wireFormat, Object o, BooleanStream bs) throws IOException {
         int rc = super.tightMarshal1(wireFormat, o, bs);
 
-        if (o instanceof SharedConsumerInfo) {
-            SharedConsumerInfo info = (SharedConsumerInfo) o;
-            bs.writeBoolean(info.isShared());
-            bs.writeBoolean(info.isDurable());
-            bs.writeBoolean(info.isUserSpecifiedClientId());
-        } else {
-            bs.writeBoolean(false);
-            bs.writeBoolean(((ConsumerInfo) o).isDurable());
-            bs.writeBoolean(false);
-        }
+        ConsumerInfo info = (ConsumerInfo) o;
+        bs.writeBoolean(info.isShared());
+        bs.writeBoolean(info.isDurable());
+        bs.writeBoolean(info.isUserSpecifiedClientId());
 
         return rc + 0;
     }
@@ -86,7 +67,7 @@ public class ConsumerInfoMarshaller extends org.apache.activemq.openwire.v12.Con
     public void looseUnmarshal(OpenWireFormat wireFormat, Object o, DataInput dataIn) throws IOException {
         super.looseUnmarshal(wireFormat, o, dataIn);
 
-        SharedConsumerInfo info = (SharedConsumerInfo) o;
+        ConsumerInfo info = (ConsumerInfo) o;
         info.setShared(dataIn.readBoolean());
         info.setDurable(dataIn.readBoolean());
         info.setUserSpecifiedClientId(dataIn.readBoolean());
@@ -96,15 +77,9 @@ public class ConsumerInfoMarshaller extends org.apache.activemq.openwire.v12.Con
     public void looseMarshal(OpenWireFormat wireFormat, Object o, DataOutput dataOut) throws IOException {
         super.looseMarshal(wireFormat, o, dataOut);
 
-        if (o instanceof SharedConsumerInfo) {
-            SharedConsumerInfo info = (SharedConsumerInfo) o;
-            dataOut.writeBoolean(info.isShared());
-            dataOut.writeBoolean(info.isDurable());
-            dataOut.writeBoolean(info.isUserSpecifiedClientId());
-        } else {
-            dataOut.writeBoolean(false);
-            dataOut.writeBoolean(((ConsumerInfo) o).isDurable());
-            dataOut.writeBoolean(false);
-        }
+        ConsumerInfo info = (ConsumerInfo) o;
+        dataOut.writeBoolean(info.isShared());
+        dataOut.writeBoolean(info.isDurable());
+        dataOut.writeBoolean(info.isUserSpecifiedClientId());
     }
 }

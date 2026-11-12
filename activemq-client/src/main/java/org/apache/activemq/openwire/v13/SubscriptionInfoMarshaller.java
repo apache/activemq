@@ -20,8 +20,6 @@ import java.io.DataInput;
 import java.io.DataOutput;
 import java.io.IOException;
 
-import org.apache.activemq.command.DataStructure;
-import org.apache.activemq.command.SharedSubscriptionInfo;
 import org.apache.activemq.command.SubscriptionInfo;
 import org.apache.activemq.openwire.BooleanStream;
 import org.apache.activemq.openwire.OpenWireFormat;
@@ -30,22 +28,15 @@ import org.apache.activemq.openwire.OpenWireFormat;
  * OpenWire v13 marshaller for {@link SubscriptionInfo}.
  *
  * <p>Extends the v12 marshaller with one additional boolean field:
- * {@code shared}. Creates {@link SharedSubscriptionInfo} instances on
- * unmarshal so recovery code can detect shared subscriptions via
- * {@code instanceof}.
+ * {@code shared}.
  */
 public class SubscriptionInfoMarshaller extends org.apache.activemq.openwire.v12.SubscriptionInfoMarshaller {
-
-    @Override
-    public DataStructure createObject() {
-        return new SharedSubscriptionInfo();
-    }
 
     @Override
     public void tightUnmarshal(OpenWireFormat wireFormat, Object o, DataInput dataIn, BooleanStream bs) throws IOException {
         super.tightUnmarshal(wireFormat, o, dataIn, bs);
 
-        SharedSubscriptionInfo info = (SharedSubscriptionInfo) o;
+        SubscriptionInfo info = (SubscriptionInfo) o;
         info.setShared(bs.readBoolean());
     }
 
@@ -53,12 +44,7 @@ public class SubscriptionInfoMarshaller extends org.apache.activemq.openwire.v12
     public int tightMarshal1(OpenWireFormat wireFormat, Object o, BooleanStream bs) throws IOException {
         int rc = super.tightMarshal1(wireFormat, o, bs);
 
-        if (o instanceof SharedSubscriptionInfo) {
-            SharedSubscriptionInfo info = (SharedSubscriptionInfo) o;
-            bs.writeBoolean(info.isShared());
-        } else {
-            bs.writeBoolean(false);
-        }
+        bs.writeBoolean(((SubscriptionInfo) o).isShared());
 
         return rc + 0;
     }
@@ -74,7 +60,7 @@ public class SubscriptionInfoMarshaller extends org.apache.activemq.openwire.v12
     public void looseUnmarshal(OpenWireFormat wireFormat, Object o, DataInput dataIn) throws IOException {
         super.looseUnmarshal(wireFormat, o, dataIn);
 
-        SharedSubscriptionInfo info = (SharedSubscriptionInfo) o;
+        SubscriptionInfo info = (SubscriptionInfo) o;
         info.setShared(dataIn.readBoolean());
     }
 
@@ -82,11 +68,6 @@ public class SubscriptionInfoMarshaller extends org.apache.activemq.openwire.v12
     public void looseMarshal(OpenWireFormat wireFormat, Object o, DataOutput dataOut) throws IOException {
         super.looseMarshal(wireFormat, o, dataOut);
 
-        if (o instanceof SharedSubscriptionInfo) {
-            SharedSubscriptionInfo info = (SharedSubscriptionInfo) o;
-            dataOut.writeBoolean(info.isShared());
-        } else {
-            dataOut.writeBoolean(false);
-        }
+        dataOut.writeBoolean(((SubscriptionInfo) o).isShared());
     }
 }

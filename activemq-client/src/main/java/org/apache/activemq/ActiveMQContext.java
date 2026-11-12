@@ -61,10 +61,8 @@ public class ActiveMQContext implements JMSContext {
 
     private static final boolean DEFAULT_AUTO_START = true;
 
-    // protected so a subclass (e.g. SharedJMSContext) can construct a
-    // same-typed child sharing this connection from newChildContext(int).
-    protected final ActiveMQConnection activemqConnection;
-    protected final AtomicLong connectionCounter;
+    private final ActiveMQConnection activemqConnection;
+    private final AtomicLong connectionCounter;
     protected ActiveMQSession activemqSession = null;
 
     // Configuration
@@ -88,7 +86,7 @@ public class ActiveMQContext implements JMSContext {
         this.connectionCounter = new AtomicLong(1l);
     }
 
-    protected ActiveMQContext(final ActiveMQConnection activemqConnection, final int sessionMode, final AtomicLong connectionCounter) {
+    private ActiveMQContext(final ActiveMQConnection activemqConnection, final int sessionMode, final AtomicLong connectionCounter) {
         this.activemqConnection = activemqConnection;
         this.sessionMode = sessionMode;
         this.connectionCounter = connectionCounter;
@@ -102,15 +100,6 @@ public class ActiveMQContext implements JMSContext {
         ActiveMQSession.validateSessionMode(sessionMode);
 
         connectionCounter.incrementAndGet();
-        return newChildContext(sessionMode);
-    }
-
-    /**
-     * Creates the context returned by {@link #createContext(int)}, sharing this
-     * context's connection and reference count. A subclass overrides this to
-     * keep its own type for child contexts.
-     */
-    protected JMSContext newChildContext(int sessionMode) {
         return new ActiveMQContext(activemqConnection, sessionMode, connectionCounter);
     }
 
@@ -459,7 +448,15 @@ public class ActiveMQContext implements JMSContext {
         if (topic == null) {
             throw new InvalidDestinationRuntimeException("Topic cannot be null");
         }
-        throw new UnsupportedOperationException("createSharedDurableConsumer(topic, name) is not supported");
+        activemqConnection.checkSharedSubscriptionSupport();
+        try {
+            if(getAutoStart()) {
+                start();
+            }
+            return new ActiveMQConsumer(this, activemqSession.createSharedDurableConsumer(topic, name));
+        } catch (JMSException e) {
+            throw JMSExceptionSupport.convertToJMSRuntimeException(e);
+        }
     }
 
     @Override
@@ -468,7 +465,15 @@ public class ActiveMQContext implements JMSContext {
         if (topic == null) {
             throw new InvalidDestinationRuntimeException("Topic cannot be null");
         }
-        throw new UnsupportedOperationException("createSharedDurableConsumer(topic, name, messageSelector) is not supported");
+        activemqConnection.checkSharedSubscriptionSupport();
+        try {
+            if(getAutoStart()) {
+                start();
+            }
+            return new ActiveMQConsumer(this, activemqSession.createSharedDurableConsumer(topic, name, messageSelector));
+        } catch (JMSException e) {
+            throw JMSExceptionSupport.convertToJMSRuntimeException(e);
+        }
     }
 
     @Override
@@ -477,7 +482,15 @@ public class ActiveMQContext implements JMSContext {
         if (topic == null) {
             throw new InvalidDestinationRuntimeException("Topic cannot be null");
         }
-        throw new UnsupportedOperationException("createSharedConsumer(topic, sharedSubscriptionName) is not supported");
+        activemqConnection.checkSharedSubscriptionSupport();
+        try {
+            if(getAutoStart()) {
+                start();
+            }
+            return new ActiveMQConsumer(this, activemqSession.createSharedConsumer(topic, sharedSubscriptionName));
+        } catch (JMSException e) {
+            throw JMSExceptionSupport.convertToJMSRuntimeException(e);
+        }
     }
 
     @Override
@@ -486,7 +499,15 @@ public class ActiveMQContext implements JMSContext {
         if (topic == null) {
             throw new InvalidDestinationRuntimeException("Topic cannot be null");
         }
-        throw new UnsupportedOperationException("createSharedConsumer(topic, sharedSubscriptionName, messageSelector) is not supported");
+        activemqConnection.checkSharedSubscriptionSupport();
+        try {
+            if(getAutoStart()) {
+                start();
+            }
+            return new ActiveMQConsumer(this, activemqSession.createSharedConsumer(topic, sharedSubscriptionName, messageSelector));
+        } catch (JMSException e) {
+            throw JMSExceptionSupport.convertToJMSRuntimeException(e);
+        }
     }
 
     @Override

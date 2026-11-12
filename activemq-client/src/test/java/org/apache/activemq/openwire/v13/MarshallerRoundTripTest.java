@@ -28,8 +28,6 @@ import org.apache.activemq.command.ConsumerId;
 import org.apache.activemq.command.ConsumerInfo;
 import org.apache.activemq.command.ConnectionId;
 import org.apache.activemq.command.SessionId;
-import org.apache.activemq.command.SharedConsumerInfo;
-import org.apache.activemq.command.SharedSubscriptionInfo;
 import org.apache.activemq.command.SubscriptionInfo;
 import org.apache.activemq.openwire.OpenWireFormat;
 import org.junit.Before;
@@ -52,7 +50,7 @@ public class MarshallerRoundTripTest {
 
     @Test
     public void testSharedConsumerInfoRoundTrip() throws Exception {
-        SharedConsumerInfo original = new SharedConsumerInfo();
+        ConsumerInfo original = new ConsumerInfo();
         original.setConsumerId(new ConsumerId(new SessionId(new ConnectionId("conn1"), 1), 1));
         original.setDestination(new ActiveMQTopic("test.topic"));
         original.setSubscriptionName("mySub");
@@ -63,8 +61,8 @@ public class MarshallerRoundTripTest {
         byte[] bytes = marshal(original);
         Object result = unmarshal(bytes);
 
-        assertTrue("Should unmarshal as SharedConsumerInfo", result instanceof SharedConsumerInfo);
-        SharedConsumerInfo restored = (SharedConsumerInfo) result;
+        assertTrue("Should unmarshal as ConsumerInfo", result instanceof ConsumerInfo);
+        ConsumerInfo restored = (ConsumerInfo) result;
         assertTrue(restored.isShared());
         assertTrue(restored.isDurable());
         assertEquals("mySub", restored.getSubscriptionName());
@@ -73,8 +71,8 @@ public class MarshallerRoundTripTest {
     }
 
     @Test
-    public void testSharedConsumerInfoNonSharedRoundTrip() throws Exception {
-        SharedConsumerInfo original = new SharedConsumerInfo();
+    public void testNonSharedConsumerInfoRoundTrip() throws Exception {
+        ConsumerInfo original = new ConsumerInfo();
         original.setConsumerId(new ConsumerId(new SessionId(new ConnectionId("conn1"), 1), 2));
         original.setDestination(new ActiveMQTopic("test.topic"));
         original.setShared(false);
@@ -83,15 +81,15 @@ public class MarshallerRoundTripTest {
         byte[] bytes = marshal(original);
         Object result = unmarshal(bytes);
 
-        assertTrue(result instanceof SharedConsumerInfo);
-        SharedConsumerInfo restored = (SharedConsumerInfo) result;
+        assertTrue(result instanceof ConsumerInfo);
+        ConsumerInfo restored = (ConsumerInfo) result;
         assertFalse(restored.isShared());
         assertFalse(restored.isDurable());
     }
 
     @Test
     public void testSharedSubscriptionInfoRoundTrip() throws Exception {
-        SharedSubscriptionInfo original = new SharedSubscriptionInfo();
+        SubscriptionInfo original = new SubscriptionInfo();
         original.setClientId("client1");
         original.setSubscriptionName("mySub");
         original.setSelector("color = 'blue'");
@@ -102,9 +100,9 @@ public class MarshallerRoundTripTest {
         byte[] bytes = marshal(original);
         Object result = unmarshal(bytes);
 
-        assertTrue("Should unmarshal as SharedSubscriptionInfo",
-                result instanceof SharedSubscriptionInfo);
-        SharedSubscriptionInfo restored = (SharedSubscriptionInfo) result;
+        assertTrue("Should unmarshal as SubscriptionInfo",
+                result instanceof SubscriptionInfo);
+        SubscriptionInfo restored = (SubscriptionInfo) result;
         assertTrue(restored.isShared());
         assertEquals("client1", restored.getClientId());
         assertEquals("mySub", restored.getSubscriptionName());
@@ -113,7 +111,7 @@ public class MarshallerRoundTripTest {
 
     @Test
     public void testSharedSubscriptionInfoNullClientId() throws Exception {
-        SharedSubscriptionInfo original = new SharedSubscriptionInfo();
+        SubscriptionInfo original = new SubscriptionInfo();
         original.setSubscriptionName("sharedSub");
         original.setDestination(new ActiveMQTopic("test.topic"));
         original.setShared(true);
@@ -121,8 +119,8 @@ public class MarshallerRoundTripTest {
         byte[] bytes = marshal(original);
         Object result = unmarshal(bytes);
 
-        assertTrue(result instanceof SharedSubscriptionInfo);
-        SharedSubscriptionInfo restored = (SharedSubscriptionInfo) result;
+        assertTrue(result instanceof SubscriptionInfo);
+        SubscriptionInfo restored = (SubscriptionInfo) result;
         assertNull(restored.getClientId());
         assertTrue(restored.isShared());
     }
@@ -140,8 +138,8 @@ public class MarshallerRoundTripTest {
 
             Object result = unmarshal(marshal(original));
 
-            assertTrue(result instanceof SharedConsumerInfo);
-            SharedConsumerInfo restored = (SharedConsumerInfo) result;
+            assertTrue(result instanceof ConsumerInfo);
+            ConsumerInfo restored = (ConsumerInfo) result;
             assertFalse("tight=" + tight, restored.isShared());
             assertTrue("an ordinary durable subscriber must stay durable, tight=" + tight,
                     restored.isDurable());
@@ -161,8 +159,8 @@ public class MarshallerRoundTripTest {
 
             Object result = unmarshal(marshal(original));
 
-            assertTrue(result instanceof SharedConsumerInfo);
-            SharedConsumerInfo restored = (SharedConsumerInfo) result;
+            assertTrue(result instanceof ConsumerInfo);
+            ConsumerInfo restored = (ConsumerInfo) result;
             assertFalse("tight=" + tight, restored.isShared());
             assertFalse("tight=" + tight, restored.isDurable());
         }
@@ -177,7 +175,7 @@ public class MarshallerRoundTripTest {
                     String label = "tight=" + tight + ", durable=" + durable
                             + ", userSpecifiedClientId=" + userSpecifiedClientId;
 
-                    SharedConsumerInfo original = new SharedConsumerInfo();
+                    ConsumerInfo original = new ConsumerInfo();
                     original.setConsumerId(new ConsumerId(new SessionId(new ConnectionId("conn1"), 1), 5));
                     original.setDestination(new ActiveMQTopic("test.topic"));
                     original.setSubscriptionName("mySub");
@@ -189,8 +187,8 @@ public class MarshallerRoundTripTest {
 
                     Object result = unmarshal(marshal(original));
 
-                    assertTrue(label, result instanceof SharedConsumerInfo);
-                    SharedConsumerInfo restored = (SharedConsumerInfo) result;
+                    assertTrue(label, result instanceof ConsumerInfo);
+                    ConsumerInfo restored = (ConsumerInfo) result;
                     assertTrue(label, restored.isShared());
                     assertEquals(label, durable, restored.isDurable());
                     assertEquals(label, userSpecifiedClientId, restored.isUserSpecifiedClientId());
@@ -222,7 +220,7 @@ public class MarshallerRoundTripTest {
     public void testSharedFlagsAreNotWrittenAtV12() throws Exception {
         wireFormat.setVersion(12);
 
-        SharedConsumerInfo original = new SharedConsumerInfo();
+        ConsumerInfo original = new ConsumerInfo();
         original.setConsumerId(new ConsumerId(new SessionId(new ConnectionId("conn1"), 1), 4));
         original.setDestination(new ActiveMQTopic("test.topic"));
         original.setSubscriptionName("mySub");
@@ -231,9 +229,10 @@ public class MarshallerRoundTripTest {
 
         Object result = unmarshal(marshal(original));
 
-        assertFalse("v12 must not produce a SharedConsumerInfo",
-                result instanceof SharedConsumerInfo);
         assertTrue(result instanceof ConsumerInfo);
+        assertFalse("v12 must not carry the shared flag", ((ConsumerInfo) result).isShared());
+        assertFalse("v12 must not carry the user specified client id flag",
+                ((ConsumerInfo) result).isUserSpecifiedClientId());
         assertEquals("mySub", ((ConsumerInfo) result).getSubscriptionName());
     }
 
@@ -241,15 +240,14 @@ public class MarshallerRoundTripTest {
     public void testSharedSubscriptionFlagIsNotWrittenAtV12() throws Exception {
         wireFormat.setVersion(12);
 
-        SharedSubscriptionInfo original = new SharedSubscriptionInfo("client1", "mySub");
+        SubscriptionInfo original = new SubscriptionInfo("client1", "mySub");
         original.setDestination(new ActiveMQTopic("test.topic"));
         original.setShared(true);
 
         Object result = unmarshal(marshal(original));
 
-        assertFalse("v12 must not produce a SharedSubscriptionInfo",
-                result instanceof SharedSubscriptionInfo);
         assertTrue(result instanceof SubscriptionInfo);
+        assertFalse("v12 must not carry the shared flag", ((SubscriptionInfo) result).isShared());
         assertEquals("mySub", ((SubscriptionInfo) result).getSubscriptionName());
     }
 

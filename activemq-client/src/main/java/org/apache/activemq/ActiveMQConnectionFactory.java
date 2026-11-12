@@ -286,7 +286,7 @@ public class ActiveMQConnectionFactory extends JNDIBaseStorable implements Conne
     @Override
     public JMSContext createContext() {
         try {
-            return newContext(createActiveMQConnection());
+            return new ActiveMQContext(createActiveMQConnection());
         } catch (JMSException e) {
             throw JMSExceptionSupport.convertToJMSRuntimeException(e);
         }
@@ -298,7 +298,7 @@ public class ActiveMQConnectionFactory extends JNDIBaseStorable implements Conne
     @Override
     public JMSContext createContext(String userName, String password) {
         try {
-            return newContext(createActiveMQConnection(userName, password));
+            return new ActiveMQContext(createActiveMQConnection(userName, password));
         } catch (JMSException e) {
             throw JMSExceptionSupport.convertToJMSRuntimeException(e);
         }
@@ -311,7 +311,7 @@ public class ActiveMQConnectionFactory extends JNDIBaseStorable implements Conne
     public JMSContext createContext(String userName, String password, int sessionMode) {
         ActiveMQSession.validateSessionMode(sessionMode);
         try {
-            return newContext(createActiveMQConnection(userName, password), sessionMode);
+            return new ActiveMQContext(createActiveMQConnection(userName, password), sessionMode);
         } catch (JMSException e) {
             throw JMSExceptionSupport.convertToJMSRuntimeException(e);
         }
@@ -324,26 +324,10 @@ public class ActiveMQConnectionFactory extends JNDIBaseStorable implements Conne
     public JMSContext createContext(int sessionMode) {
         ActiveMQSession.validateSessionMode(sessionMode);
         try {
-            return newContext(createActiveMQConnection(getUserName(), getPassword()), sessionMode);
+            return new ActiveMQContext(createActiveMQConnection(getUserName(), getPassword()), sessionMode);
         } catch (JMSException e) {
             throw JMSExceptionSupport.convertToJMSRuntimeException(e);
         }
-    }
-
-    /**
-     * Creates the JMSContext returned by the createContext methods once the
-     * connection exists. A subclass that needs a different JMSContext type
-     * overrides this rather than the createContext methods themselves.
-     */
-    protected JMSContext newContext(ActiveMQConnection connection) {
-        return new ActiveMQContext(connection);
-    }
-
-    /**
-     * Session-mode variant of {@link #newContext(ActiveMQConnection)}.
-     */
-    protected JMSContext newContext(ActiveMQConnection connection, int sessionMode) {
-        return new ActiveMQContext(connection, sessionMode);
     }
 
     /**

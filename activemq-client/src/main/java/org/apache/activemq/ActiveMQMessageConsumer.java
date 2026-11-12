@@ -204,6 +204,22 @@ public class ActiveMQMessageConsumer implements MessageAvailableConsumer, StatsC
             String name, String selector, int prefetch,
             int maximumPendingMessageCount, boolean noLocal, boolean browser,
             boolean dispatchAsync, MessageListener messageListener) throws JMSException {
+        this(session, consumerId, dest, name, selector, prefetch, maximumPendingMessageCount, noLocal, browser,
+            dispatchAsync, messageListener, false, false);
+    }
+
+    /**
+     * Creates a consumer that may join a shared subscription. The flags have
+     * to be on the ConsumerInfo before it is sent, which happens in here.
+     *
+     * @param shared whether the consumer joins the shared subscription called name
+     * @param sharedDurable whether that shared subscription is durable
+     */
+    ActiveMQMessageConsumer(ActiveMQSession session, ConsumerId consumerId, ActiveMQDestination dest,
+            String name, String selector, int prefetch,
+            int maximumPendingMessageCount, boolean noLocal, boolean browser,
+            boolean dispatchAsync, MessageListener messageListener,
+            boolean shared, boolean sharedDurable) throws JMSException {
         if (dest == null) {
             throw new InvalidDestinationException("Don't understand null destinations");
         } else if (dest.getPhysicalName() == null) {
@@ -245,6 +261,11 @@ public class ActiveMQMessageConsumer implements MessageAvailableConsumer, StatsC
         this.info.setExclusive(this.session.connection.isExclusiveConsumer());
         this.info.setClientId(this.session.connection.getClientID());
         this.info.setSubscriptionName(name);
+        if (shared) {
+            this.info.setShared(true);
+            this.info.setDurable(sharedDurable);
+            this.info.setUserSpecifiedClientId(this.session.connection.isUserSpecifiedClientID());
+        }
         this.info.setPrefetchSize(prefetch);
         this.info.setCurrentPrefetchSize(prefetch);
         this.info.setMaximumPendingMessageLimit(maximumPendingMessageCount);
@@ -418,7 +439,7 @@ public class ActiveMQMessageConsumer implements MessageAvailableConsumer, StatsC
      * @return true if this is a durable topic subscriber
      */
     public boolean isDurableSubscriber() {
-        return info.getSubscriptionName() != null && info.getDestination().isTopic();
+        return info.isDurable() && info.getDestination().isTopic();
     }
 
     /**

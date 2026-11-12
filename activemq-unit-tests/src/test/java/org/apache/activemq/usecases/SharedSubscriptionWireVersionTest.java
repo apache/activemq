@@ -33,9 +33,8 @@ import jakarta.jms.JMSException;
 import jakarta.jms.Session;
 
 import org.apache.activemq.ActiveMQConnection;
-import org.apache.activemq.SharedTopicConnectionFactory;
+import org.apache.activemq.ActiveMQConnectionFactory;
 import org.apache.activemq.broker.BrokerService;
-import org.apache.activemq.broker.SharedTopicBrokerService;
 import org.apache.activemq.broker.region.RegionBroker;
 import org.apache.activemq.broker.region.TopicRegion;
 import org.apache.activemq.util.Wait;
@@ -66,7 +65,7 @@ public class SharedSubscriptionWireVersionTest {
     @Test(timeout = 60000)
     public void testSharedDurableConsumerRefusedBelowV13() throws Exception {
         final var broker = startBroker("refuse-durable", 0, 13);
-        try (var connection = new SharedTopicConnectionFactory(url(broker, 12)).createConnection()) {
+        try (var connection = new ActiveMQConnectionFactory(url(broker, 12)).createConnection()) {
             connection.start();
             final var session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
             final var topic = session.createTopic(TOPIC_NAME);
@@ -83,7 +82,7 @@ public class SharedSubscriptionWireVersionTest {
     @Test(timeout = 60000)
     public void testSharedConsumerRefusedBelowV13() throws Exception {
         final var broker = startBroker("refuse-non-durable", 0, 13);
-        try (var connection = new SharedTopicConnectionFactory(url(broker, 12)).createConnection()) {
+        try (var connection = new ActiveMQConnectionFactory(url(broker, 12)).createConnection()) {
             connection.start();
             final var session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
             final var topic = session.createTopic(TOPIC_NAME);
@@ -100,7 +99,7 @@ public class SharedSubscriptionWireVersionTest {
     @Test(timeout = 60000)
     public void testJMSContextSharedConsumersRefusedBelowV13() throws Exception {
         final var broker = startBroker("refuse-context", 0, 13);
-        try (var context = new SharedTopicConnectionFactory(url(broker, 12)).createContext()) {
+        try (var context = new ActiveMQConnectionFactory(url(broker, 12)).createContext()) {
             final var topic = context.createTopic(TOPIC_NAME);
 
             assertThrows(UnsupportedOperationException.class,
@@ -114,7 +113,7 @@ public class SharedSubscriptionWireVersionTest {
     @Test(timeout = 60000)
     public void testSharedDurableConsumerAllowedAtV13() throws Exception {
         final var broker = startBroker("allow-v13", 0, 13);
-        try (var connection = new SharedTopicConnectionFactory(url(broker, 13)).createConnection()) {
+        try (var connection = new ActiveMQConnectionFactory(url(broker, 13)).createConnection()) {
             connection.start();
             final var session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
             final var topic = session.createTopic(TOPIC_NAME);
@@ -133,7 +132,7 @@ public class SharedSubscriptionWireVersionTest {
         final var broker = startBroker("vm-marshal", 0, 13);
         final var vmUrl = "vm://" + broker.getBrokerName() + "?marshal=true";
 
-        try (var connection = new SharedTopicConnectionFactory(vmUrl).createConnection()) {
+        try (var connection = new ActiveMQConnectionFactory(vmUrl).createConnection()) {
             connection.start();
             final var session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
             final var topic = session.createTopic(TOPIC_NAME);
@@ -143,7 +142,7 @@ public class SharedSubscriptionWireVersionTest {
         }
         assertEquals("nothing may be created on the broker", 0, durableSubscriptionCount(broker));
 
-        try (var connection = new SharedTopicConnectionFactory(vmUrl + "&wireFormat.version=13").createConnection()) {
+        try (var connection = new ActiveMQConnectionFactory(vmUrl + "&wireFormat.version=13").createConnection()) {
             connection.start();
             final var session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
             final var topic = session.createTopic(TOPIC_NAME);
@@ -162,7 +161,7 @@ public class SharedSubscriptionWireVersionTest {
         final var older = startBroker("failover-older", 0, 12);
         final var failure = new AtomicReference<JMSException>();
 
-        final var factory = new SharedTopicConnectionFactory("failover:(" + url(current, 13) + "," + url(older, 13)
+        final var factory = new ActiveMQConnectionFactory("failover:(" + url(current, 13) + "," + url(older, 13)
             + ")?randomize=false&maxReconnectAttempts=4&initialReconnectDelay=10&useExponentialBackOff=false");
         try (var connection = factory.createConnection()) {
             connection.setExceptionListener(failure::set);
@@ -189,7 +188,7 @@ public class SharedSubscriptionWireVersionTest {
         final var olderPort = freePort();
         final var executor = Executors.newSingleThreadExecutor();
 
-        final var factory = new SharedTopicConnectionFactory("failover:(" + url(current, 13)
+        final var factory = new ActiveMQConnectionFactory("failover:(" + url(current, 13)
             + ",tcp://localhost:" + olderPort + "?wireFormat.version=13"
             + ")?randomize=false&initialReconnectDelay=10&useExponentialBackOff=false");
         try (var connection = factory.createConnection()) {
@@ -225,7 +224,7 @@ public class SharedSubscriptionWireVersionTest {
     }
 
     private BrokerService startBroker(String name, int port, int wireVersion) throws Exception {
-        final var broker = new SharedTopicBrokerService();
+        final var broker = new BrokerService();
         broker.setBrokerName(name);
         broker.setPersistent(false);
         broker.setUseJmx(false);

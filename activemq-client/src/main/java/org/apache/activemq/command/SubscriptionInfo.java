@@ -34,6 +34,7 @@ public class SubscriptionInfo implements DataStructure {
     protected String subscriptionName;
     protected String selector;
     protected boolean noLocal;
+    protected boolean shared;
 
     public SubscriptionInfo() {}
 
@@ -168,5 +169,18 @@ public class SubscriptionInfo implements DataStructure {
 
     public void setNoLocal(boolean noLocal) {
         this.noLocal = noLocal;
+    }
+
+    /**
+     * Whether this is a Jakarta Messaging shared durable subscription.
+     *
+     * @openwire:property version=13
+     */
+    public boolean isShared() {
+        return shared;
+    }
+
+    public void setShared(boolean shared) {
+        this.shared = shared;
     }
 }

@@ -252,6 +252,11 @@ public class ManagedRegionBroker extends RegionBroker {
 
     @Override
     public void removeConsumer(ConnectionContext context, ConsumerInfo info) throws Exception {
+        if (info.isShared()) {
+            removeSharedConsumer(context, info);
+            return;
+        }
+
         //Find subscriptions quickly by relying on the maps contained in the different Regions
         //that map consumer ids and subscriptions
         final Set<Subscription> subscriptions = findSubscriptions(info);
@@ -343,7 +348,40 @@ public class ManagedRegionBroker extends RegionBroker {
         super.send(exchange, message);
     }
 
+    /**
+     * Other consumers may still be attached to a shared subscription, so its
+     * MBean stays registered until the subscription itself goes away or, for
+     * a durable one, becomes inactive.
+     */
+    private void removeSharedConsumer(ConnectionContext context, ConsumerInfo info) throws Exception {
+        Subscription sub = null;
+        for (Subscription candidate : findSubscriptions(info)) {
+            sub = candidate;
+            break;
+        }
+
+        super.removeConsumer(context, info);
+
+        if (sub instanceof DurableTopicSubscription && !((DurableTopicSubscription) sub).isActive()) {
+            ObjectName name = sub.getObjectName();
+            if (name != null) {
+                unregisterSubscription(name, true);
+            }
+        }
+    }
+
     public void unregisterSubscription(Subscription sub) {
+        if (sub.getConsumerInfo() != null && sub.getConsumerInfo().isShared()) {
+            // removeConsumer leaves the MBean of a shared subscription registered
+            ObjectName sharedName = sub.getObjectName();
+            if (sharedName != null) {
+                try {
+                    unregisterSubscription(sharedName, false);
+                } catch (Exception e) {
+                    LOG.warn("Failed to unregister shared subscription MBean: {}", e.getMessage(), e);
+                }
+            }
+        }
         ObjectName name = subscriptionMap.remove(sub);
         if (name != null) {
             try {

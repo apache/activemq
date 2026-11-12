@@ -32,9 +32,7 @@ import jakarta.jms.Session;
 import jakarta.jms.TextMessage;
 
 import org.apache.activemq.ActiveMQConnectionFactory;
-import org.apache.activemq.SharedTopicConnectionFactory;
 import org.apache.activemq.broker.BrokerService;
-import org.apache.activemq.broker.SharedTopicBrokerService;
 import org.apache.activemq.broker.region.DurableTopicSubscription;
 import org.apache.activemq.broker.region.RegionBroker;
 import org.apache.activemq.broker.region.TopicRegion;
@@ -109,7 +107,7 @@ public class NonConduitDurableSubscriptionBridgeTest {
     @Test(timeout = 120000)
     public void testSharedDurableBacklogSurvivesReconnect() throws Exception {
         startBrokers(true);
-        final var factory = new SharedTopicConnectionFactory(SHARED_CLIENT_URL);
+        final var factory = new ActiveMQConnectionFactory(SHARED_CLIENT_URL);
         final var expected = new ArrayList<String>();
         final var received = new ArrayList<String>();
         String nameOnA = null;
@@ -153,7 +151,7 @@ public class NonConduitDurableSubscriptionBridgeTest {
     @Test(timeout = 120000)
     public void testSharedDurableDemandStaysWhileAnyConsumerRemains() throws Exception {
         startBrokers(true);
-        final var factory = new SharedTopicConnectionFactory(SHARED_CLIENT_URL);
+        final var factory = new ActiveMQConnectionFactory(SHARED_CLIENT_URL);
         final var expected = new ArrayList<String>();
         final var received = new ArrayList<String>();
 
@@ -280,7 +278,7 @@ public class NonConduitDurableSubscriptionBridgeTest {
     }
 
     private BrokerService createBroker(String name, boolean sharedTopics) throws Exception {
-        final var broker = sharedTopics ? new SharedTopicBrokerService() : new BrokerService();
+        final var broker = new BrokerService();
         broker.setBrokerName(name);
         broker.setPersistent(false);
         broker.setUseJmx(false);
