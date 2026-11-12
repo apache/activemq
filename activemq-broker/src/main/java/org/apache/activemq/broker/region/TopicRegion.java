@@ -126,10 +126,13 @@ public class TopicRegion extends AbstractRegion {
     public Subscription addConsumer(ConnectionContext context, ConsumerInfo info) throws Exception {
         // a consumer forwarded by a network bridge is never joined to a shared subscription here
         if (!info.isShared() || !info.getNetworkConsumerIds().isEmpty()) {
-            if (info.isDurable() && !sharedDurableSubs.isEmpty()) {
-                checkConflictWithSharedSubscription(context, info);
+            final boolean downgraded = info.isDurable() && !sharedDurableSubs.isEmpty()
+                    && checkConflictWithSharedSubscription(context, info);
+            final Subscription sub = doAddConsumer(context, info);
+            if (downgraded) {
+                clearPersistedSharedFlag(context, info);
             }
-            return doAddConsumer(context, info);
+            return sub;
         }
 
         if (info.getSubscriptionName() == null || info.getSubscriptionName().isEmpty()) {
@@ -679,6 +682,53 @@ public class TopicRegion extends AbstractRegion {
     }
 
     /**
+     * Records in the store that a durable subscription is no longer shared, so
+     * it does not come back as a shared subscription after a restart.
+     */
+    private void clearPersistedSharedFlag(ConnectionContext context, ConsumerInfo info) {
+        ActiveMQDestination destination = info.getDestination();
+        if (destination == null || destination.isPattern()) {
+            return;
+        }
+
+        destinationsLock.readLock().lock();
+        try {
+            Set<Destination> dests = destinationMap.unsynchronizedGet(destination);
+            if (dests != null) {
+                for (Destination dest : dests) {
+                    if (dest instanceof Topic) {
+                        TopicMessageStore store = (TopicMessageStore) dest.getMessageStore();
+                        if (store != null) {
+                            clearPersistedSharedFlag(store, context.getClientId(), info.getSubscriptionName());
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            LOG.warn("Failed to clear the persisted shared flag of subscription '{}': {}",
+                    info.getSubscriptionName(), e.getMessage(), e);
+        } finally {
+            destinationsLock.readLock().unlock();
+        }
+    }
+
+    private static void clearPersistedSharedFlag(TopicMessageStore store, String clientId, String subscriptionName)
+            throws IOException {
+        SubscriptionInfo stored = store.lookupSubscription(clientId, subscriptionName);
+        if (stored == null || !stored.isShared()) {
+            return;
+        }
+        stored.setShared(false);
+        // A store that holds on to the object it was given has the change
+        // already. One that keeps a marshalled copy needs it written again,
+        // which leaves the messages waiting for the subscription in place.
+        SubscriptionInfo current = store.lookupSubscription(clientId, subscriptionName);
+        if (current != null && current.isShared()) {
+            store.addSubscription(stored, false);
+        }
+    }
+
+    /**
      * The shared flag of a durable subscription is only written to the store
      * from OpenWire v13. An older store version would bring the subscription
      * back as an ordinary durable subscription after a restart.
@@ -721,7 +771,8 @@ public class TopicRegion extends AbstractRegion {
     }
 
     // Called for an ordinary durable consumer while shared durable subscriptions exist.
-    private void checkConflictWithSharedSubscription(ConnectionContext context, ConsumerInfo info) throws JMSException {
+    // Returns true when a shared subscription was converted to make way for it.
+    private boolean checkConflictWithSharedSubscription(ConnectionContext context, ConsumerInfo info) throws JMSException {
         SubscriptionKey key = sharedKey(context.getClientId(), info.getSubscriptionName());
         DurableTopicSubscription existing = durableSubscriptions.get(key);
         if (existing instanceof SharedDurableTopicSubscription) {
@@ -743,7 +794,9 @@ public class TopicRegion extends AbstractRegion {
                     "(topicSubscriptionDowngradeEnabled=true)", info.getSubscriptionName());
             sharedDurableSubs.remove(key);
             durableSubscriptions.remove(key);
+            return true;
         }
+        return false;
     }
 
     // A consumer may only join a shared subscription that has the same topic

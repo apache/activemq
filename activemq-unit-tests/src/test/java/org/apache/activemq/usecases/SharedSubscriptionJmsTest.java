@@ -38,7 +38,9 @@ import org.apache.activemq.ActiveMQErrorCode;
 import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.ActiveMQConnectionFactory;
 import org.apache.activemq.broker.jmx.BrokerView;
+import org.apache.activemq.broker.region.DurableTopicSubscription;
 import org.apache.activemq.broker.region.RegionBroker;
+import org.apache.activemq.broker.region.SharedDurableTopicSubscription;
 import org.apache.activemq.broker.region.TopicRegion;
 import org.apache.activemq.util.Wait;
 import org.junit.After;
@@ -721,6 +723,135 @@ public class SharedSubscriptionJmsTest {
         Message msg = shared.receive(WAIT_TIMEOUT);
         assertNotNull("the shared consumer still receives", msg);
         assertEquals("still-shared", ((TextMessage) msg).getText());
+    }
+
+    // The messages waiting for a subscription stay with it when it is converted.
+    @Test
+    public void testUpgradeKeepsBacklog() throws Exception {
+        startConversionBroker("shared-jms-conv5");
+        connection1 = factory.createConnection();
+        connection1.setClientID("client-conv5");
+        connection1.start();
+        Session session = connection1.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        Topic topic = session.createTopic("test.shared.conv5");
+
+        session.createDurableSubscriber(topic, "convSub5").close();
+        sendMessages(session, topic, 3);
+
+        MessageConsumer shared = session.createSharedDurableConsumer(topic, "convSub5");
+        assertEquals(3, receiveAll(shared));
+    }
+
+    @Test
+    public void testDowngradeKeepsBacklog() throws Exception {
+        startConversionBroker("shared-jms-conv6");
+        connection1 = factory.createConnection();
+        connection1.setClientID("client-conv6");
+        connection1.start();
+        Session session = connection1.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        Topic topic = session.createTopic("test.shared.conv6");
+
+        session.createSharedDurableConsumer(topic, "convSub6").close();
+        sendMessages(session, topic, 3);
+
+        MessageConsumer unshared = session.createDurableSubscriber(topic, "convSub6");
+        assertEquals(3, receiveAll(unshared));
+    }
+
+    // A conversion is recorded in the store, so the subscription keeps its new
+    // kind and its messages across a broker restart, with the switches off again.
+    @Test
+    public void testUpgradeIsRecordedInTheStore() throws Exception {
+        final String brokerName = "shared-jms-conv7";
+        startPersistentConversionBroker(brokerName, true, true, false);
+        connection1 = factory.createConnection();
+        connection1.setClientID("client-conv7");
+        connection1.start();
+        Session session = connection1.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        Topic topic = session.createTopic("test.shared.conv7");
+        session.createDurableSubscriber(topic, "convSub7").close();
+        sendMessages(session, topic, 3);
+        session.createSharedDurableConsumer(topic, "convSub7").close();
+        connection1.close();
+
+        startPersistentConversionBroker(brokerName, false, false, false);
+        assertTrue("restored as a shared subscription",
+                onlyDurableSubscription() instanceof SharedDurableTopicSubscription);
+
+        connection1 = factory.createConnection();
+        connection1.setClientID("client-conv7");
+        connection1.start();
+        session = connection1.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        MessageConsumer shared = session.createSharedDurableConsumer(topic, "convSub7");
+        assertEquals(3, receiveAll(shared));
+    }
+
+    @Test
+    public void testDowngradeIsRecordedInTheStore() throws Exception {
+        final String brokerName = "shared-jms-conv8";
+        startPersistentConversionBroker(brokerName, true, false, true);
+        connection1 = factory.createConnection();
+        connection1.setClientID("client-conv8");
+        connection1.start();
+        Session session = connection1.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        Topic topic = session.createTopic("test.shared.conv8");
+        session.createSharedDurableConsumer(topic, "convSub8").close();
+        sendMessages(session, topic, 3);
+        session.createDurableSubscriber(topic, "convSub8").close();
+        connection1.close();
+
+        startPersistentConversionBroker(brokerName, false, false, false);
+        assertFalse("restored as an unshared subscription",
+                onlyDurableSubscription() instanceof SharedDurableTopicSubscription);
+
+        connection1 = factory.createConnection();
+        connection1.setClientID("client-conv8");
+        connection1.start();
+        session = connection1.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        MessageConsumer unshared = session.createDurableSubscriber(topic, "convSub8");
+        assertEquals(3, receiveAll(unshared));
+    }
+
+    private void startPersistentConversionBroker(String brokerName, boolean deleteOnStartup, boolean upgrade,
+            boolean downgrade) throws Exception {
+        broker.stop();
+        broker.waitUntilStopped();
+
+        broker = new BrokerService();
+        broker.setPersistent(true);
+        broker.setUseJmx(false);
+        broker.setBrokerName(brokerName);
+        broker.setDataDirectory("target/test-data/" + brokerName);
+        broker.setStoreOpenWireVersion(13);
+        broker.setDeleteAllMessagesOnStartup(deleteOnStartup);
+        broker.setTopicSubscriptionUpgradeEnabled(upgrade);
+        broker.setTopicSubscriptionDowngradeEnabled(downgrade);
+        broker.addConnector("vm://" + brokerName);
+        broker.start();
+        broker.waitUntilStarted();
+        factory = new ActiveMQConnectionFactory("vm://" + brokerName);
+    }
+
+    private DurableTopicSubscription onlyDurableSubscription() {
+        TopicRegion region = (TopicRegion) ((RegionBroker) broker.getRegionBroker()).getTopicRegion();
+        assertEquals(1, region.getDurableSubscriptions().size());
+        return region.getDurableSubscriptions().values().iterator().next();
+    }
+
+    private static void sendMessages(Session session, Topic topic, int count) throws JMSException {
+        MessageProducer producer = session.createProducer(topic);
+        for (int i = 0; i < count; i++) {
+            producer.send(session.createTextMessage("msg-" + i));
+        }
+        producer.close();
+    }
+
+    private static int receiveAll(MessageConsumer consumer) throws JMSException {
+        int received = 0;
+        while (consumer.receive(2000) != null) {
+            received++;
+        }
+        return received;
     }
 
     private void startConversionBroker(String brokerName) throws Exception {
