@@ -20,6 +20,7 @@ import static org.junit.Assert.*;
 
 import jakarta.jms.JMSException;
 
+import org.apache.activemq.ActiveMQErrorCode;
 import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.ConnectionContext;
 import org.apache.activemq.broker.region.Subscription;
@@ -28,6 +29,7 @@ import org.apache.activemq.command.ConnectionId;
 import org.apache.activemq.command.ConsumerId;
 import org.apache.activemq.command.ConsumerInfo;
 import org.apache.activemq.command.SessionId;
+import org.apache.activemq.util.SubscriptionKey;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -276,71 +278,149 @@ public class TopicRegionSharedSubscriptionTest {
     }
 
     @Test
-    public void testConversionEnabledAllowsSharedToUnshared() throws Exception {
-        brokerService.stop();
-        brokerService.waitUntilStopped();
+    public void testDowngradeEnabledConvertsSharedToUnshared() throws Exception {
+        BrokerService convBroker = restartWithConversion("conv-test-1", false, true);
 
-        BrokerService convBroker = new BrokerService();
-        convBroker.setTopicSubscriptionConversionEnabled(true);
-        convBroker.setPersistent(false);
-        convBroker.setUseJmx(false);
-        convBroker.setBrokerName("conv-test-1");
-        convBroker.start();
-        convBroker.waitUntilStarted();
-        try {
-            ConnectionContext ctx1 = new ConnectionContext();
-            ctx1.setClientId("client-1");
-            ctx1.setBroker(convBroker.getBroker());
-            ConsumerInfo sharedInfo = createSharedConsumerInfo("conn-1", 1, 1, "convertSub", true);
-            convBroker.getBroker().addConsumer(ctx1, sharedInfo);
-            convBroker.getBroker().removeConsumer(ctx1, sharedInfo);
+        ConnectionContext ctx1 = createContext(convBroker, "client-1");
+        ConsumerInfo sharedInfo = createSharedConsumerInfo("conn-1", 1, 1, "convertSub", true);
+        convBroker.getBroker().addConsumer(ctx1, sharedInfo);
+        convBroker.getBroker().removeConsumer(ctx1, sharedInfo);
 
-            ConnectionContext ctx2 = new ConnectionContext();
-            ctx2.setClientId("client-1");
-            ctx2.setBroker(convBroker.getBroker());
-            ConsumerInfo unsharedInfo = createDurableConsumerInfo("conn-2", 1, 2, "convertSub");
-            Subscription sub = convBroker.getBroker().addConsumer(ctx2, unsharedInfo);
-            assertNotNull(sub);
-            assertFalse("Should be unshared after conversion",
-                    sub instanceof SharedDurableTopicSubscription);
-        } finally {
-            convBroker.stop();
-            convBroker.waitUntilStopped();
-        }
+        ConnectionContext ctx2 = createContext(convBroker, "client-1");
+        ConsumerInfo unsharedInfo = createDurableConsumerInfo("conn-2", 1, 2, "convertSub");
+        Subscription sub = convBroker.getBroker().addConsumer(ctx2, unsharedInfo);
+        assertNotNull(sub);
+        assertFalse("Should be unshared after conversion", sub instanceof SharedDurableTopicSubscription);
     }
 
     @Test
-    public void testConversionEnabledAllowsUnsharedToShared() throws Exception {
+    public void testUpgradeEnabledConvertsUnsharedToShared() throws Exception {
+        BrokerService convBroker = restartWithConversion("conv-test-2", true, false);
+
+        ConnectionContext ctx1 = createContext(convBroker, "client-1");
+        ConsumerInfo unsharedInfo = createDurableConsumerInfo("conn-1", 1, 1, "convertSub");
+        convBroker.getBroker().addConsumer(ctx1, unsharedInfo);
+        convBroker.getBroker().removeConsumer(ctx1, unsharedInfo);
+
+        ConnectionContext ctx2 = createContext(convBroker, "client-1");
+        ConsumerInfo sharedInfo = createSharedConsumerInfo("conn-2", 1, 2, "convertSub", true);
+        Subscription sub = convBroker.getBroker().addConsumer(ctx2, sharedInfo);
+        assertNotNull(sub);
+        assertTrue("Should be shared after conversion", sub instanceof SharedDurableTopicSubscription);
+    }
+
+    // each direction has its own switch
+    @Test
+    public void testUpgradeEnabledDoesNotAllowDowngrade() throws Exception {
+        BrokerService convBroker = restartWithConversion("conv-test-3", true, false);
+
+        ConnectionContext ctx1 = createContext(convBroker, "client-1");
+        ConsumerInfo sharedInfo = createSharedConsumerInfo("conn-1", 1, 1, "convertSub", true);
+        convBroker.getBroker().addConsumer(ctx1, sharedInfo);
+        convBroker.getBroker().removeConsumer(ctx1, sharedInfo);
+
+        ConnectionContext ctx2 = createContext(convBroker, "client-1");
+        ConsumerInfo unsharedInfo = createDurableConsumerInfo("conn-2", 1, 2, "convertSub");
+        JMSException conflict = assertThrows(JMSException.class,
+                () -> convBroker.getBroker().addConsumer(ctx2, unsharedInfo));
+        assertEquals(ActiveMQErrorCode.SUBSCRIPTION_TYPE_CONFLICT, conflict.getErrorCode());
+        assertTrue("the subscription stays shared",
+                durableSubscription(convBroker, "client-1", "convertSub") instanceof SharedDurableTopicSubscription);
+    }
+
+    @Test
+    public void testDowngradeEnabledDoesNotAllowUpgrade() throws Exception {
+        BrokerService convBroker = restartWithConversion("conv-test-4", false, true);
+
+        ConnectionContext ctx1 = createContext(convBroker, "client-1");
+        ConsumerInfo unsharedInfo = createDurableConsumerInfo("conn-1", 1, 1, "convertSub");
+        convBroker.getBroker().addConsumer(ctx1, unsharedInfo);
+        convBroker.getBroker().removeConsumer(ctx1, unsharedInfo);
+
+        ConnectionContext ctx2 = createContext(convBroker, "client-1");
+        ConsumerInfo sharedInfo = createSharedConsumerInfo("conn-2", 1, 2, "convertSub", true);
+        JMSException conflict = assertThrows(JMSException.class,
+                () -> convBroker.getBroker().addConsumer(ctx2, sharedInfo));
+        assertEquals(ActiveMQErrorCode.SUBSCRIPTION_TYPE_CONFLICT, conflict.getErrorCode());
+        assertFalse("the subscription stays unshared",
+                durableSubscription(convBroker, "client-1", "convertSub") instanceof SharedDurableTopicSubscription);
+    }
+
+    // a subscription is never converted out from under its consumers
+    @Test
+    public void testUpgradeRefusedWhileUnsharedConsumerAttached() throws Exception {
+        BrokerService convBroker = restartWithConversion("conv-test-5", true, true);
+
+        ConnectionContext ctx1 = createContext(convBroker, "client-1");
+        ConsumerInfo unsharedInfo = createDurableConsumerInfo("conn-1", 1, 1, "convertSub");
+        convBroker.getBroker().addConsumer(ctx1, unsharedInfo);
+
+        ConnectionContext ctx2 = createContext(convBroker, "client-1");
+        ConsumerInfo sharedInfo = createSharedConsumerInfo("conn-2", 1, 2, "convertSub", true);
+        JMSException inUse = assertThrows(JMSException.class,
+                () -> convBroker.getBroker().addConsumer(ctx2, sharedInfo));
+        assertEquals(ActiveMQErrorCode.SUBSCRIPTION_IN_USE, inUse.getErrorCode());
+
+        DurableTopicSubscription existing = durableSubscription(convBroker, "client-1", "convertSub");
+        assertFalse("the subscription stays unshared", existing instanceof SharedDurableTopicSubscription);
+        assertTrue("the attached consumer keeps its subscription", existing.isActive());
+
+        // once the consumer has gone the subscription can be converted
+        convBroker.getBroker().removeConsumer(ctx1, unsharedInfo);
+        Subscription sub = convBroker.getBroker().addConsumer(ctx2, sharedInfo);
+        assertTrue(sub instanceof SharedDurableTopicSubscription);
+    }
+
+    @Test
+    public void testDowngradeRefusedWhileSharedConsumersAttached() throws Exception {
+        BrokerService convBroker = restartWithConversion("conv-test-6", true, true);
+
+        ConnectionContext ctx1 = createContext(convBroker, "client-1");
+        ConsumerInfo sharedInfo = createSharedConsumerInfo("conn-1", 1, 1, "convertSub", true);
+        convBroker.getBroker().addConsumer(ctx1, sharedInfo);
+
+        ConnectionContext ctx2 = createContext(convBroker, "client-1");
+        ConsumerInfo unsharedInfo = createDurableConsumerInfo("conn-2", 1, 2, "convertSub");
+        JMSException inUse = assertThrows(JMSException.class,
+                () -> convBroker.getBroker().addConsumer(ctx2, unsharedInfo));
+        assertEquals(ActiveMQErrorCode.SUBSCRIPTION_IN_USE, inUse.getErrorCode());
+
+        DurableTopicSubscription existing = durableSubscription(convBroker, "client-1", "convertSub");
+        assertTrue("the subscription stays shared", existing instanceof SharedDurableTopicSubscription);
+        assertTrue("the attached consumer keeps its subscription", existing.isActive());
+
+        // once the last consumer has gone the subscription can be converted
+        convBroker.getBroker().removeConsumer(ctx1, sharedInfo);
+        Subscription sub = convBroker.getBroker().addConsumer(ctx2, unsharedInfo);
+        assertFalse(sub instanceof SharedDurableTopicSubscription);
+    }
+
+    // replaces the broker from setUp, which tearDown then stops
+    private BrokerService restartWithConversion(String name, boolean upgrade, boolean downgrade) throws Exception {
         brokerService.stop();
         brokerService.waitUntilStopped();
 
-        BrokerService convBroker = new BrokerService();
-        convBroker.setTopicSubscriptionConversionEnabled(true);
-        convBroker.setPersistent(false);
-        convBroker.setUseJmx(false);
-        convBroker.setBrokerName("conv-test-2");
-        convBroker.start();
-        convBroker.waitUntilStarted();
-        try {
-            ConnectionContext ctx1 = new ConnectionContext();
-            ctx1.setClientId("client-1");
-            ctx1.setBroker(convBroker.getBroker());
-            ConsumerInfo unsharedInfo = createDurableConsumerInfo("conn-1", 1, 1, "convertSub");
-            convBroker.getBroker().addConsumer(ctx1, unsharedInfo);
-            convBroker.getBroker().removeConsumer(ctx1, unsharedInfo);
+        brokerService = new BrokerService();
+        brokerService.setTopicSubscriptionUpgradeEnabled(upgrade);
+        brokerService.setTopicSubscriptionDowngradeEnabled(downgrade);
+        brokerService.setPersistent(false);
+        brokerService.setUseJmx(false);
+        brokerService.setBrokerName(name);
+        brokerService.start();
+        brokerService.waitUntilStarted();
+        return brokerService;
+    }
 
-            ConnectionContext ctx2 = new ConnectionContext();
-            ctx2.setClientId("client-1");
-            ctx2.setBroker(convBroker.getBroker());
-            ConsumerInfo sharedInfo = createSharedConsumerInfo("conn-2", 1, 2, "convertSub", true);
-            Subscription sub = convBroker.getBroker().addConsumer(ctx2, sharedInfo);
-            assertNotNull(sub);
-            assertTrue("Should be shared after conversion",
-                    sub instanceof SharedDurableTopicSubscription);
-        } finally {
-            convBroker.stop();
-            convBroker.waitUntilStopped();
-        }
+    private static ConnectionContext createContext(BrokerService broker, String clientId) throws Exception {
+        ConnectionContext ctx = new ConnectionContext();
+        ctx.setClientId(clientId);
+        ctx.setBroker(broker.getBroker());
+        return ctx;
+    }
+
+    private static DurableTopicSubscription durableSubscription(BrokerService broker, String clientId, String name) {
+        TopicRegion region = (TopicRegion) ((RegionBroker) broker.getRegionBroker()).getTopicRegion();
+        return region.getDurableSubscription(new SubscriptionKey(clientId, name));
     }
 
     private ConsumerInfo createDurableConsumerInfo(String connId, int session, int consumer,

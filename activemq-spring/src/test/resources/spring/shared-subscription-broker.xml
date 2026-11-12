@@ -28,14 +28,15 @@
   http://activemq.apache.org/schema/core http://activemq.apache.org/schema/core/activemq-core.xsd">
 
   <!-- storeOpenWireVersion 13 is needed for shared durable subscriptions on a
-       persistent store. topicSubscriptionConversionEnabled lets a durable
-       subscription change between shared and unshared. -->
+       persistent store. topicSubscriptionUpgradeEnabled lets an unshared durable
+       subscription become a shared one. The opposite direction has its own
+       switch, topicSubscriptionDowngradeEnabled, which is left off here. -->
   <broker xmlns="http://activemq.apache.org/schema/core"
       brokerName="sharedSubscriptionXBeanBroker"
       useJmx="false"
       persistent="false"
       storeOpenWireVersion="13"
-      topicSubscriptionConversionEnabled="true">
+      topicSubscriptionUpgradeEnabled="true">
 
     <transportConnectors>
       <transportConnector uri="tcp://localhost:0" />

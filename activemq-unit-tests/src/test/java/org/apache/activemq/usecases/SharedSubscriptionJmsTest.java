@@ -34,6 +34,7 @@ import jakarta.jms.Session;
 import jakarta.jms.TextMessage;
 import jakarta.jms.Topic;
 
+import org.apache.activemq.ActiveMQErrorCode;
 import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.ActiveMQConnectionFactory;
 import org.apache.activemq.broker.jmx.BrokerView;
@@ -583,7 +584,7 @@ public class SharedSubscriptionJmsTest {
         broker.setPersistent(false);
         broker.setUseJmx(true);
         broker.setBrokerName("shared-jms-conv1");
-        broker.setTopicSubscriptionConversionEnabled(true);
+        broker.setTopicSubscriptionUpgradeEnabled(true);
         broker.addConnector("vm://shared-jms-conv1");
         broker.start();
         broker.waitUntilStarted();
@@ -632,7 +633,7 @@ public class SharedSubscriptionJmsTest {
         broker.setPersistent(false);
         broker.setUseJmx(true);
         broker.setBrokerName("shared-jms-conv2");
-        broker.setTopicSubscriptionConversionEnabled(true);
+        broker.setTopicSubscriptionDowngradeEnabled(true);
         broker.addConnector("vm://shared-jms-conv2");
         broker.start();
         broker.waitUntilStarted();
@@ -670,6 +671,72 @@ public class SharedSubscriptionJmsTest {
         Message msg = unshared.receive(WAIT_TIMEOUT);
         assertNotNull("Should receive message after shared-to-unshared conversion", msg);
         assertEquals("converted-msg-2", ((TextMessage) msg).getText());
+    }
+
+    // A subscription is never converted while a consumer is attached to it,
+    // even with conversion switched on in both directions.
+    @Test
+    public void testUpgradeRefusedWhileUnsharedSubscriberAttached() throws Exception {
+        startConversionBroker("shared-jms-conv3");
+
+        connection1 = factory.createConnection();
+        connection1.setClientID("client-conv3");
+        connection1.start();
+        Session session = connection1.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        Topic topic = session.createTopic("test.shared.conv3");
+        MessageConsumer unshared = session.createDurableSubscriber(topic, "convSub3");
+
+        try {
+            session.createSharedDurableConsumer(topic, "convSub3");
+            fail("an attached unshared subscriber must keep its subscription");
+        } catch (JMSException expected) {
+            assertEquals(ActiveMQErrorCode.SUBSCRIPTION_IN_USE, expected.getErrorCode());
+        }
+
+        session.createProducer(topic).send(session.createTextMessage("still-unshared"));
+        Message msg = unshared.receive(WAIT_TIMEOUT);
+        assertNotNull("the unshared subscriber still receives", msg);
+        assertEquals("still-unshared", ((TextMessage) msg).getText());
+    }
+
+    @Test
+    public void testDowngradeRefusedWhileSharedConsumerAttached() throws Exception {
+        startConversionBroker("shared-jms-conv4");
+
+        connection1 = factory.createConnection();
+        connection1.setClientID("client-conv4");
+        connection1.start();
+        Session session = connection1.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        Topic topic = session.createTopic("test.shared.conv4");
+        MessageConsumer shared = session.createSharedDurableConsumer(topic, "convSub4");
+
+        try {
+            session.createDurableSubscriber(topic, "convSub4");
+            fail("an attached shared consumer must keep its subscription");
+        } catch (JMSException expected) {
+            assertEquals(ActiveMQErrorCode.SUBSCRIPTION_IN_USE, expected.getErrorCode());
+        }
+
+        session.createProducer(topic).send(session.createTextMessage("still-shared"));
+        Message msg = shared.receive(WAIT_TIMEOUT);
+        assertNotNull("the shared consumer still receives", msg);
+        assertEquals("still-shared", ((TextMessage) msg).getText());
+    }
+
+    private void startConversionBroker(String brokerName) throws Exception {
+        broker.stop();
+        broker.waitUntilStopped();
+
+        broker = new BrokerService();
+        broker.setPersistent(false);
+        broker.setUseJmx(false);
+        broker.setBrokerName(brokerName);
+        broker.setTopicSubscriptionUpgradeEnabled(true);
+        broker.setTopicSubscriptionDowngradeEnabled(true);
+        broker.addConnector("vm://" + brokerName);
+        broker.start();
+        broker.waitUntilStarted();
+        factory = new ActiveMQConnectionFactory("vm://" + brokerName);
     }
 
     @Test

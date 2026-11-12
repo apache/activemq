@@ -47,17 +47,20 @@ public class SharedSubscriptionBrokerXBeanTest {
     }
 
     @Test
-    public void testConversionAttributeIsAppliedToTheBroker() throws Exception {
+    public void testUpgradeAttributeIsAppliedToTheBroker() throws Exception {
         broker = createBroker();
 
         assertEquals("sharedSubscriptionXBeanBroker", broker.getBrokerName());
-        assertTrue("topicSubscriptionConversionEnabled=\"true\" in the XML must reach the bean",
-                broker.isTopicSubscriptionConversionEnabled());
+        assertTrue("topicSubscriptionUpgradeEnabled=\"true\" in the XML must reach the bean",
+                broker.isTopicSubscriptionUpgradeEnabled());
+        assertFalse("the downgrade switch is separate and was not set",
+                broker.isTopicSubscriptionDowngradeEnabled());
     }
 
     @Test
     public void testConversionIsOffByDefault() {
-        assertFalse(new BrokerService().isTopicSubscriptionConversionEnabled());
+        assertFalse(new BrokerService().isTopicSubscriptionUpgradeEnabled());
+        assertFalse(new BrokerService().isTopicSubscriptionDowngradeEnabled());
     }
 
     /**
@@ -74,13 +77,14 @@ public class SharedSubscriptionBrokerXBeanTest {
     }
 
     @Test
-    public void testConversionSettingReachesTheTopicRegion() throws Exception {
+    public void testConversionSettingsReachTheTopicRegion() throws Exception {
         broker = createBroker();
         broker.start();
         broker.waitUntilStarted();
 
-        RegionBroker regionBroker = (RegionBroker) broker.getRegionBroker();
-        assertTrue(((TopicRegion) regionBroker.getTopicRegion()).isTopicSubscriptionConversionEnabled());
+        TopicRegion region = (TopicRegion) ((RegionBroker) broker.getRegionBroker()).getTopicRegion();
+        assertTrue(region.isTopicSubscriptionUpgradeEnabled());
+        assertFalse(region.isTopicSubscriptionDowngradeEnabled());
     }
 
     private BrokerService createBroker() throws Exception {
