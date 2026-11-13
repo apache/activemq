@@ -62,6 +62,7 @@ import org.apache.activemq.management.StatsImpl;
 import org.apache.activemq.selector.SelectorParser;
 import org.apache.activemq.transaction.Synchronization;
 import org.apache.activemq.util.Callback;
+import org.apache.activemq.util.ConsumerInfoOptions;
 import org.apache.activemq.util.IntrospectionSupport;
 import org.apache.activemq.util.JMSExceptionSupport;
 import org.apache.activemq.util.ThreadPoolUtils;
@@ -278,7 +279,7 @@ public class ActiveMQMessageConsumer implements MessageAvailableConsumer, StatsC
         if (dest.getOptions() != null) {
             Map<String, Object> options = IntrospectionSupport.extractProperties(
                 new HashMap<String, Object>(dest.getOptions()), "consumer.");
-            IntrospectionSupport.setProperties(this.info, options);
+            ConsumerInfoOptions.setProperties(this.info, options);
             if (options.size() > 0) {
                 String msg = "There are " + options.size()
                     + " consumer options that couldn't be set on the consumer."

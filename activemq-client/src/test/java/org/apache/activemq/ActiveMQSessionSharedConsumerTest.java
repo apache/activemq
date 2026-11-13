@@ -27,6 +27,7 @@ import jakarta.jms.MessageConsumer;
 import jakarta.jms.Session;
 
 import org.apache.activemq.ActiveMQSession;
+import org.apache.activemq.ConfigurationException;
 import org.apache.activemq.command.ActiveMQTopic;
 import org.apache.activemq.command.ConsumerInfo;
 import org.junit.After;
@@ -145,6 +146,70 @@ public class ActiveMQSessionSharedConsumerTest {
 
         ConsumerInfo regular = findConsumerInfo();
         assertNotNull("Regular ConsumerInfo should be sent", regular);
+    }
+
+    @Test
+    public void testSharedOptionOnDestinationIsRefused() throws Exception {
+        var topic = new ActiveMQTopic("test.topic?consumer.shared=true&consumer.subscriptionName=mySub");
+        try {
+            session.createConsumer(topic);
+            fail("consumer.shared should be refused like an unknown option");
+        } catch (ConfigurationException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("shared"));
+        }
+        assertNull("Nothing should reach the broker", findTestTopicConsumerInfo());
+    }
+
+    @Test
+    public void testDurableAndClientIdOptionsOnDestinationAreRefused() throws Exception {
+        for (String option : new String[] {"consumer.durable=true", "consumer.userSpecifiedClientId=true"}) {
+            try {
+                session.createSharedConsumer(new ActiveMQTopic("test.topic?" + option), "mySub");
+                fail(option + " should be refused like an unknown option");
+            } catch (ConfigurationException expected) {
+            }
+        }
+        assertNull("Nothing should reach the broker", findTestTopicConsumerInfo());
+    }
+
+    @Test
+    public void testSharedConsumerCannotBeUnsharedByOption() throws Exception {
+        try {
+            session.createSharedConsumer(new ActiveMQTopic("test.topic?consumer.shared=false"), "mySub");
+            fail("consumer.shared should be refused like an unknown option");
+        } catch (ConfigurationException expected) {
+        }
+        assertNull("Nothing should reach the broker", findTestTopicConsumerInfo());
+    }
+
+    @Test
+    public void testOtherOptionsStillApplyToSharedConsumer() throws Exception {
+        session.createSharedConsumer(new ActiveMQTopic("test.topic?consumer.prefetchSize=3"), "mySub");
+
+        ConsumerInfo sent = findSharedConsumerInfo();
+        assertNotNull(sent);
+        assertEquals(3, sent.getPrefetchSize());
+    }
+
+    @Test
+    public void testConnectionConsumerIgnoresSharedOption() throws Exception {
+        var topic = new ActiveMQTopic("test.topic?consumer.shared=true&consumer.exclusive=true");
+        connection.createConnectionConsumer(topic, null, null, 10);
+
+        ConsumerInfo sent = findTestTopicConsumerInfo();
+        assertNotNull(sent);
+        assertFalse(sent.isShared());
+        assertTrue("Other options still apply", sent.isExclusive());
+    }
+
+    private ConsumerInfo findTestTopicConsumerInfo() {
+        for (Object cmd : transport.getSent()) {
+            if (cmd instanceof ConsumerInfo
+                    && "test.topic".equals(((ConsumerInfo) cmd).getDestination().getPhysicalName())) {
+                return (ConsumerInfo) cmd;
+            }
+        }
+        return null;
     }
 
     private ConsumerInfo findSharedConsumerInfo() {

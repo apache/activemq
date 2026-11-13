@@ -65,6 +65,7 @@ import org.apache.activemq.command.ShutdownInfo;
 import org.apache.activemq.command.TransactionId;
 import org.apache.activemq.command.TransactionInfo;
 import org.apache.activemq.util.ByteArrayOutputStream;
+import org.apache.activemq.util.ConsumerInfoOptions;
 import org.apache.activemq.util.FactoryFinder;
 import org.apache.activemq.util.IOExceptionSupport;
 import org.apache.activemq.util.IdGenerator;
@@ -635,7 +636,7 @@ public class ProtocolConverter {
             consumerInfo.setSelector("convert_string_expressions:" + selector);
         }
 
-        IntrospectionSupport.setProperties(consumerInfo, headers, "activemq.");
+        ConsumerInfoOptions.setProperties(consumerInfo, headers, "activemq.");
 
         if (actualDest.isQueue() && consumerInfo.getSubscriptionName() != null) {
             throw new ProtocolException("Invalid Subscription: cannot durably subscribe to a Queue destination!");

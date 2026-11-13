@@ -102,6 +102,7 @@ import org.apache.activemq.transport.ResponseCallback;
 import org.apache.activemq.transport.Transport;
 import org.apache.activemq.transport.TransportListener;
 import org.apache.activemq.transport.failover.FailoverTransport;
+import org.apache.activemq.util.ConsumerInfoOptions;
 import org.apache.activemq.util.IdGenerator;
 import org.apache.activemq.util.IntrospectionSupport;
 import org.apache.activemq.util.JMSExceptionSupport;
@@ -1379,7 +1380,7 @@ public class ActiveMQConnection implements Connection, TopicConnection, QueueCon
         // Allows the options on the destination to configure the consumerInfo
         if (consumerInfo.getDestination().getOptions() != null) {
             Map<String, String> options = new HashMap<>(consumerInfo.getDestination().getOptions());
-            IntrospectionSupport.setProperties(consumerInfo, options, "consumer.");
+            ConsumerInfoOptions.setProperties(consumerInfo, options, "consumer.");
         }
 
         return new ActiveMQConnectionConsumer(this, sessionPool, consumerInfo);

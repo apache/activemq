@@ -50,6 +50,7 @@ import org.apache.activemq.selector.SelectorParser;
 import org.apache.activemq.transport.amqp.AmqpProtocolConverter;
 import org.apache.activemq.transport.amqp.AmqpProtocolException;
 import org.apache.activemq.transport.amqp.AmqpSupport;
+import org.apache.activemq.util.ConsumerInfoOptions;
 import org.apache.activemq.util.IntrospectionSupport;
 import org.apache.qpid.proton.amqp.DescribedType;
 import org.apache.qpid.proton.amqp.Symbol;
@@ -356,7 +357,7 @@ public class AmqpSession implements AmqpResource {
             if (destination.getOptions() != null) {
                 Map<String, Object> options = IntrospectionSupport.extractProperties(
                     new HashMap<String, Object>(destination.getOptions()), "consumer.");
-                IntrospectionSupport.setProperties(consumerInfo, options);
+                ConsumerInfoOptions.setProperties(consumerInfo, options);
                 if (options.size() > 0) {
                     String msg = "There are " + options.size()
                         + " consumer options that couldn't be set on the consumer."
