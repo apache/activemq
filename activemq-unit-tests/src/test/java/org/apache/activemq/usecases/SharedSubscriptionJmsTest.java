@@ -42,6 +42,7 @@ import org.apache.activemq.broker.region.DurableTopicSubscription;
 import org.apache.activemq.broker.region.RegionBroker;
 import org.apache.activemq.broker.region.SharedDurableTopicSubscription;
 import org.apache.activemq.broker.region.TopicRegion;
+import org.apache.activemq.command.ActiveMQDestination;
 import org.apache.activemq.util.Wait;
 import org.junit.After;
 import org.junit.Before;
@@ -756,6 +757,49 @@ public class SharedSubscriptionJmsTest {
 
         MessageConsumer unshared = session.createDurableSubscriber(topic, "convSub6");
         assertEquals(3, receiveAll(unshared));
+    }
+
+    // The subscription a conversion replaces is taken down completely. It
+    // must not go on holding the messages that were waiting for it.
+    @Test
+    public void testUpgradeReleasesTheReplacedSubscription() throws Exception {
+        startConversionBroker("shared-jms-conv9");
+        connection1 = factory.createConnection();
+        connection1.setClientID("client-conv9");
+        connection1.start();
+        Session session = connection1.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        Topic topic = session.createTopic("test.shared.conv9");
+        session.createDurableSubscriber(topic, "convSub9").close();
+        sendMessages(session, topic, 3);
+
+        MessageConsumer shared = session.createSharedDurableConsumer(topic, "convSub9");
+        assertEquals(3, receiveAll(shared));
+
+        assertNothingHeldFor(topic);
+    }
+
+    @Test
+    public void testDowngradeReleasesTheReplacedSubscription() throws Exception {
+        startConversionBroker("shared-jms-conv10");
+        connection1 = factory.createConnection();
+        connection1.setClientID("client-conv10");
+        connection1.start();
+        Session session = connection1.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        Topic topic = session.createTopic("test.shared.conv10");
+        session.createSharedDurableConsumer(topic, "convSub10").close();
+        sendMessages(session, topic, 3);
+
+        MessageConsumer unshared = session.createDurableSubscriber(topic, "convSub10");
+        assertEquals(3, receiveAll(unshared));
+
+        assertNothingHeldFor(topic);
+    }
+
+    private void assertNothingHeldFor(Topic topic) throws Exception {
+        final var destination = broker.getDestination((ActiveMQDestination) topic);
+        assertTrue("memory still in use for consumed messages: " + destination.getMemoryUsage().getUsage(),
+                Wait.waitFor(() -> destination.getMemoryUsage().getUsage() == 0, WAIT_TIMEOUT, WAIT_INTERVAL));
+        assertEquals("one subscription on the topic", 1, destination.getConsumers().size());
     }
 
     // A conversion is recorded in the store, so the subscription keeps its new

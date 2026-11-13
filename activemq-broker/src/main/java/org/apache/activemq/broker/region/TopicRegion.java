@@ -128,13 +128,10 @@ public class TopicRegion extends AbstractRegion {
     public Subscription addConsumer(ConnectionContext context, ConsumerInfo info) throws Exception {
         // a consumer forwarded by a network bridge is never joined to a shared subscription here
         if (!info.isShared() || !info.getNetworkConsumerIds().isEmpty()) {
-            final boolean downgraded = info.isDurable() && !sharedDurableSubs.isEmpty()
-                    && checkConflictWithSharedSubscription(context, info);
-            final Subscription sub = doAddConsumer(context, info);
-            if (downgraded) {
-                clearPersistedSharedFlag(context, info);
+            if (info.isDurable() && !sharedDurableSubs.isEmpty()) {
+                downgradeForUnsharedConsumer(context, info);
             }
-            return sub;
+            return doAddConsumer(context, info);
         }
 
         if (info.getSubscriptionName() == null || info.getSubscriptionName().isEmpty()) {
@@ -153,22 +150,29 @@ public class TopicRegion extends AbstractRegion {
             SubscriptionKey sharedKey) throws Exception {
         normalizeClientId(context);
 
+        SubscriptionKey joinKey = sharedKey;
         SharedDurableTopicSubscription existing = sharedDurableSubs.get(sharedKey);
+        if (existing == null) {
+            checkStoreKeepsSharedFlag(info);
+            // an unshared subscription of this name and client id is converted, when that is allowed, and then joined
+            existing = upgradeForSharedConsumer(context, info);
+            if (existing != null) {
+                joinKey = sharedKey(context.getClientId(), info.getSubscriptionName());
+            }
+        }
         if (existing != null) {
             validateSharedSubscriptionMatch(info, existing.getConsumerInfo());
             existing.addConsumer(context, info);
             subscriptions.put(info.getConsumerId(), existing);
-            consumerToSharedKey.put(info.getConsumerId(), sharedKey);
+            consumerToSharedKey.put(info.getConsumerId(), joinKey);
             if (!existing.isActive()) {
                 existing.activate(usageManager, context, info, broker);
                 onSharedDurableReactivated(context, existing);
             }
-            LOG.debug("Consumer {} joined shared durable subscription '{}'", info.getConsumerId(), sharedKey);
+            LOG.debug("Consumer {} joined shared durable subscription '{}'", info.getConsumerId(), joinKey);
             return existing;
         }
 
-        checkStoreKeepsSharedFlag(info);
-        checkConflictWithUnsharedSubscription(context, info);
         LOG.debug("Consumer {} creating new shared durable subscription '{}'", info.getConsumerId(), sharedKey);
         Subscription sub = doAddConsumer(context, info);
         consumerToSharedKey.put(info.getConsumerId(), sharedKey);
@@ -686,37 +690,6 @@ public class TopicRegion extends AbstractRegion {
     }
 
     /**
-     * Records in the store that a durable subscription is no longer shared, so
-     * it does not come back as a shared subscription after a restart.
-     */
-    private void clearPersistedSharedFlag(ConnectionContext context, ConsumerInfo info) {
-        ActiveMQDestination destination = info.getDestination();
-        if (destination == null || destination.isPattern()) {
-            return;
-        }
-
-        destinationsLock.readLock().lock();
-        try {
-            Set<Destination> dests = destinationMap.unsynchronizedGet(destination);
-            if (dests != null) {
-                for (Destination dest : dests) {
-                    if (dest instanceof Topic) {
-                        TopicMessageStore store = (TopicMessageStore) dest.getMessageStore();
-                        if (store != null) {
-                            recordSharedFlag(store, context.getClientId(), info.getSubscriptionName(), false, false);
-                        }
-                    }
-                }
-            }
-        } catch (Exception e) {
-            LOG.warn("Failed to clear the persisted shared flag of subscription '{}': {}",
-                    info.getSubscriptionName(), e.getMessage(), e);
-        } finally {
-            destinationsLock.readLock().unlock();
-        }
-    }
-
-    /**
      * Changes what the store has recorded about an existing durable
      * subscription being shared. Its position, and so the messages waiting
      * for it, stays as it is.
@@ -740,9 +713,11 @@ public class TopicRegion extends AbstractRegion {
     }
 
     /**
-     * Converts a durable subscription between shared and unshared on behalf of
-     * an administrator. The conversion switches are not consulted: they decide
-     * what a connecting client may cause, and this is an explicit request.
+     * Converts a durable subscription between shared and unshared. This is
+     * the one place a conversion happens, whether an administrator asked for
+     * it or a connecting client caused it. The conversion switches are not
+     * consulted here: they decide what a client may cause and are checked
+     * before this is called for one.
      * <p>
      * The subscription keeps its entry in the store and the messages waiting
      * for it. Only the object that represents it in the broker is replaced.
@@ -893,60 +868,56 @@ public class TopicRegion extends AbstractRegion {
         }
     }
 
-    // A shared durable subscription and an unshared one may not have the same
-    // name and client identifier. Called for a shared consumer that would
-    // create a new shared subscription.
-    private void checkConflictWithUnsharedSubscription(ConnectionContext context, ConsumerInfo info) throws JMSException {
-        SubscriptionKey key = sharedKey(context.getClientId(), info.getSubscriptionName());
-        DurableTopicSubscription existing = durableSubscriptions.get(key);
-        if (existing != null && !(existing instanceof SharedDurableTopicSubscription)) {
-            if (!topicSubscriptionUpgradeEnabled) {
-                throw new JMSException(
-                        "A shared durable subscription and an unshared durable subscription " +
-                        "may not have the same name and client identifier. " +
-                        "Subscription '" + info.getSubscriptionName() +
-                        "' exists as an unshared durable subscription.",
-                        ActiveMQErrorCode.SUBSCRIPTION_TYPE_CONFLICT);
-            }
-            if (existing.isActive()) {
-                throw new JMSException(
-                        "Cannot convert durable subscription '" + info.getSubscriptionName() +
-                        "' to a shared subscription while it has an active consumer.",
-                        ActiveMQErrorCode.SUBSCRIPTION_IN_USE);
-            }
-            LOG.warn("Converting unshared durable subscription '{}' to shared " +
-                    "(topicSubscriptionUpgradeEnabled=true)", info.getSubscriptionName());
-            durableSubscriptions.remove(key);
+    /**
+     * A shared durable subscription and an unshared one may not have the same
+     * name and client identifier. When a shared consumer asks for the name
+     * and client id of an unshared subscription, that subscription is
+     * converted if topicSubscriptionUpgradeEnabled allows it.
+     *
+     * @return the converted subscription for the consumer to join, or null
+     *         when there was no unshared subscription in the way
+     */
+    private SharedDurableTopicSubscription upgradeForSharedConsumer(ConnectionContext context, ConsumerInfo info)
+            throws Exception {
+        final SubscriptionKey key = sharedKey(context.getClientId(), info.getSubscriptionName());
+        final DurableTopicSubscription existing = durableSubscriptions.get(key);
+        if (existing == null || existing instanceof SharedDurableTopicSubscription) {
+            return null;
         }
+        if (!topicSubscriptionUpgradeEnabled) {
+            throw new JMSException(
+                    "A shared durable subscription and an unshared durable subscription " +
+                    "may not have the same name and client identifier. " +
+                    "Subscription '" + info.getSubscriptionName() +
+                    "' exists as an unshared durable subscription.",
+                    ActiveMQErrorCode.SUBSCRIPTION_TYPE_CONFLICT);
+        }
+        // checked before anything changes, as the consumer has to be able to join the result
+        validateSharedSubscriptionMatch(info, existing.getConsumerInfo());
+        convertDurableSubscription(key, true);
+        return (SharedDurableTopicSubscription) durableSubscriptions.get(key);
     }
 
-    // Called for an ordinary durable consumer while shared durable subscriptions exist.
-    // Returns true when a shared subscription was converted to make way for it.
-    private boolean checkConflictWithSharedSubscription(ConnectionContext context, ConsumerInfo info) throws JMSException {
-        SubscriptionKey key = sharedKey(context.getClientId(), info.getSubscriptionName());
-        DurableTopicSubscription existing = durableSubscriptions.get(key);
-        if (existing instanceof SharedDurableTopicSubscription) {
-            if (!topicSubscriptionDowngradeEnabled) {
-                throw new JMSException(
-                        "A shared durable subscription and an unshared durable subscription " +
-                        "may not have the same name and client identifier. " +
-                        "Subscription '" + info.getSubscriptionName() +
-                        "' exists as a shared durable subscription.",
-                        ActiveMQErrorCode.SUBSCRIPTION_TYPE_CONFLICT);
-            }
-            if (existing.isActive()) {
-                throw new JMSException(
-                        "Cannot convert shared durable subscription '" + info.getSubscriptionName() +
-                        "' to an unshared subscription while it has active consumers.",
-                        ActiveMQErrorCode.SUBSCRIPTION_IN_USE);
-            }
-            LOG.warn("Converting shared durable subscription '{}' to unshared " +
-                    "(topicSubscriptionDowngradeEnabled=true)", info.getSubscriptionName());
-            sharedDurableSubs.remove(key);
-            durableSubscriptions.remove(key);
-            return true;
+    /**
+     * The reverse of {@link #upgradeForSharedConsumer}: an ordinary durable
+     * subscriber asks for the name and client id of a shared subscription,
+     * which is converted if topicSubscriptionDowngradeEnabled allows it. The
+     * subscriber then takes it up like any inactive durable subscription.
+     */
+    private void downgradeForUnsharedConsumer(ConnectionContext context, ConsumerInfo info) throws Exception {
+        final SubscriptionKey key = sharedKey(context.getClientId(), info.getSubscriptionName());
+        if (!(durableSubscriptions.get(key) instanceof SharedDurableTopicSubscription)) {
+            return;
         }
-        return false;
+        if (!topicSubscriptionDowngradeEnabled) {
+            throw new JMSException(
+                    "A shared durable subscription and an unshared durable subscription " +
+                    "may not have the same name and client identifier. " +
+                    "Subscription '" + info.getSubscriptionName() +
+                    "' exists as a shared durable subscription.",
+                    ActiveMQErrorCode.SUBSCRIPTION_TYPE_CONFLICT);
+        }
+        convertDurableSubscription(key, false);
     }
 
     // A consumer may only join a shared subscription that has the same topic

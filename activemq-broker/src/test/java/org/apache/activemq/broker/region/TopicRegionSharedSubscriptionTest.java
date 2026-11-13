@@ -282,7 +282,7 @@ public class TopicRegionSharedSubscriptionTest {
         BrokerService convBroker = restartWithConversion("conv-test-1", false, true);
 
         ConnectionContext ctx1 = createContext(convBroker, "client-1");
-        ConsumerInfo sharedInfo = createSharedConsumerInfo("conn-1", 1, 1, "convertSub", true);
+        ConsumerInfo sharedInfo = createClientIdSharedConsumerInfo("conn-1", 1, 1, "convertSub", true);
         convBroker.getBroker().addConsumer(ctx1, sharedInfo);
         convBroker.getBroker().removeConsumer(ctx1, sharedInfo);
 
@@ -303,7 +303,7 @@ public class TopicRegionSharedSubscriptionTest {
         convBroker.getBroker().removeConsumer(ctx1, unsharedInfo);
 
         ConnectionContext ctx2 = createContext(convBroker, "client-1");
-        ConsumerInfo sharedInfo = createSharedConsumerInfo("conn-2", 1, 2, "convertSub", true);
+        ConsumerInfo sharedInfo = createClientIdSharedConsumerInfo("conn-2", 1, 2, "convertSub", true);
         Subscription sub = convBroker.getBroker().addConsumer(ctx2, sharedInfo);
         assertNotNull(sub);
         assertTrue("Should be shared after conversion", sub instanceof SharedDurableTopicSubscription);
@@ -315,7 +315,7 @@ public class TopicRegionSharedSubscriptionTest {
         BrokerService convBroker = restartWithConversion("conv-test-3", true, false);
 
         ConnectionContext ctx1 = createContext(convBroker, "client-1");
-        ConsumerInfo sharedInfo = createSharedConsumerInfo("conn-1", 1, 1, "convertSub", true);
+        ConsumerInfo sharedInfo = createClientIdSharedConsumerInfo("conn-1", 1, 1, "convertSub", true);
         convBroker.getBroker().addConsumer(ctx1, sharedInfo);
         convBroker.getBroker().removeConsumer(ctx1, sharedInfo);
 
@@ -338,7 +338,7 @@ public class TopicRegionSharedSubscriptionTest {
         convBroker.getBroker().removeConsumer(ctx1, unsharedInfo);
 
         ConnectionContext ctx2 = createContext(convBroker, "client-1");
-        ConsumerInfo sharedInfo = createSharedConsumerInfo("conn-2", 1, 2, "convertSub", true);
+        ConsumerInfo sharedInfo = createClientIdSharedConsumerInfo("conn-2", 1, 2, "convertSub", true);
         JMSException conflict = assertThrows(JMSException.class,
                 () -> convBroker.getBroker().addConsumer(ctx2, sharedInfo));
         assertEquals(ActiveMQErrorCode.SUBSCRIPTION_TYPE_CONFLICT, conflict.getErrorCode());
@@ -356,7 +356,7 @@ public class TopicRegionSharedSubscriptionTest {
         convBroker.getBroker().addConsumer(ctx1, unsharedInfo);
 
         ConnectionContext ctx2 = createContext(convBroker, "client-1");
-        ConsumerInfo sharedInfo = createSharedConsumerInfo("conn-2", 1, 2, "convertSub", true);
+        ConsumerInfo sharedInfo = createClientIdSharedConsumerInfo("conn-2", 1, 2, "convertSub", true);
         JMSException inUse = assertThrows(JMSException.class,
                 () -> convBroker.getBroker().addConsumer(ctx2, sharedInfo));
         assertEquals(ActiveMQErrorCode.SUBSCRIPTION_IN_USE, inUse.getErrorCode());
@@ -376,7 +376,7 @@ public class TopicRegionSharedSubscriptionTest {
         BrokerService convBroker = restartWithConversion("conv-test-6", true, true);
 
         ConnectionContext ctx1 = createContext(convBroker, "client-1");
-        ConsumerInfo sharedInfo = createSharedConsumerInfo("conn-1", 1, 1, "convertSub", true);
+        ConsumerInfo sharedInfo = createClientIdSharedConsumerInfo("conn-1", 1, 1, "convertSub", true);
         convBroker.getBroker().addConsumer(ctx1, sharedInfo);
 
         ConnectionContext ctx2 = createContext(convBroker, "client-1");
@@ -393,6 +393,14 @@ public class TopicRegionSharedSubscriptionTest {
         convBroker.getBroker().removeConsumer(ctx1, sharedInfo);
         Subscription sub = convBroker.getBroker().addConsumer(ctx2, unsharedInfo);
         assertFalse(sub instanceof SharedDurableTopicSubscription);
+    }
+
+    // a shared consumer on a connection whose client id the application set
+    private ConsumerInfo createClientIdSharedConsumerInfo(String connId, int session, int consumer,
+            String subName, boolean durable) {
+        ConsumerInfo info = createSharedConsumerInfo(connId, session, consumer, subName, durable);
+        info.setUserSpecifiedClientId(true);
+        return info;
     }
 
     // replaces the broker from setUp, which tearDown then stops
