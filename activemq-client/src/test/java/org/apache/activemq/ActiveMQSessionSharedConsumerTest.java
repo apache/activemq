@@ -22,6 +22,7 @@ import java.util.Queue;
 
 import jakarta.jms.Connection;
 import jakarta.jms.InvalidDestinationException;
+import jakarta.jms.InvalidSelectorException;
 import jakarta.jms.JMSException;
 import jakarta.jms.MessageConsumer;
 import jakarta.jms.Session;
@@ -134,6 +135,22 @@ public class ActiveMQSessionSharedConsumerTest {
     @Test(expected = JMSException.class)
     public void testCreateSharedDurableConsumerNullName() throws Exception {
         session.createSharedDurableConsumer(new ActiveMQTopic("t"), null);
+    }
+
+    @Test
+    public void testCreateSharedConsumerInvalidSelector() throws Exception {
+        var topic = new ActiveMQTopic("test.topic");
+        assertThrows(InvalidSelectorException.class,
+            () -> session.createSharedConsumer(topic, "mySub", "color = = 'blue'"));
+        assertNull("Nothing should reach the broker", findTestTopicConsumerInfo());
+    }
+
+    @Test
+    public void testCreateSharedDurableConsumerInvalidSelector() throws Exception {
+        var topic = new ActiveMQTopic("test.topic");
+        assertThrows(InvalidSelectorException.class,
+            () -> session.createSharedDurableConsumer(topic, "durSub", "color = = 'blue'"));
+        assertNull("Nothing should reach the broker", findTestTopicConsumerInfo());
     }
 
     @Test

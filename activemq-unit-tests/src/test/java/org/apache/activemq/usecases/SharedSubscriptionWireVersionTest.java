@@ -29,6 +29,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import jakarta.jms.InvalidDestinationException;
+import jakarta.jms.InvalidSelectorException;
 import jakarta.jms.JMSException;
 import jakarta.jms.Session;
 
@@ -93,6 +95,27 @@ public class SharedSubscriptionWireVersionTest {
                 () -> session.createSharedConsumer(topic, SUBSCRIPTION_NAME, "color = 'red'"));
         }
         // over an older wire format a named non-durable consumer would have become a durable subscription
+        assertEquals("nothing may be created on the broker", 0, durableSubscriptionCount(broker));
+    }
+
+    // a bad argument is reported as such even where shared subscriptions are not supported
+    @Test(timeout = 60000)
+    public void testBadArgumentsReportedBeforeUnsupportedBelowV13() throws Exception {
+        final var broker = startBroker("refuse-bad-arguments", 0, 13);
+        try (var connection = new ActiveMQConnectionFactory(url(broker, 12)).createConnection()) {
+            connection.start();
+            final var session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+            final var topic = session.createTopic(TOPIC_NAME);
+
+            assertThrows(InvalidSelectorException.class,
+                () -> session.createSharedConsumer(topic, SUBSCRIPTION_NAME, "color = = 'red'"));
+            assertThrows(InvalidSelectorException.class,
+                () -> session.createSharedDurableConsumer(topic, SUBSCRIPTION_NAME, "color = = 'red'"));
+            assertThrows(InvalidDestinationException.class,
+                () -> session.createSharedConsumer(null, SUBSCRIPTION_NAME));
+            assertThrows(InvalidDestinationException.class,
+                () -> session.createSharedDurableConsumer(null, SUBSCRIPTION_NAME, "color = 'red'"));
+        }
         assertEquals("nothing may be created on the broker", 0, durableSubscriptionCount(broker));
     }
 
