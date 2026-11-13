@@ -223,13 +223,21 @@ public class Topic extends BaseDestination implements Task {
     public void deleteSubscription(ConnectionContext context, SubscriptionKey key) throws Exception {
         if (topicStore != null) {
             topicStore.deleteSubscription(key.clientId, key.subscriptionName);
-            DurableTopicSubscription removed = durableSubscribers.remove(key);
-            if (removed != null) {
-                destinationStatistics.getConsumers().decrement();
-                // deactivate and remove
-                removed.deactivate(false, 0l);
-                consumers.remove(removed);
-            }
+            detachDurableSubscription(key);
+        }
+    }
+
+    /**
+     * Takes a durable subscription off this topic and leaves its entry in the
+     * store, with the messages waiting for it, in place.
+     */
+    void detachDurableSubscription(SubscriptionKey key) throws Exception {
+        DurableTopicSubscription removed = durableSubscribers.remove(key);
+        if (removed != null) {
+            destinationStatistics.getConsumers().decrement();
+            // deactivate and remove
+            removed.deactivate(false, 0l);
+            consumers.remove(removed);
         }
     }
 

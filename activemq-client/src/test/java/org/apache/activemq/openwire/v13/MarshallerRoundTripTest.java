@@ -96,6 +96,7 @@ public class MarshallerRoundTripTest {
         original.setDestination(new ActiveMQTopic("test.topic"));
         original.setNoLocal(false);
         original.setShared(true);
+        original.setUserSpecifiedClientId(true);
 
         byte[] bytes = marshal(original);
         Object result = unmarshal(bytes);
@@ -104,6 +105,7 @@ public class MarshallerRoundTripTest {
                 result instanceof SubscriptionInfo);
         SubscriptionInfo restored = (SubscriptionInfo) result;
         assertTrue(restored.isShared());
+        assertTrue(restored.isUserSpecifiedClientId());
         assertEquals("client1", restored.getClientId());
         assertEquals("mySub", restored.getSubscriptionName());
         assertEquals("color = 'blue'", restored.getSelector());
@@ -243,11 +245,14 @@ public class MarshallerRoundTripTest {
         SubscriptionInfo original = new SubscriptionInfo("client1", "mySub");
         original.setDestination(new ActiveMQTopic("test.topic"));
         original.setShared(true);
+        original.setUserSpecifiedClientId(true);
 
         Object result = unmarshal(marshal(original));
 
         assertTrue(result instanceof SubscriptionInfo);
         assertFalse("v12 must not carry the shared flag", ((SubscriptionInfo) result).isShared());
+        assertFalse("v12 must not carry the user specified client id flag",
+                ((SubscriptionInfo) result).isUserSpecifiedClientId());
         assertEquals("mySub", ((SubscriptionInfo) result).getSubscriptionName());
     }
 

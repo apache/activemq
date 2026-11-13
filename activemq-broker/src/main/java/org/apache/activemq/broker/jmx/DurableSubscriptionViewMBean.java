@@ -54,6 +54,24 @@ public interface DurableSubscriptionViewMBean extends SubscriptionViewMBean {
      */
     @MBeanInfo("Destroy or delete this subscription")
     void destroy() throws Exception;
+
+    /**
+     * Converts this durable subscription to a shared subscription, where the
+     * consumers of one subscription name share its messages. The messages
+     * waiting for the subscription are kept. Refused while a consumer is
+     * attached, and where the store cannot record a shared subscription.
+     */
+    @MBeanInfo("Convert this durable subscription to a shared subscription. It must have no active consumer.")
+    void upgradeToShared() throws Exception;
+
+    /**
+     * Converts this shared durable subscription to an ordinary durable
+     * subscription that belongs to its client id. The messages waiting for
+     * the subscription are kept. Refused while a consumer is attached, and
+     * for a shared subscription that does not belong to a client id.
+     */
+    @MBeanInfo("Convert this shared durable subscription to an unshared one. It must have no active consumer and must belong to a client id.")
+    void downgradeToUnshared() throws Exception;
     
     /**
      * @return true if the message cursor has memory space available

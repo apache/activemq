@@ -24,7 +24,9 @@ import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.ConnectionContext;
 import org.apache.activemq.broker.region.DurableTopicSubscription;
 import org.apache.activemq.broker.region.Subscription;
+import org.apache.activemq.broker.region.TopicRegion;
 import org.apache.activemq.command.RemoveSubscriptionInfo;
+import org.apache.activemq.util.SubscriptionKey;
 
 /**
  *
@@ -91,6 +93,21 @@ public class DurableSubscriptionView extends SubscriptionView implements Durable
         context.setBroker(broker);
         context.setClientId(clientId);
         brokerService.getBroker().removeSubscription(context, info);
+    }
+
+    @Override
+    public void upgradeToShared() throws Exception {
+        convert(true);
+    }
+
+    @Override
+    public void downgradeToUnshared() throws Exception {
+        convert(false);
+    }
+
+    private void convert(boolean shared) throws Exception {
+        ((TopicRegion) broker.getTopicRegion()).convertDurableSubscription(
+                new SubscriptionKey(getClientId(), getSubscriptionName()), shared);
     }
 
     public String toString() {

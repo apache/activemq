@@ -41,6 +41,7 @@ import org.apache.activemq.broker.region.TopicRegion;
 import org.apache.activemq.store.jdbc.JDBCPersistenceAdapter;
 import org.apache.activemq.store.jdbc.Statements;
 import org.apache.activemq.store.jdbc.adapter.H2JDBCAdapter;
+import org.apache.activemq.util.SubscriptionKey;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -158,6 +159,45 @@ public class H2JDBCSharedSubscriptionTest {
         assertEquals(2, receiveAll(connect().createDurableSubscriber(topic, SUBSCRIPTION_NAME)));
     }
 
+    // The conversion an administrator asks for over JMX is recorded as well.
+    @Test(timeout = 120000)
+    public void testAdministrativeConversionIsRecordedInTheStore() throws Exception {
+        startBroker(true, false, false);
+
+        var session = connect();
+        final var topic = session.createTopic(TOPIC_NAME);
+        session.createDurableSubscriber(topic, SUBSCRIPTION_NAME).close();
+        send(session, topic, 3);
+        final var key = new SubscriptionKey(CLIENT_ID, SUBSCRIPTION_NAME);
+
+        assertTrue(topicRegion().convertDurableSubscription(key, true));
+        restartBroker(true, false, false);
+        assertTrue(onlyDurableSubscription() instanceof SharedDurableTopicSubscription);
+
+        assertTrue(topicRegion().convertDurableSubscription(key, false));
+        restartBroker(true, false, false);
+        assertFalse(onlyDurableSubscription() instanceof SharedDurableTopicSubscription);
+
+        session = connect();
+        assertEquals(3, receiveAll(session.createDurableSubscriber(topic, SUBSCRIPTION_NAME)));
+    }
+
+    // Whether a shared subscription belongs to a client id is recorded too,
+    // so one without a client id is still refused after a restart.
+    @Test(timeout = 120000)
+    public void testSharedSubscriptionWithoutClientIdIsRecordedAsSuch() throws Exception {
+        startBroker(true, false, false);
+
+        final var session = connect(null);
+        session.createSharedDurableConsumer(session.createTopic(TOPIC_NAME), SUBSCRIPTION_NAME).close();
+
+        restartBroker(true, false, false);
+        final var key = topicRegion().getDurableSubscriptions().keySet().iterator().next();
+        final var refused = assertThrows(JMSException.class, () -> topicRegion().convertDurableSubscription(key, false));
+        assertTrue(refused.getMessage(), refused.getMessage().contains("does not belong to a client identifier"));
+        assertTrue(onlyDurableSubscription() instanceof SharedDurableTopicSubscription);
+    }
+
     // Tables created by an earlier version get the column on the next start.
     @Test(timeout = 120000)
     public void testColumnIsAddedToExistingTablesOnStartup() throws Exception {
@@ -215,11 +255,17 @@ public class H2JDBCSharedSubscriptionTest {
     }
 
     private Session connect() throws Exception {
+        return connect(CLIENT_ID);
+    }
+
+    private Session connect(String clientId) throws Exception {
         if (connection != null) {
             connection.close();
         }
         final var factory = new ActiveMQConnectionFactory("vm://" + BROKER_NAME + "?create=false");
-        factory.setClientID(CLIENT_ID);
+        if (clientId != null) {
+            factory.setClientID(clientId);
+        }
         connection = factory.createConnection();
         connection.start();
         return connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
@@ -231,9 +277,12 @@ public class H2JDBCSharedSubscriptionTest {
         }
     }
 
+    private TopicRegion topicRegion() {
+        return (TopicRegion) ((RegionBroker) broker.getRegionBroker()).getTopicRegion();
+    }
+
     private Collection<DurableTopicSubscription> durableSubscriptions() {
-        final var region = (TopicRegion) ((RegionBroker) broker.getRegionBroker()).getTopicRegion();
-        return region.getDurableSubscriptions().values();
+        return topicRegion().getDurableSubscriptions().values();
     }
 
     private DurableTopicSubscription onlyDurableSubscription() {

@@ -531,6 +531,7 @@ public class TopicRegion extends AbstractRegion {
         if (info.isShared()) {
             rc.setShared(true);
             rc.setDurable(true);
+            rc.setUserSpecifiedClientId(info.isUserSpecifiedClientId());
         }
         return rc;
     }
@@ -671,6 +672,7 @@ public class TopicRegion extends AbstractRegion {
                             subscriptionInfo.setSubscribedDestination(destination);
                             subscriptionInfo.setNoLocal(info.isNoLocal());
                             subscriptionInfo.setShared(true);
+                            subscriptionInfo.setUserSpecifiedClientId(info.isUserSpecifiedClientId());
                             store.addSubscription(subscriptionInfo, info.isRetroactive());
                         }
                     }
@@ -701,7 +703,7 @@ public class TopicRegion extends AbstractRegion {
                     if (dest instanceof Topic) {
                         TopicMessageStore store = (TopicMessageStore) dest.getMessageStore();
                         if (store != null) {
-                            clearPersistedSharedFlag(store, context.getClientId(), info.getSubscriptionName());
+                            recordSharedFlag(store, context.getClientId(), info.getSubscriptionName(), false, false);
                         }
                     }
                 }
@@ -714,20 +716,148 @@ public class TopicRegion extends AbstractRegion {
         }
     }
 
-    private static void clearPersistedSharedFlag(TopicMessageStore store, String clientId, String subscriptionName)
-            throws IOException {
+    /**
+     * Changes what the store has recorded about an existing durable
+     * subscription being shared. Its position, and so the messages waiting
+     * for it, stays as it is.
+     */
+    private static void recordSharedFlag(TopicMessageStore store, String clientId, String subscriptionName,
+            boolean shared, boolean userSpecifiedClientId) throws IOException {
         SubscriptionInfo stored = store.lookupSubscription(clientId, subscriptionName);
-        if (stored == null || !stored.isShared()) {
+        if (stored == null
+                || (stored.isShared() == shared && stored.isUserSpecifiedClientId() == userSpecifiedClientId)) {
             return;
         }
-        stored.setShared(false);
+        stored.setShared(shared);
+        stored.setUserSpecifiedClientId(userSpecifiedClientId);
         // A store that holds on to the object it was given has the change
-        // already. One that keeps a marshalled copy needs it written again,
-        // which leaves the messages waiting for the subscription in place.
+        // already. One that keeps its own copy needs it written again.
         SubscriptionInfo current = store.lookupSubscription(clientId, subscriptionName);
-        if (current != null && current.isShared()) {
+        if (current != null
+                && (current.isShared() != shared || current.isUserSpecifiedClientId() != userSpecifiedClientId)) {
             store.addSubscription(stored, false);
         }
+    }
+
+    /**
+     * Converts a durable subscription between shared and unshared on behalf of
+     * an administrator. The conversion switches are not consulted: they decide
+     * what a connecting client may cause, and this is an explicit request.
+     * <p>
+     * The subscription keeps its entry in the store and the messages waiting
+     * for it. Only the object that represents it in the broker is replaced.
+     *
+     * @return true when the subscription was converted, false when it was
+     *         already of the requested kind
+     * @throws JMSException when there is no such subscription, when it has an
+     *         active consumer, when the store cannot record a shared
+     *         subscription, or when a shared subscription that does not belong
+     *         to a client id is to become unshared
+     */
+    public boolean convertDurableSubscription(SubscriptionKey key, boolean shared) throws Exception {
+        final DurableTopicSubscription existing = durableSubscriptions.get(key);
+        if (existing == null) {
+            throw new InvalidDestinationException("No durable subscription exists for clientID: " + key.getClientId()
+                    + " and subscriptionName: " + key.getSubscriptionName());
+        }
+        final boolean wasShared = existing instanceof SharedDurableTopicSubscription;
+        if (wasShared == shared) {
+            return false;
+        }
+        if (existing.isActive()) {
+            throw new JMSException("Cannot convert durable subscription '" + key.getSubscriptionName()
+                    + "' while it has an active consumer.", ActiveMQErrorCode.SUBSCRIPTION_IN_USE);
+        }
+        final ConsumerInfo existingInfo = existing.getConsumerInfo();
+        if (shared) {
+            checkStoreKeepsSharedFlag(existingInfo);
+        } else if (!existingInfo.isUserSpecifiedClientId()) {
+            // As an unshared subscription it would belong to a client id the
+            // broker generated, and no subscriber could ever reconnect to it.
+            throw new JMSException("Cannot convert shared durable subscription '" + key.getSubscriptionName()
+                    + "' to an unshared subscription: it does not belong to a client identifier."
+                    + " Destroy the subscription instead.");
+        }
+
+        // an unshared durable subscription always belongs to its client id
+        final SubscriptionInfo replacementInfo = new SubscriptionInfo(key.getClientId(), key.getSubscriptionName());
+        replacementInfo.setSelector(existingInfo.getSelector());
+        replacementInfo.setSubscribedDestination(existingInfo.getDestination());
+        replacementInfo.setNoLocal(existingInfo.isNoLocal());
+        replacementInfo.setShared(shared);
+        replacementInfo.setUserSpecifiedClientId(shared);
+
+        durableSubscriptions.remove(key);
+        sharedDurableSubs.values().removeIf(sub -> sub == existing);
+        destinationsLock.readLock().lock();
+        try {
+            for (Destination dest : destinations.values()) {
+                Destination target = dest;
+                while (target instanceof DestinationFilter) {
+                    target = ((DestinationFilter) target).getNext();
+                }
+                if (target instanceof Topic) {
+                    Topic topic = (Topic) target;
+                    topic.detachDurableSubscription(key);
+                    TopicMessageStore store = (TopicMessageStore) topic.getMessageStore();
+                    if (store != null) {
+                        recordSharedFlag(store, key.getClientId(), key.getSubscriptionName(), shared, shared);
+                    }
+                }
+            }
+        } finally {
+            destinationsLock.readLock().unlock();
+        }
+        if (existingInfo.getConsumerId() != null) {
+            subscriptions.remove(existingInfo.getConsumerId());
+        }
+        destroySubscription(existing);
+
+        // put an inactive subscription of the other kind in its place, the way one is restored at startup
+        final ConsumerInfo replacementConsumer = createInactiveConsumerInfo(replacementInfo);
+        final ConnectionContext context = new ConnectionContext();
+        context.setBroker(broker);
+        context.setClientId(key.getClientId());
+        context.setConnectionId(replacementConsumer.getConsumerId().getParentId().getParentId());
+        final DurableTopicSubscription replacement = (DurableTopicSubscription) createSubscription(context, replacementConsumer);
+        replacement.setOfflineTimestamp(existing.getOfflineTimestamp());
+        destinationsLock.readLock().lock();
+        try {
+            Set<Destination> dests = destinationMap.unsynchronizedGet(replacementConsumer.getDestination());
+            if (dests != null) {
+                for (Destination dest : dests) {
+                    dest.addSubscription(context, replacement);
+                }
+            }
+        } finally {
+            destinationsLock.readLock().unlock();
+        }
+        LOG.info("Converted durable subscription {} to {}", key, shared ? "shared" : "unshared");
+        return true;
+    }
+
+    /**
+     * Converts every shared durable subscription to an unshared one, for an
+     * administrator preparing to move to a broker without shared
+     * subscriptions. A subscription that cannot be converted is left as it is.
+     *
+     * @return one line for each shared durable subscription, saying whether
+     *         it was converted or why it was skipped
+     */
+    public List<String> downgradeSharedDurableSubscriptions() {
+        final List<String> report = new ArrayList<>();
+        for (Map.Entry<SubscriptionKey, DurableTopicSubscription> entry : new ArrayList<>(durableSubscriptions.entrySet())) {
+            if (!(entry.getValue() instanceof SharedDurableTopicSubscription)) {
+                continue;
+            }
+            try {
+                convertDurableSubscription(entry.getKey(), false);
+                report.add("converted " + entry.getKey());
+            } catch (Exception e) {
+                report.add("skipped " + entry.getKey() + ": " + e.getMessage());
+            }
+        }
+        return report;
     }
 
     /**

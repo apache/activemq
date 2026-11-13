@@ -39,7 +39,10 @@ public interface SharedSubscriptionJDBCAdapter {
      * Marks an existing durable subscription as shared or not shared. Only
      * called when {@link #doCheckSharedSubscriptionColumn(TransactionContext)}
      * returned true.
+     *
+     * @param userSpecifiedClientId for a shared subscription, whether it
+     *        belongs to the given client id or is known by its name alone
      */
     void doSetSubscriptionShared(TransactionContext c, ActiveMQDestination destination, String clientId,
-            String subscriptionName, boolean shared) throws SQLException, IOException;
+            String subscriptionName, boolean shared, boolean userSpecifiedClientId) throws SQLException, IOException;
 }

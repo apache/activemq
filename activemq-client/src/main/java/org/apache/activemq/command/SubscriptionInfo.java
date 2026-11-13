@@ -35,6 +35,7 @@ public class SubscriptionInfo implements DataStructure {
     protected String selector;
     protected boolean noLocal;
     protected boolean shared;
+    protected boolean userSpecifiedClientId;
 
     public SubscriptionInfo() {}
 
@@ -182,5 +183,21 @@ public class SubscriptionInfo implements DataStructure {
 
     public void setShared(boolean shared) {
         this.shared = shared;
+    }
+
+    /**
+     * Whether a shared subscription belongs to the client id it is stored
+     * under. A shared subscription created by a connection that had no client
+     * id of its own is known by its name alone, and the client id stored with
+     * it is one the broker generated.
+     *
+     * @openwire:property version=13
+     */
+    public boolean isUserSpecifiedClientId() {
+        return userSpecifiedClientId;
+    }
+
+    public void setUserSpecifiedClientId(boolean userSpecifiedClientId) {
+        this.userSpecifiedClientId = userSpecifiedClientId;
     }
 }

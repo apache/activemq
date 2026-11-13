@@ -760,7 +760,7 @@ public class DefaultJDBCAdapter implements JDBCAdapter, SharedSubscriptionJDBCAd
             subscription.setSubscribedDestination(ActiveMQDestination.createDestination(rs.getString(2),
                     ActiveMQDestination.QUEUE_TYPE));
             if (sharedColumn) {
-                subscription.setShared(rs.getInt(3) == 1);
+                readSharedColumn(subscription, rs.getInt(3));
             }
             return subscription;
         } finally {
@@ -791,7 +791,7 @@ public class DefaultJDBCAdapter implements JDBCAdapter, SharedSubscriptionJDBCAd
                 subscription.setSubscribedDestination(ActiveMQDestination.createDestination(rs.getString(4),
                         ActiveMQDestination.QUEUE_TYPE));
                 if (sharedColumn) {
-                    subscription.setShared(rs.getInt(5) == 1);
+                    readSharedColumn(subscription, rs.getInt(5));
                 }
                 rc.add(subscription);
             }
@@ -838,13 +838,22 @@ public class DefaultJDBCAdapter implements JDBCAdapter, SharedSubscriptionJDBCAd
         return present;
     }
 
+    private static void readSharedColumn(SubscriptionInfo subscription, int value) {
+        subscription.setShared(value == Statements.SHARED_WITH_CLIENT_ID || value == Statements.SHARED_WITHOUT_CLIENT_ID);
+        subscription.setUserSpecifiedClientId(value == Statements.SHARED_WITH_CLIENT_ID);
+    }
+
     @Override
     public void doSetSubscriptionShared(TransactionContext c, ActiveMQDestination destination, String clientId,
-            String subscriptionName, boolean shared) throws SQLException, IOException {
+            String subscriptionName, boolean shared, boolean userSpecifiedClientId) throws SQLException, IOException {
         PreparedStatement s = null;
         try {
             s = c.getConnection().prepareStatement(this.statements.getUpdateDurableSubSharedStatement());
-            s.setInt(1, shared ? 1 : 0);
+            int value = 0;
+            if (shared) {
+                value = userSpecifiedClientId ? Statements.SHARED_WITH_CLIENT_ID : Statements.SHARED_WITHOUT_CLIENT_ID;
+            }
+            s.setInt(1, value);
             s.setString(2, destination.getQualifiedName());
             s.setString(3, clientId);
             s.setString(4, subscriptionName);

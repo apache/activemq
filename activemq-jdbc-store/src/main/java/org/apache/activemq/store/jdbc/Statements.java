@@ -26,9 +26,16 @@ public class Statements {
 
     /**
      * Optional column of the durable subscription table that marks a shared
-     * subscription: 1 when shared, 0 or NULL otherwise.
+     * subscription. See the SHARED_ values for what it holds. 0 or NULL means
+     * the subscription is not shared.
      */
     public static final String SHARED_SUBSCRIPTION_COLUMN = "SUB_SHARED";
+
+    /** The subscription is shared and belongs to the client id in CLIENT_ID. */
+    public static final int SHARED_WITH_CLIENT_ID = 1;
+
+    /** The subscription is shared and known by its name alone. CLIENT_ID holds a generated id. */
+    public static final int SHARED_WITHOUT_CLIENT_ID = 2;
 
     protected String messageTableName = "ACTIVEMQ_MSGS";
     protected String durableSubAcksTableName = "ACTIVEMQ_ACKS";

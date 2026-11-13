@@ -203,6 +203,7 @@ public class ManagedRegionBroker extends RegionBroker {
                 info.setSubscriptionName(sub.getConsumerInfo().getSubscriptionName());
                 info.setDestination(sub.getConsumerInfo().getDestination());
                 info.setSelector(sub.getSelector());
+                info.setShared(sub.getConsumerInfo().isShared());
                 addInactiveSubscription(key, info, sub);
             } else {
                 String userName = brokerService.isPopulateUserNameInMBeans() ? context.getUserName() : null;
@@ -566,6 +567,7 @@ public class ManagedRegionBroker extends RegionBroker {
                 info.setSubscriptionName(subscriptionKey.getSubscriptionName());
                 info.setDestination(new ActiveMQTopic(view.getDestinationName()));
                 info.setSelector(view.getSelector());
+                info.setShared(view.isShared());
                 addInactiveSubscription(subscriptionKey, info, (brokerService.isKeepDurableSubsActive() ? view.subscription : null));
             }
         }

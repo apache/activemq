@@ -27,8 +27,8 @@ import org.apache.activemq.openwire.OpenWireFormat;
 /**
  * OpenWire v13 marshaller for {@link SubscriptionInfo}.
  *
- * <p>Extends the v12 marshaller with one additional boolean field:
- * {@code shared}.
+ * <p>Extends the v12 marshaller with two additional boolean fields:
+ * {@code shared} and {@code userSpecifiedClientId}.
  */
 public class SubscriptionInfoMarshaller extends org.apache.activemq.openwire.v12.SubscriptionInfoMarshaller {
 
@@ -38,13 +38,16 @@ public class SubscriptionInfoMarshaller extends org.apache.activemq.openwire.v12
 
         SubscriptionInfo info = (SubscriptionInfo) o;
         info.setShared(bs.readBoolean());
+        info.setUserSpecifiedClientId(bs.readBoolean());
     }
 
     @Override
     public int tightMarshal1(OpenWireFormat wireFormat, Object o, BooleanStream bs) throws IOException {
         int rc = super.tightMarshal1(wireFormat, o, bs);
 
-        bs.writeBoolean(((SubscriptionInfo) o).isShared());
+        SubscriptionInfo info = (SubscriptionInfo) o;
+        bs.writeBoolean(info.isShared());
+        bs.writeBoolean(info.isUserSpecifiedClientId());
 
         return rc + 0;
     }
@@ -54,6 +57,7 @@ public class SubscriptionInfoMarshaller extends org.apache.activemq.openwire.v12
         super.tightMarshal2(wireFormat, o, dataOut, bs);
 
         bs.readBoolean();
+        bs.readBoolean();
     }
 
     @Override
@@ -62,12 +66,15 @@ public class SubscriptionInfoMarshaller extends org.apache.activemq.openwire.v12
 
         SubscriptionInfo info = (SubscriptionInfo) o;
         info.setShared(dataIn.readBoolean());
+        info.setUserSpecifiedClientId(dataIn.readBoolean());
     }
 
     @Override
     public void looseMarshal(OpenWireFormat wireFormat, Object o, DataOutput dataOut) throws IOException {
         super.looseMarshal(wireFormat, o, dataOut);
 
-        dataOut.writeBoolean(((SubscriptionInfo) o).isShared());
+        SubscriptionInfo info = (SubscriptionInfo) o;
+        dataOut.writeBoolean(info.isShared());
+        dataOut.writeBoolean(info.isUserSpecifiedClientId());
     }
 }

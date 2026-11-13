@@ -361,16 +361,18 @@ public class JDBCTopicMessageStore extends JDBCMessageStore implements TopicMess
                 if (existing != null) {
                     // Only the shared flag of an existing subscription changes. Its
                     // position, and so the messages waiting for it, stays as it is.
-                    if (existing.isShared() != subscriptionInfo.isShared()) {
+                    if (existing.isShared() != subscriptionInfo.isShared()
+                            || existing.isUserSpecifiedClientId() != subscriptionInfo.isUserSpecifiedClientId()) {
                         sharedAdapter.doSetSubscriptionShared(c, destination, subscriptionInfo.getClientId(),
-                                subscriptionInfo.getSubscriptionName(), subscriptionInfo.isShared());
+                                subscriptionInfo.getSubscriptionName(), subscriptionInfo.isShared(),
+                                subscriptionInfo.isUserSpecifiedClientId());
                     }
                     return;
                 }
                 adapter.doSetSubscriberEntry(c, subscriptionInfo, retroactive, isPrioritizedMessages());
                 if (subscriptionInfo.isShared()) {
                     sharedAdapter.doSetSubscriptionShared(c, destination, subscriptionInfo.getClientId(),
-                            subscriptionInfo.getSubscriptionName(), true);
+                            subscriptionInfo.getSubscriptionName(), true, subscriptionInfo.isUserSpecifiedClientId());
                 }
                 return;
             }

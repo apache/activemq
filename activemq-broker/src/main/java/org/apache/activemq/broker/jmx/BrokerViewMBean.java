@@ -326,6 +326,18 @@ public interface BrokerViewMBean extends Service {
     void destroyDurableSubscriber(@MBeanInfo("clientId") String clientId, @MBeanInfo("subscriberName") String subscriberName) throws Exception;
 
     /**
+     * Converts every shared durable subscription to an ordinary durable
+     * subscription, for example before moving to a broker version without
+     * shared subscriptions. A subscription with an active consumer, or one
+     * that does not belong to a client id, is left as it is.
+     *
+     * @return one line for each shared durable subscription, saying whether
+     *         it was converted or why it was skipped
+     */
+    @MBeanInfo(value="Converts all shared durable subscribers to unshared ones. Returns what was converted and what was skipped.")
+    String[] downgradeSharedDurableSubscribers() throws Exception;
+
+    /**
      * Reloads log4j.properties from the classpath.
      * This methods calls org.apache.activemq.transport.TransportLoggerControl.reloadLog4jProperties
      * @throws Throwable
