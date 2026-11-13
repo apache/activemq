@@ -17,23 +17,14 @@
 package org.apache.activemq.broker.region;
 
 import java.io.IOException;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 
 import jakarta.jms.JMSException;
 
 import org.apache.activemq.broker.Broker;
 import org.apache.activemq.broker.ConnectionContext;
-import org.apache.activemq.broker.region.Destination;
-import org.apache.activemq.broker.region.MessageReference;
-import org.apache.activemq.broker.region.PrefetchSubscription;
 import org.apache.activemq.command.ConsumerId;
 import org.apache.activemq.command.ConsumerInfo;
 import org.apache.activemq.command.MessageAck;
-import org.apache.activemq.command.MessageId;
 import org.apache.activemq.usage.SystemUsage;
 
 /**
@@ -45,39 +36,21 @@ import org.apache.activemq.usage.SystemUsage;
  */
 public class SharedTopicSubscription extends PrefetchSubscription {
 
-    private final CopyOnWriteArrayList<ConsumerState> consumers = new CopyOnWriteArrayList<>();
-    private final ConcurrentHashMap<MessageId, ConsumerId> dispatchedTo = new ConcurrentHashMap<>();
-    private int nextConsumerIndex;
+    private final SharedSubscriptionConsumers consumers = new SharedSubscriptionConsumers(this);
 
     public SharedTopicSubscription(Broker broker, SystemUsage usageManager,
             ConnectionContext context, ConsumerInfo info) throws JMSException {
         super(broker, usageManager, context, info);
-        consumers.add(new ConsumerState(context, info));
+        consumers.add(context, info);
     }
 
     public void addConsumer(ConnectionContext ctx, ConsumerInfo consumerInfo) throws IOException {
-        consumers.add(new ConsumerState(ctx, consumerInfo));
+        consumers.add(ctx, consumerInfo);
         dispatchPending();
     }
 
     public void removeConsumer(ConsumerId consumerId) throws Exception {
-        ConsumerState removed = null;
-        for (ConsumerState cs : consumers) {
-            if (cs.info.getConsumerId().equals(consumerId)) {
-                removed = cs;
-                consumers.remove(cs);
-                break;
-            }
-        }
-        if (removed != null) {
-            requeueDispatchedTo(removed);
-            if (!consumers.isEmpty()) {
-                ConsumerState first = consumers.get(0);
-                this.context = first.context;
-                this.info = first.info;
-                dispatchPending();
-            }
-        }
+        consumers.remove(consumerId);
     }
 
     public int getConsumerCount() {
@@ -88,53 +61,19 @@ public class SharedTopicSubscription extends PrefetchSubscription {
         return !consumers.isEmpty();
     }
 
-    // [dispatch override] queue-style among consumers
-
     @Override
     protected boolean dispatch(MessageReference node) throws IOException {
-        ConsumerState target = selectConsumer();
-        if (target == null) {
-            return false;
-        }
-
-        ConnectionContext savedContext = this.context;
-        ConsumerInfo savedInfo = this.info;
-        this.context = target.context;
-        this.info = target.info;
-        try {
-            boolean result = super.dispatch(node);
-            if (result) {
-                dispatchedTo.put(node.getMessageId(), target.info.getConsumerId());
-                target.dispatched++;
-            }
-            return result;
-        } finally {
-            this.context = savedContext;
-            this.info = savedInfo;
-        }
+        return consumers.dispatch(node, n -> super.dispatch(n));
     }
 
     @Override
     public boolean isFull() {
-        List<ConsumerState> snapshot = consumers;
-        if (snapshot.isEmpty()) {
-            return true;
-        }
-        for (ConsumerState cs : snapshot) {
-            if (!cs.isFull()) {
-                return false;
-            }
-        }
-        return true;
+        return consumers.isFull();
     }
 
     @Override
     public int countBeforeFull() {
-        int total = 0;
-        for (ConsumerState cs : consumers) {
-            total += cs.countBeforeFull();
-        }
-        return total;
+        return consumers.countBeforeFull();
     }
 
     @Override
@@ -147,20 +86,10 @@ public class SharedTopicSubscription extends PrefetchSubscription {
         return false;
     }
 
-    // [ack routing] decrement the correct consumer's dispatch count
-
     @Override
     protected void acknowledge(ConnectionContext ctx, MessageAck ack,
             MessageReference node) throws IOException {
-        ConsumerId cid = dispatchedTo.remove(node.getMessageId());
-        if (cid != null) {
-            for (ConsumerState cs : consumers) {
-                if (cs.info.getConsumerId().equals(cid)) {
-                    cs.dispatched--;
-                    break;
-                }
-            }
-        }
+        consumers.acknowledged(node.getMessageId());
         this.setTimeOfLastMessageAck(System.currentTimeMillis());
         Destination regionDestination = (Destination) node.getRegionDestination();
         regionDestination.acknowledge(ctx, this, ack, node);
@@ -187,76 +116,7 @@ public class SharedTopicSubscription extends PrefetchSubscription {
             }
             dispatched.clear();
         }
-        dispatchedTo.clear();
         consumers.clear();
         setSlowConsumer(false);
-    }
-
-    // [consumer selection] round-robin, skip full
-
-    ConsumerState selectConsumer() {
-        List<ConsumerState> snapshot = consumers;
-        int size = snapshot.size();
-        if (size == 0) {
-            return null;
-        }
-        for (int i = 0; i < size; i++) {
-            int idx = (nextConsumerIndex + i) % size;
-            ConsumerState cs = snapshot.get(idx);
-            if (!cs.isFull()) {
-                nextConsumerIndex = (idx + 1) % size;
-                return cs;
-            }
-        }
-        return null;
-    }
-
-    private void requeueDispatchedTo(ConsumerState removed) throws Exception {
-        ConsumerId cid = removed.info.getConsumerId();
-        List<MessageReference> toRequeue = new ArrayList<>();
-
-        synchronized (dispatchLock) {
-            for (MessageReference ref : dispatched) {
-                ConsumerId owner = dispatchedTo.get(ref.getMessageId());
-                if (cid.equals(owner)) {
-                    toRequeue.add(ref);
-                }
-            }
-            for (MessageReference ref : toRequeue) {
-                dispatched.remove(ref);
-                dispatchedTo.remove(ref.getMessageId());
-            }
-        }
-
-        if (!toRequeue.isEmpty()) {
-            Collections.reverse(toRequeue);
-            synchronized (pendingLock) {
-                for (MessageReference ref : toRequeue) {
-                    ref.incrementRedeliveryCounter();
-                    pending.addMessageFirst(ref);
-                }
-            }
-        }
-    }
-
-    // [per-consumer state] shared with SharedDurableTopicSubscription
-
-    static class ConsumerState {
-        final ConnectionContext context;
-        final ConsumerInfo info;
-        int dispatched;
-
-        ConsumerState(ConnectionContext context, ConsumerInfo info) {
-            this.context = context;
-            this.info = info;
-        }
-
-        boolean isFull() {
-            return info.getPrefetchSize() > 0 && dispatched >= info.getPrefetchSize();
-        }
-
-        int countBeforeFull() {
-            return Math.max(0, info.getPrefetchSize() - dispatched);
-        }
     }
 }

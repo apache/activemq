@@ -1,0 +1,255 @@
+/**
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.activemq.broker.region;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import org.apache.activemq.broker.ConnectionContext;
+import org.apache.activemq.command.ConsumerId;
+import org.apache.activemq.command.ConsumerInfo;
+import org.apache.activemq.command.MessageId;
+
+/**
+ * The consumers attached to one shared topic subscription, and which of them
+ * each dispatched message went to.
+ *
+ * <p>Each message goes to exactly one consumer. Consumers are picked
+ * round-robin, skipping any whose prefetch is full.
+ *
+ * <p>{@link SharedTopicSubscription} and {@link SharedDurableTopicSubscription}
+ * have different base classes, so each holds one of these instead of
+ * inheriting the logic.
+ *
+ * <p>The subscription calls {@link #dispatch} with its dispatch lock held.
+ * Consumers are taken off the list under the same lock, so the list cannot
+ * get shorter while a consumer is being picked and delivered to.
+ */
+final class SharedSubscriptionConsumers {
+
+    /**
+     * The owning subscription's own dispatch of a message to the consumer it
+     * currently points at.
+     */
+    interface Dispatcher {
+        boolean dispatch(MessageReference node) throws IOException;
+    }
+
+    private final PrefetchSubscription subscription;
+    private final CopyOnWriteArrayList<ConsumerState> consumers = new CopyOnWriteArrayList<>();
+    private final ConcurrentHashMap<MessageId, ConsumerId> dispatchedTo = new ConcurrentHashMap<>();
+    private int nextConsumerIndex;
+
+    SharedSubscriptionConsumers(PrefetchSubscription subscription) {
+        this.subscription = subscription;
+    }
+
+    void add(ConnectionContext context, ConsumerInfo info) {
+        consumers.add(new ConsumerState(context, info));
+    }
+
+    /**
+     * Detaches a consumer. Messages it had not acknowledged go back to the
+     * front of the pending list for the remaining consumers, and the
+     * subscription is pointed at the first remaining consumer.
+     */
+    void remove(ConsumerId consumerId) throws Exception {
+        List<MessageReference> toRequeue = new ArrayList<>();
+        boolean consumersRemain;
+
+        synchronized (subscription.dispatchLock) {
+            ConsumerState removed = null;
+            for (ConsumerState cs : consumers) {
+                if (cs.info.getConsumerId().equals(consumerId)) {
+                    removed = cs;
+                    consumers.remove(cs);
+                    break;
+                }
+            }
+            if (removed == null) {
+                return;
+            }
+
+            for (MessageReference ref : subscription.dispatched) {
+                if (consumerId.equals(dispatchedTo.get(ref.getMessageId()))) {
+                    toRequeue.add(ref);
+                }
+            }
+            for (MessageReference ref : toRequeue) {
+                subscription.dispatched.remove(ref);
+                dispatchedTo.remove(ref.getMessageId());
+            }
+
+            consumersRemain = !consumers.isEmpty();
+            if (consumersRemain) {
+                ConsumerState first = consumers.get(0);
+                subscription.context = first.context;
+                subscription.info = first.info;
+            }
+        }
+
+        if (!toRequeue.isEmpty()) {
+            Collections.reverse(toRequeue);
+            synchronized (subscription.pendingLock) {
+                for (MessageReference ref : toRequeue) {
+                    ref.incrementRedeliveryCounter();
+                    subscription.pending.addMessageFirst(ref);
+                }
+            }
+        }
+
+        if (consumersRemain) {
+            subscription.dispatchPending();
+        }
+    }
+
+    /**
+     * Forgets the attached consumers but keeps the record of dispatched
+     * messages.
+     */
+    void removeAll() {
+        synchronized (subscription.dispatchLock) {
+            consumers.clear();
+        }
+    }
+
+    void clear() {
+        synchronized (subscription.dispatchLock) {
+            dispatchedTo.clear();
+            consumers.clear();
+        }
+    }
+
+    int size() {
+        return consumers.size();
+    }
+
+    boolean isEmpty() {
+        return consumers.isEmpty();
+    }
+
+    /**
+     * Picks the next consumer and has the subscription dispatch the message
+     * to it. Returns false when every consumer is full. Called with the
+     * subscription's dispatch lock held.
+     */
+    boolean dispatch(MessageReference node, Dispatcher dispatcher) throws IOException {
+        ConsumerState target = select();
+        if (target == null) {
+            return false;
+        }
+
+        ConnectionContext savedContext = subscription.context;
+        ConsumerInfo savedInfo = subscription.info;
+        subscription.context = target.context;
+        subscription.info = target.info;
+        try {
+            boolean result = dispatcher.dispatch(node);
+            if (result) {
+                dispatchedTo.put(node.getMessageId(), target.info.getConsumerId());
+                target.dispatched++;
+            }
+            return result;
+        } finally {
+            subscription.context = savedContext;
+            subscription.info = savedInfo;
+        }
+    }
+
+    /**
+     * Releases the prefetch slot of the consumer the message was dispatched to.
+     */
+    void acknowledged(MessageId messageId) {
+        ConsumerId cid = dispatchedTo.remove(messageId);
+        if (cid != null) {
+            for (ConsumerState cs : consumers) {
+                if (cs.info.getConsumerId().equals(cid)) {
+                    cs.dispatched--;
+                    break;
+                }
+            }
+        }
+    }
+
+    /**
+     * True when there is no consumer that can take another message.
+     */
+    boolean isFull() {
+        List<ConsumerState> snapshot = consumers;
+        if (snapshot.isEmpty()) {
+            return true;
+        }
+        for (ConsumerState cs : snapshot) {
+            if (!cs.isFull()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    int countBeforeFull() {
+        int total = 0;
+        for (ConsumerState cs : consumers) {
+            total += cs.countBeforeFull();
+        }
+        return total;
+    }
+
+    /**
+     * Round-robin over the consumers, skipping the full ones. Called with the
+     * subscription's dispatch lock held.
+     */
+    ConsumerState select() {
+        List<ConsumerState> snapshot = consumers;
+        int size = snapshot.size();
+        if (size == 0) {
+            return null;
+        }
+        for (int i = 0; i < size; i++) {
+            int idx = (nextConsumerIndex + i) % size;
+            ConsumerState cs = snapshot.get(idx);
+            if (!cs.isFull()) {
+                nextConsumerIndex = (idx + 1) % size;
+                return cs;
+            }
+        }
+        return null;
+    }
+
+    static final class ConsumerState {
+        final ConnectionContext context;
+        final ConsumerInfo info;
+        int dispatched;
+
+        ConsumerState(ConnectionContext context, ConsumerInfo info) {
+            this.context = context;
+            this.info = info;
+        }
+
+        boolean isFull() {
+            return info.getPrefetchSize() > 0 && dispatched >= info.getPrefetchSize();
+        }
+
+        int countBeforeFull() {
+            return Math.max(0, info.getPrefetchSize() - dispatched);
+        }
+    }
+}
