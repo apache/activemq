@@ -110,6 +110,7 @@ public class HttpTransportServer extends WebTransportServerSupport {
         contextHandler.setAttribute("transportFactory", transportFactory);
         contextHandler.setAttribute("transportOptions", transportOptions);
         contextHandler.setAttribute("wireFormatOptions", wireFormatOptions);
+        contextHandler.setAttribute("maxCommandsPerPoll", httpOptions.getMaxCommandsPerPoll());
 
         //AMQ-6182 - disabling trace by default
         configureTraceMethod((ConstraintSecurityHandler) contextHandler.getSecurityHandler(),

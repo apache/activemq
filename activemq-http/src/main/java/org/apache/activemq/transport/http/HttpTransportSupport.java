@@ -27,6 +27,16 @@ import org.apache.activemq.transport.util.TextWireFormat;
  *
  */
 public abstract class HttpTransportSupport extends TransportThreadSupport {
+    /**
+     * Request header with which a client asks the broker for up to this many commands in a single
+     * GET response. Brokers that do not understand it reply with exactly one command.
+     */
+    public static final String MAX_COMMANDS_HEADER = "ActiveMQ-Max-Commands";
+    /**
+     * Response header carrying the number of commands in a GET response body. Absent means one.
+     */
+    public static final String COMMAND_COUNT_HEADER = "ActiveMQ-Command-Count";
+
     private static final int DEFAULT_PROXY_PORT = 8080;
     private static final String PROPERTY_PROXY_HOST = "proxyHost";
     private static final String PROPERTY_NON_PROXY_HOST = "nonProxyHosts";

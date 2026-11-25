@@ -17,7 +17,10 @@
 package org.apache.activemq.transport.http;
 
 import java.io.*;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -53,6 +56,11 @@ public class HttpTunnelServlet extends HttpServlet {
     private static final long serialVersionUID = -3826714430767484333L;
     private static final Logger LOG = LoggerFactory.getLogger(HttpTunnelServlet.class);
 
+    /**
+     * Default upper bound on the commands returned by one GET when the client requests batching.
+     */
+    public static final int DEFAULT_MAX_COMMANDS_PER_POLL = 100;
+
     private TransportAcceptListener listener;
     private HttpTransportFactory transportFactory;
     private TextWireFormat wireFormat;
@@ -60,6 +68,7 @@ public class HttpTunnelServlet extends HttpServlet {
     private final long requestTimeout = 30000L;
     private HashMap<String, Object> transportOptions;
     private HashMap<String, Object> wireFormatOptions;
+    private int maxCommandsPerPoll = DEFAULT_MAX_COMMANDS_PER_POLL;
 
     /**
      * Releases every client's pending long poll so the in flight GET requests
@@ -103,6 +112,10 @@ public class HttpTunnelServlet extends HttpServlet {
         if (wireFormat == null) {
             wireFormat = createWireFormat();
         }
+        Object maxCommands = getServletContext().getAttribute("maxCommandsPerPoll");
+        if (maxCommands != null) {
+            maxCommandsPerPoll = Math.max(1, Integer.parseInt(maxCommands.toString()));
+        }
     }
 
     @Override
@@ -127,16 +140,24 @@ public class HttpTunnelServlet extends HttpServlet {
                 return;
             }
 
-            packet = (Command)transportChannel.getQueue().poll(requestTimeout, TimeUnit.MILLISECONDS);
+            int commandLimit = requestedCommandLimit(request);
+            BlockingQueue<Object> queue = transportChannel.getQueue();
+            packet = (Command)queue.poll(requestTimeout, TimeUnit.MILLISECONDS);
 
             // If the packet is ShutDownInfo then we are shutting down so return.
             if (packet instanceof ShutdownInfo) {
                 return;
             }
 
+            List<Object> commands = drainAvailable(queue, packet, commandLimit);
+            if (commandLimit > 0) {
+                response.setIntHeader(HttpTransportSupport.COMMAND_COUNT_HEADER, commands.size());
+            }
             DataOutputStream stream = new DataOutputStream(response.getOutputStream());
-            wireFormat.marshal(packet, stream);
-            count++;
+            for (Object command : commands) {
+                wireFormat.marshal(command, stream);
+                count++;
+            }
         } catch (InterruptedException ignore) {
         }
 
@@ -199,6 +220,48 @@ public class HttpTunnelServlet extends HttpServlet {
 
     private boolean canProcessWireFormatVersion(int version) {
         return true;
+    }
+
+    /**
+     * @return 0 when the client did not ask for batching (legacy single-command response),
+     *         otherwise the number of commands it accepts, bounded by {@link #maxCommandsPerPoll}
+     */
+    private int requestedCommandLimit(HttpServletRequest request) {
+        String header = request.getHeader(HttpTransportSupport.MAX_COMMANDS_HEADER);
+        if (header == null) {
+            return 0;
+        }
+        try {
+            int requested = Integer.parseInt(header.trim());
+            return requested < 1 ? 0 : Math.min(requested, maxCommandsPerPoll);
+        } catch (NumberFormatException e) {
+            LOG.debug("Ignoring invalid {} header: {}", HttpTransportSupport.MAX_COMMANDS_HEADER, header);
+            return 0;
+        }
+    }
+
+    /**
+     * Adds to {@code first} whatever is already queued, without waiting, up to {@code limit} commands in total.
+     */
+    private static List<Object> drainAvailable(BlockingQueue<Object> queue, Object first, int limit) {
+        List<Object> commands = new ArrayList<>();
+        commands.add(first);
+        if (first == null) {
+            return commands;
+        }
+        while (commands.size() < limit) {
+            Object next = queue.poll();
+            if (next == null) {
+                break;
+            }
+            if (next instanceof ShutdownInfo) {
+                // leave the shutdown marker for the poll that ends this client's session
+                queue.offer(next);
+                break;
+            }
+            commands.add(next);
+        }
+        return commands;
     }
 
     protected BlockingQueueTransport getTransportChannel(HttpServletRequest request, HttpServletResponse response) throws IOException {
