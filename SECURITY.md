@@ -71,6 +71,32 @@ Users are expected to secure their environments
 
 15. Recommend enabling IP allow/deny lists on all transport connectors. (v6.4.0 and higher)
 
+### Multicast discovery and HTTP transports
+
+Multicast discovery and plain HTTP (`http://`) transports are not secure protocols.
+Use them only on trusted networks and with caution; do not expose them to
+untrusted hosts or shared networks with untrusted participants.
+
+Multicast discovery does not authenticate announcements. Enabling it trusts the
+participants that can send discovery packets to supply connection URIs. This
+applies to network connectors, discovery clients, and proxy connectors using
+multicast discovery, including `fanout:multicast://default`. Discovery can cause
+outbound connections or transport side effects before broker authentication;
+enabling broker authentication does not authenticate discovery packets. Isolate
+the discovery network, restrict access to proxy ports and outbound destinations,
+or disable multicast discovery and configure explicit peer addresses instead.
+
+Plain HTTP provides no transport encryption or integrity protection. For secure
+messaging, use a TLS-enabled transport such as `ssl://`, preferably with two-way
+TLS.
+
+Reports that depend on an untrusted participant injecting or altering traffic on
+these trusted-only networks are outside the supported security model. This
+includes forged discovery announcements that direct outbound requests (SSRF),
+trigger embedded broker creation, or exhaust resources through those actions.
+This exclusion does not cover independent authentication or authorization
+bypasses, or failures of configured TLS or other security controls.
+
 =======
 
 ## ActiveMQ Security Improvement Project
@@ -122,6 +148,10 @@ Some of the most common reported examples:
 2. Any attack that require administrative access to be granted. For example, by default Jolokia and the web console now requires administrative access. By definition admins are allowed to do anything, so if the issue requires the user to login with admin credentials then the report will not be accepted and would be treated as a bug.
 
 3. DoS attacks caused by OOM because users did not configure a maxFrameSize or maxInflatedDataSize which are designed to limit the size of messages in memory.
+
+4. Attacks that depend on exposing multicast discovery or plain HTTP transports
+   to untrusted network participants. See [Multicast discovery and HTTP transports](#multicast-discovery-and-http-transports)
+   for the trust requirements and limits of this exclusion.
 
 ## Threat Model
 
