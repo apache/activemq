@@ -38,6 +38,7 @@ import org.apache.activemq.transport.TransportAcceptListener;
 import org.apache.activemq.transport.TransportFactory;
 import org.apache.activemq.transport.util.HttpTransportUtils;
 import org.apache.activemq.transport.ws.WSTransportProxy;
+import org.eclipse.jetty.http.HttpStatus;
 import org.eclipse.jetty.websocket.api.Session;
 import org.eclipse.jetty.ee11.websocket.server.JettyServerUpgradeRequest;
 import org.eclipse.jetty.ee11.websocket.server.JettyServerUpgradeResponse;
@@ -61,7 +62,7 @@ public class WSServlet extends JettyWebSocketServlet implements BrokerServiceAwa
     private BrokerService brokerService;
 
     private enum Protocol {
-        MQTT, STOMP, UNKNOWN
+        MQTT, STOMP, AMQP, UNKNOWN
     }
 
     static {
@@ -92,20 +93,22 @@ public class WSServlet extends JettyWebSocketServlet implements BrokerServiceAwa
     public void configure(JettyWebSocketServletFactory factory) {
         factory.setCreator(new JettyWebSocketCreator() {
             @Override
-            public Object createWebSocket(JettyServerUpgradeRequest req, JettyServerUpgradeResponse resp) {
+            public Object createWebSocket(JettyServerUpgradeRequest req, JettyServerUpgradeResponse resp) throws Exception {
                 Session.Listener socket;
                 Protocol requestedProtocol = Protocol.UNKNOWN;
 
-                // When no sub-protocol is requested we default to STOMP for legacy reasons.
-                if (!req.getSubProtocols().isEmpty()) {
-                    for (String subProtocol : req.getSubProtocols()) {
-                        if (subProtocol.startsWith("mqtt")) {
-                            requestedProtocol = Protocol.MQTT;
-                        } else if (subProtocol.contains("stomp")) {
-                            requestedProtocol = Protocol.STOMP;
-                        }
+                for (String subProtocol : req.getSubProtocols()) {
+                    if (mqttProtocols.containsKey(subProtocol)) {
+                        requestedProtocol = Protocol.MQTT;
+                    } else if (stompProtocols.containsKey(subProtocol)) {
+                        requestedProtocol = Protocol.STOMP;
+                    } else if ("amqp".equals(subProtocol)) {
+                        requestedProtocol = Protocol.AMQP;
                     }
-                } else {
+                }
+
+                // Preserve legacy STOMP connections without negotiating an unoffered protocol.
+                if (req.getSubProtocols().isEmpty()) {
                     requestedProtocol = Protocol.STOMP;
                 }
 
@@ -116,21 +119,21 @@ public class WSServlet extends JettyWebSocketServlet implements BrokerServiceAwa
                         ((MQTTSocket) socket).setPeerCertificates(req.getCertificates());
                         resp.setAcceptedSubProtocol(getAcceptedSubProtocol(mqttProtocols, req.getSubProtocols(), "mqtt"));
                         break;
-                    case UNKNOWN:
-                        socket = findWSTransport(req, resp);
-                        if (socket != null) {
-                            break;
-                        }
+                    case AMQP:
+                        socket = createAmqpTransport(req);
+                        resp.setAcceptedSubProtocol("amqp");
+                        break;
                     case STOMP:
                         socket = new StompSocket(HttpTransportUtils.generateWsRemoteAddress(req.getHttpServletRequest()));
                         ((StompSocket) socket).setTransportOptions(new HashMap<>(transportOptions));
                         ((StompSocket) socket).setPeerCertificates(req.getCertificates());
-                        resp.setAcceptedSubProtocol(getAcceptedSubProtocol(stompProtocols, req.getSubProtocols(), "stomp"));
+                        if (!req.getSubProtocols().isEmpty()) {
+                            resp.setAcceptedSubProtocol(getAcceptedSubProtocol(stompProtocols, req.getSubProtocols(), "stomp"));
+                        }
                         break;
                     default:
-                        socket = null;
-                        listener.onAcceptError(new IOException("Unknown protocol requested"));
-                        break;
+                        resp.sendError(HttpStatus.BAD_REQUEST_400, "Unsupported WebSocket subprotocol");
+                        return null;
                 }
 
                 if (socket != null) {
@@ -142,35 +145,19 @@ public class WSServlet extends JettyWebSocketServlet implements BrokerServiceAwa
         });
     }
 
-    private Session.Listener findWSTransport(JettyServerUpgradeRequest request, JettyServerUpgradeResponse response) {
-        WSTransportProxy proxy = null;
-
-        for (String subProtocol : request.getSubProtocols()) {
-            try {
-                String remoteAddress = HttpTransportUtils.generateWsRemoteAddress(request.getHttpServletRequest(), subProtocol);
-                URI remoteURI = new URI(remoteAddress);
-
-                TransportFactory factory = TransportFactory.findTransportFactory(remoteURI);
-
-                if (factory instanceof BrokerServiceAware) {
-                    ((BrokerServiceAware) factory).setBrokerService(brokerService);
-                }
-
-                Transport transport = factory.doConnect(remoteURI);
-
-                proxy = new WSTransportProxy(remoteAddress, transport);
-                proxy.setPeerCertificates(request.getCertificates());
-                proxy.setTransportOptions(new HashMap<>(transportOptions));
-
-                response.setAcceptedSubProtocol(proxy.getSubProtocol());
-            } catch (Exception e) {
-                proxy = null;
-
-                // Keep going and try any other sub-protocols present.
-                continue;
-            }
+    private WSTransportProxy createAmqpTransport(JettyServerUpgradeRequest request) throws Exception {
+        HttpServletRequest httpRequest = request.getHttpServletRequest();
+        String scheme = "https".equalsIgnoreCase(httpRequest.getScheme()) ? "amqp+wss" : "amqp+ws";
+        URI remoteURI = new URI(scheme, null, httpRequest.getRemoteAddr(), httpRequest.getRemotePort(), null, null, null);
+        TransportFactory factory = TransportFactory.findTransportFactory(remoteURI);
+        if (factory instanceof BrokerServiceAware) {
+            ((BrokerServiceAware) factory).setBrokerService(brokerService);
         }
 
+        Transport transport = factory.doConnect(remoteURI);
+        WSTransportProxy proxy = new WSTransportProxy(remoteURI.toString(), transport);
+        proxy.setPeerCertificates(request.getCertificates());
+        proxy.setTransportOptions(new HashMap<>(transportOptions));
         return proxy;
     }
 
