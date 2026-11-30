@@ -1160,8 +1160,10 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
 
                     connector.onStarted(this);
                 }
-            } catch (Exception e) {
-                // Force clean up on an error starting up.
+            } catch (Throwable e) {
+                // Transport startup can throw an Error, for example an OutOfMemoryError during TLS.
+                // Catch Throwable so the finally block requests cleanup instead of marking the
+                // failed connection STARTED. Rethrow the original failure; this is not recovery.
                 status.set(PENDING_STOP);
                 throw e;
             } finally {
