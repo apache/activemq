@@ -28,10 +28,10 @@ import org.apache.activemq.transport.util.TextWireFormat;
  */
 public abstract class HttpTransportSupport extends TransportThreadSupport {
     /**
-     * Request header with which a client asks the broker for up to this many commands in a single
-     * GET response. Brokers that do not understand it reply with exactly one command.
+     * Request header with which a client asks the broker to return every already queued command, within
+     * maxFrameSize, in a single GET response. Brokers that do not understand it reply with exactly one command.
      */
-    public static final String MAX_COMMANDS_HEADER = "ActiveMQ-Max-Commands";
+    public static final String BATCHED_POLL_HEADER = "ActiveMQ-Batched-Poll";
     /**
      * Response header carrying the number of commands in a GET response body. Absent means one.
      */

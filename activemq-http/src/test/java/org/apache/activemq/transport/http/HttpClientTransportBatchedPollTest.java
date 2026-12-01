@@ -76,19 +76,19 @@ public class HttpClientTransportBatchedPollTest {
 
     @Test
     public void consumesEveryCommandOfABatchedResponseInOrder() throws Exception {
-        transport.setMaxCommandsPerPoll(50);
+        transport.setBatchedPoll(true);
         respondOnceWith(ok(3, 1, 2, 3));
 
         transport.run();
 
         assertEquals(List.of(1, 2, 3), correlationIds());
-        assertEquals("50", requests.get(0).getFirstHeader(HttpTransportSupport.MAX_COMMANDS_HEADER).getValue());
+        assertEquals("true", requests.get(0).getFirstHeader(HttpTransportSupport.BATCHED_POLL_HEADER).getValue());
         assertEquals(3, transport.getReceiveCounter());
     }
 
     @Test
     public void responseWithoutCountHeaderIsASingleCommandForOlderBrokers() throws Exception {
-        transport.setMaxCommandsPerPoll(50);
+        transport.setBatchedPoll(true);
         respondOnceWith(ok(null, 1));
 
         transport.run();
@@ -102,13 +102,8 @@ public class HttpClientTransportBatchedPollTest {
 
         transport.run();
 
-        assertNull(requests.get(0).getFirstHeader(HttpTransportSupport.MAX_COMMANDS_HEADER));
+        assertNull(requests.get(0).getFirstHeader(HttpTransportSupport.BATCHED_POLL_HEADER));
         assertEquals(List.of(1), correlationIds());
-    }
-
-    @Test(expected = IllegalArgumentException.class)
-    public void rejectsNonPositiveMaxCommandsPerPoll() {
-        transport.setMaxCommandsPerPoll(0);
     }
 
     private void respondOnceWith(HttpResponse response) throws IOException {

@@ -86,7 +86,7 @@ public class HttpClientTransport extends HttpTransportSupport {
     private volatile int receiveCounter;
 
     private int soTimeout = MAX_CLIENT_TIMEOUT;
-    private int maxCommandsPerPoll = 1;
+    private boolean batchedPoll = false;
 
     private boolean useCompression = false;
     protected boolean canSendCompressed = false;
@@ -176,8 +176,8 @@ public class HttpClientTransport extends HttpTransportSupport {
 
             httpMethod = new HttpGet(remoteUrl.toString());
             configureMethod(httpMethod);
-            if (maxCommandsPerPoll > 1) {
-                httpMethod.setHeader(MAX_COMMANDS_HEADER, Integer.toString(maxCommandsPerPoll));
+            if (batchedPoll) {
+                httpMethod.setHeader(BATCHED_POLL_HEADER, "true");
             }
             HttpResponse answer = null;
 
@@ -424,20 +424,16 @@ public class HttpClientTransport extends HttpTransportSupport {
         this.soTimeout = soTimeout;
     }
 
-    public int getMaxCommandsPerPoll() {
-        return maxCommandsPerPoll;
+    public boolean isBatchedPoll() {
+        return batchedPoll;
     }
 
     /**
-     * Asks the broker to return up to this many queued commands per HTTP GET instead of one, cutting
-     * the round trips needed to drain a backlog. Brokers without support keep returning one command.
-     * Defaults to 1 (no batching).
+     * Asks the broker to return all commands already queued for this client in each HTTP GET, sized by its
+     * prefetch and maxFrameSize, instead of one. Brokers without support keep returning one command.
      */
-    public void setMaxCommandsPerPoll(int maxCommandsPerPoll) {
-        if (maxCommandsPerPoll < 1) {
-            throw new IllegalArgumentException("maxCommandsPerPoll must be at least 1 but was " + maxCommandsPerPoll);
-        }
-        this.maxCommandsPerPoll = maxCommandsPerPoll;
+    public void setBatchedPoll(boolean batchedPoll) {
+        this.batchedPoll = batchedPoll;
     }
 
     public void setUseCompression(boolean useCompression) {

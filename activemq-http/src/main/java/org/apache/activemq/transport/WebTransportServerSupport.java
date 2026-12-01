@@ -21,7 +21,6 @@ import java.net.InetAddress;
 import java.net.URI;
 import java.util.Map;
 
-import org.apache.activemq.transport.http.HttpTunnelServlet;
 import org.apache.activemq.util.InetAddressUtil;
 import org.apache.activemq.util.IntrospectionSupport;
 import org.eclipse.jetty.ee11.servlet.security.ConstraintMapping;
@@ -143,7 +142,6 @@ abstract public class WebTransportServerSupport extends TransportServerSupport {
 
     protected static class HttpOptions {
         private boolean enableTrace = false;
-        private int maxCommandsPerPoll = HttpTunnelServlet.DEFAULT_MAX_COMMANDS_PER_POLL;
 
         public boolean isEnableTrace() {
             return enableTrace;
@@ -151,21 +149,6 @@ abstract public class WebTransportServerSupport extends TransportServerSupport {
 
         public void setEnableTrace(boolean enableTrace) {
             this.enableTrace = enableTrace;
-        }
-
-        public int getMaxCommandsPerPoll() {
-            return maxCommandsPerPoll;
-        }
-
-        /**
-         * Upper bound on the commands returned by one HTTP GET to a client that requests batching.
-         * 1 disables batching.
-         */
-        public void setMaxCommandsPerPoll(int maxCommandsPerPoll) {
-            if (maxCommandsPerPoll < 1) {
-                throw new IllegalArgumentException("maxCommandsPerPoll must be at least 1 but was " + maxCommandsPerPoll);
-            }
-            this.maxCommandsPerPoll = maxCommandsPerPoll;
         }
     }
 

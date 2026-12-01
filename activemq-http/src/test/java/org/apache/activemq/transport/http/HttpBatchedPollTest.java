@@ -34,7 +34,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 /**
- * End-to-end check that a client polling with {@code maxCommandsPerPoll} receives every message, in order,
+ * End-to-end check that a client polling with {@code batchedPoll} receives every message, in order,
  * from a broker that returns several commands per HTTP GET.
  */
 public class HttpBatchedPollTest {
@@ -43,16 +43,19 @@ public class HttpBatchedPollTest {
 
     private BrokerService broker;
     private String brokerUri;
+    private String smallFrameBrokerUri;
 
     @Before
     public void setUp() throws Exception {
         broker = new BrokerService();
         broker.setPersistent(false);
         broker.setUseJmx(false);
-        TransportConnector connector = broker.addConnector("http://localhost:0?http.maxCommandsPerPoll=100");
+        TransportConnector connector = broker.addConnector("http://localhost:0");
+        TransportConnector smallFrameConnector = broker.addConnector("http://localhost:0?wireFormat.maxFrameSize=8192");
         broker.start();
         broker.waitUntilStarted();
         brokerUri = "http://localhost:" + connector.getConnectUri().getPort();
+        smallFrameBrokerUri = "http://localhost:" + smallFrameConnector.getConnectUri().getPort();
     }
 
     @After
@@ -65,12 +68,17 @@ public class HttpBatchedPollTest {
 
     @Test(timeout = 60_000)
     public void batchedClientReceivesAllMessagesInOrder() throws Exception {
-        assertConsumesInOrder(brokerUri + "?maxCommandsPerPoll=50", Session.AUTO_ACKNOWLEDGE, false);
+        assertConsumesInOrder(brokerUri + "?batchedPoll=true", Session.AUTO_ACKNOWLEDGE, false);
     }
 
     @Test(timeout = 60_000)
     public void batchedClientReceivesAllMessagesInOrderInTransactedSession() throws Exception {
-        assertConsumesInOrder(brokerUri + "?maxCommandsPerPoll=50", Session.SESSION_TRANSACTED, true);
+        assertConsumesInOrder(brokerUri + "?batchedPoll=true", Session.SESSION_TRANSACTED, true);
+    }
+
+    @Test(timeout = 60_000)
+    public void batchedClientReceivesAllMessagesInOrderWhenMaxFrameSizeSplitsBatches() throws Exception {
+        assertConsumesInOrder(smallFrameBrokerUri + "?batchedPoll=true", Session.SESSION_TRANSACTED, true);
     }
 
     @Test(timeout = 60_000)

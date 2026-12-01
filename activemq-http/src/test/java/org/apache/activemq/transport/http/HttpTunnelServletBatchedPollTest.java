@@ -31,6 +31,8 @@ import java.io.DataInputStream;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.LinkedBlockingQueue;
 
 import jakarta.servlet.ServletConfig;
@@ -56,7 +58,7 @@ public class HttpTunnelServletBatchedPollTest {
 
     @Before
     public void setUp() throws Exception {
-        transport = new BlockingQueueTransport(new LinkedBlockingQueue<>());
+        transport = new BlockingQueueTransport(new LinkedBlockingDeque<>());
         body = new ByteArrayOutputStream();
         response = mock(HttpServletResponse.class);
         when(response.getOutputStream()).thenReturn(new CapturingOutputStream(body));
@@ -74,62 +76,77 @@ public class HttpTunnelServletBatchedPollTest {
     }
 
     @Test
-    public void batchedPollDrainsUpToRequestedCommandsInOrder() throws Exception {
+    public void batchedPollReturnsEveryQueuedCommandInOrder() throws Exception {
         enqueueResponses(1, 2, 3, 4, 5);
 
-        servlet(null).doGet(request("3"), response);
+        servlet(null).doGet(request("true"), response);
 
-        assertEquals(List.of(1, 2, 3), correlationIds(readCommands(3)));
-        assertEquals(2, transport.getQueue().size());
-        verify(response).setIntHeader(HttpTransportSupport.COMMAND_COUNT_HEADER, 3);
+        assertEquals(List.of(1, 2, 3, 4, 5), correlationIds(readCommands(5)));
+        assertTrue(transport.getQueue().isEmpty());
+        verify(response).setIntHeader(HttpTransportSupport.COMMAND_COUNT_HEADER, 5);
     }
 
     @Test
-    public void batchedPollReturnsWhatIsAvailableWithoutWaiting() throws Exception {
+    public void batchedPollStopsBeforeExceedingMaxFrameSize() throws Exception {
+        enqueueResponses(1, 2, 3, 4, 5);
+
+        servlet(2L * frameLength(1)).doGet(request("true"), response);
+
+        assertEquals(List.of(1, 2), correlationIds(readCommands(2)));
+        assertEquals(3, transport.getQueue().size());
+        assertEquals(3, ((Response) transport.getQueue().peek()).getCorrelationId());
+        verify(response).setIntHeader(HttpTransportSupport.COMMAND_COUNT_HEADER, 2);
+    }
+
+    @Test
+    public void firstCommandIsSentEvenWhenLargerThanMaxFrameSize() throws Exception {
         enqueueResponses(1, 2);
 
-        servlet(null).doGet(request("50"), response);
+        servlet(1L).doGet(request("true"), response);
 
-        assertEquals(List.of(1, 2), correlationIds(readCommands(2)));
-        assertTrue(transport.getQueue().isEmpty());
-        verify(response).setIntHeader(HttpTransportSupport.COMMAND_COUNT_HEADER, 2);
+        assertEquals(List.of(1), correlationIds(readCommands(1)));
+        assertEquals(2, ((Response) transport.getQueue().peek()).getCorrelationId());
+        verify(response).setIntHeader(HttpTransportSupport.COMMAND_COUNT_HEADER, 1);
     }
 
     @Test
-    public void batchedPollIsCappedByServerLimit() throws Exception {
-        enqueueResponses(1, 2, 3, 4);
-
-        servlet(2).doGet(request("10"), response);
-
-        assertEquals(List.of(1, 2), correlationIds(readCommands(2)));
-        verify(response).setIntHeader(HttpTransportSupport.COMMAND_COUNT_HEADER, 2);
-    }
-
-    @Test
-    public void batchedPollStopsBeforeShutdownInfoAndLeavesItQueued() throws Exception {
+    public void batchedPollStopsBeforeShutdownInfoAndLeavesItFirst() throws Exception {
         enqueueResponses(1, 2);
         transport.getQueue().add(new ShutdownInfo());
         enqueueResponses(3);
 
-        servlet(null).doGet(request("10"), response);
+        servlet(null).doGet(request("true"), response);
 
         assertEquals(List.of(1, 2), correlationIds(readCommands(2)));
-        assertTrue(containsShutdownInfo());
+        assertTrue(transport.getQueue().peek() instanceof ShutdownInfo);
         verify(response).setIntHeader(HttpTransportSupport.COMMAND_COUNT_HEADER, 2);
     }
 
     @Test
-    public void invalidHeaderFallsBackToLegacySingleCommand() throws Exception {
+    public void headerOtherThanTrueFallsBackToLegacySingleCommand() throws Exception {
         enqueueResponses(1, 2);
 
-        servlet(null).doGet(request("not-a-number"), response);
+        servlet(null).doGet(request("false"), response);
 
         assertEquals(List.of(1), correlationIds(readCommands(1)));
         verify(response, never()).setIntHeader(eq(HttpTransportSupport.COMMAND_COUNT_HEADER), anyInt());
     }
 
-    private boolean containsShutdownInfo() {
-        return transport.getQueue().stream().anyMatch(ShutdownInfo.class::isInstance);
+    @Test
+    public void queueWithoutDequeSupportSendsOneCommand() throws Exception {
+        transport = new BlockingQueueTransport(new LinkedBlockingQueue<>());
+        enqueueResponses(1, 2);
+
+        servlet(null).doGet(request("true"), response);
+
+        assertEquals(List.of(1), correlationIds(readCommands(1)));
+        verify(response).setIntHeader(HttpTransportSupport.COMMAND_COUNT_HEADER, 1);
+    }
+
+    private int frameLength(int correlationId) throws Exception {
+        Response command = new Response();
+        command.setCorrelationId(correlationId);
+        return wireFormat.marshal(command).getLength();
     }
 
     private void enqueueResponses(int... correlationIds) {
@@ -140,14 +157,17 @@ public class HttpTunnelServletBatchedPollTest {
         }
     }
 
-    private HttpTunnelServlet servlet(Integer maxCommandsPerPoll) throws Exception {
+    private HttpTunnelServlet servlet(Long maxFrameSize) throws Exception {
+        Map<String, Object> wireFormatOptions = new HashMap<>();
+        if (maxFrameSize != null) {
+            wireFormatOptions.put("maxFrameSize", maxFrameSize.toString());
+        }
         ServletContext context = mock(ServletContext.class);
         when(context.getAttribute("acceptListener")).thenReturn(mock(TransportAcceptListener.class));
         when(context.getAttribute("transportFactory")).thenReturn(new HttpTransportFactory());
         when(context.getAttribute("transportOptions")).thenReturn(new HashMap<String, Object>());
-        when(context.getAttribute("wireFormatOptions")).thenReturn(new HashMap<String, Object>());
+        when(context.getAttribute("wireFormatOptions")).thenReturn(wireFormatOptions);
         when(context.getAttribute("wireFormat")).thenReturn(wireFormat);
-        when(context.getAttribute("maxCommandsPerPoll")).thenReturn(maxCommandsPerPoll);
         ServletConfig config = mock(ServletConfig.class);
         when(config.getServletContext()).thenReturn(context);
 
@@ -161,9 +181,9 @@ public class HttpTunnelServletBatchedPollTest {
         return servlet;
     }
 
-    private HttpServletRequest request(String maxCommandsHeader) {
+    private HttpServletRequest request(String batchedPollHeader) {
         HttpServletRequest request = mock(HttpServletRequest.class);
-        when(request.getHeader(HttpTransportSupport.MAX_COMMANDS_HEADER)).thenReturn(maxCommandsHeader);
+        when(request.getHeader(HttpTransportSupport.BATCHED_POLL_HEADER)).thenReturn(batchedPollHeader);
         return request;
     }
 

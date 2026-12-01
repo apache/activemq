@@ -20,10 +20,11 @@ import java.io.*;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.concurrent.BlockingDeque;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPInputStream;
 import jakarta.jms.JMSException;
@@ -41,6 +42,7 @@ import org.apache.activemq.transport.Transport;
 import org.apache.activemq.transport.TransportAcceptListener;
 import org.apache.activemq.transport.util.TextWireFormat;
 import org.apache.activemq.transport.xstream.XStreamWireFormat;
+import org.apache.activemq.util.ByteSequence;
 import org.apache.activemq.util.IOExceptionSupport;
 import org.apache.activemq.util.ServiceListener;
 import org.apache.http.HttpStatus;
@@ -56,11 +58,6 @@ public class HttpTunnelServlet extends HttpServlet {
     private static final long serialVersionUID = -3826714430767484333L;
     private static final Logger LOG = LoggerFactory.getLogger(HttpTunnelServlet.class);
 
-    /**
-     * Default upper bound on the commands returned by one GET when the client requests batching.
-     */
-    public static final int DEFAULT_MAX_COMMANDS_PER_POLL = 100;
-
     private TransportAcceptListener listener;
     private HttpTransportFactory transportFactory;
     private TextWireFormat wireFormat;
@@ -68,7 +65,7 @@ public class HttpTunnelServlet extends HttpServlet {
     private final long requestTimeout = 30000L;
     private HashMap<String, Object> transportOptions;
     private HashMap<String, Object> wireFormatOptions;
-    private int maxCommandsPerPoll = DEFAULT_MAX_COMMANDS_PER_POLL;
+    private long maxFrameSize = Long.MAX_VALUE;
 
     /**
      * Releases every client's pending long poll so the in flight GET requests
@@ -112,9 +109,9 @@ public class HttpTunnelServlet extends HttpServlet {
         if (wireFormat == null) {
             wireFormat = createWireFormat();
         }
-        Object maxCommands = getServletContext().getAttribute("maxCommandsPerPoll");
-        if (maxCommands != null) {
-            maxCommandsPerPoll = Math.max(1, Integer.parseInt(maxCommands.toString()));
+        Object frameSize = wireFormatOptions == null ? null : wireFormatOptions.get("maxFrameSize");
+        if (frameSize != null) {
+            maxFrameSize = Long.parseLong(frameSize.toString());
         }
     }
 
@@ -140,7 +137,7 @@ public class HttpTunnelServlet extends HttpServlet {
                 return;
             }
 
-            int commandLimit = requestedCommandLimit(request);
+            boolean batched = Boolean.parseBoolean(request.getHeader(HttpTransportSupport.BATCHED_POLL_HEADER));
             BlockingQueue<Object> queue = transportChannel.getQueue();
             packet = (Command)queue.poll(requestTimeout, TimeUnit.MILLISECONDS);
 
@@ -149,13 +146,17 @@ public class HttpTunnelServlet extends HttpServlet {
                 return;
             }
 
-            List<Object> commands = drainAvailable(queue, packet, commandLimit);
-            if (commandLimit > 0) {
-                response.setIntHeader(HttpTransportSupport.COMMAND_COUNT_HEADER, commands.size());
+            List<ByteSequence> frames = new ArrayList<>();
+            frames.add(wireFormat.marshal(packet));
+            if (batched && packet != null && queue instanceof BlockingDeque) {
+                addQueuedFrames((BlockingDeque<Object>) queue, frames);
             }
-            DataOutputStream stream = new DataOutputStream(response.getOutputStream());
-            for (Object command : commands) {
-                wireFormat.marshal(command, stream);
+            if (batched) {
+                response.setIntHeader(HttpTransportSupport.COMMAND_COUNT_HEADER, frames.size());
+            }
+            OutputStream stream = response.getOutputStream();
+            for (ByteSequence frame : frames) {
+                stream.write(frame.getData(), frame.getOffset(), frame.getLength());
                 count++;
             }
         } catch (InterruptedException ignore) {
@@ -223,45 +224,25 @@ public class HttpTunnelServlet extends HttpServlet {
     }
 
     /**
-     * @return 0 when the client did not ask for batching (legacy single-command response),
-     *         otherwise the number of commands it accepts, bounded by {@link #maxCommandsPerPoll}
+     * Appends the commands already queued, without waiting, while the response stays within maxFrameSize.
+     * The queue only holds what the broker has dispatched, so consumer prefetch bounds the count.
      */
-    private int requestedCommandLimit(HttpServletRequest request) {
-        String header = request.getHeader(HttpTransportSupport.MAX_COMMANDS_HEADER);
-        if (header == null) {
-            return 0;
-        }
-        try {
-            int requested = Integer.parseInt(header.trim());
-            return requested < 1 ? 0 : Math.min(requested, maxCommandsPerPoll);
-        } catch (NumberFormatException e) {
-            LOG.debug("Ignoring invalid {} header: {}", HttpTransportSupport.MAX_COMMANDS_HEADER, header);
-            return 0;
-        }
-    }
-
-    /**
-     * Adds to {@code first} whatever is already queued, without waiting, up to {@code limit} commands in total.
-     */
-    private static List<Object> drainAvailable(BlockingQueue<Object> queue, Object first, int limit) {
-        List<Object> commands = new ArrayList<>();
-        commands.add(first);
-        if (first == null) {
-            return commands;
-        }
-        while (commands.size() < limit) {
-            Object next = queue.poll();
-            if (next == null) {
-                break;
-            }
+    private void addQueuedFrames(BlockingDeque<Object> queue, List<ByteSequence> frames) throws IOException {
+        long size = frames.get(0).getLength();
+        Object next;
+        while ((next = queue.poll()) != null) {
             if (next instanceof ShutdownInfo) {
-                // leave the shutdown marker for the poll that ends this client's session
-                queue.offer(next);
-                break;
+                queue.offerFirst(next);
+                return;
             }
-            commands.add(next);
+            ByteSequence frame = wireFormat.marshal(next);
+            if (size + frame.getLength() > maxFrameSize) {
+                queue.offerFirst(next);
+                return;
+            }
+            size += frame.getLength();
+            frames.add(frame);
         }
-        return commands;
     }
 
     protected BlockingQueueTransport getTransportChannel(HttpServletRequest request, HttpServletResponse response) throws IOException {
@@ -353,7 +334,7 @@ public class HttpTunnelServlet extends HttpServlet {
     }
 
     protected BlockingQueueTransport createTransportChannel() {
-       return new BlockingQueueTransport(new LinkedBlockingQueue<Object>());
+       return new BlockingQueueTransport(new LinkedBlockingDeque<Object>());
     }
 
     protected TextWireFormat createWireFormat() {
