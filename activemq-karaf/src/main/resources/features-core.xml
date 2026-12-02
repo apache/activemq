@@ -71,15 +71,43 @@
         <bundle>mvn:org.apache.activemq/activemq-cf/${project.version}</bundle>
     </feature>
 
+    <!-- Jetty for the broker's own HTTP and WebSocket transport servers (not pax-web, which
+         only the web console uses). The ee11 bundles need a Jetty core of the same version. -->
+    <feature name="activemq-jetty" description="Jetty ${jetty-version} (ee11) for the ActiveMQ HTTP and WebSocket transports" version="${project.version}">
+      <feature>spifly</feature>
+      <bundle dependency="true">mvn:jakarta.servlet/jakarta.servlet-api/${jakarta-servlet-api-version}</bundle>
+      <bundle>mvn:org.eclipse.jetty/jetty-util/${jetty-version}</bundle>
+      <bundle>mvn:org.eclipse.jetty/jetty-io/${jetty-version}</bundle>
+      <bundle>mvn:org.eclipse.jetty/jetty-http/${jetty-version}</bundle>
+      <bundle>mvn:org.eclipse.jetty/jetty-server/${jetty-version}</bundle>
+      <bundle>mvn:org.eclipse.jetty/jetty-session/${jetty-version}</bundle>
+      <bundle>mvn:org.eclipse.jetty/jetty-security/${jetty-version}</bundle>
+      <bundle>mvn:org.eclipse.jetty/jetty-xml/${jetty-version}</bundle>
+      <bundle>mvn:org.eclipse.jetty.ee/jetty-ee-webapp/${jetty-version}</bundle>
+      <bundle>mvn:org.eclipse.jetty.ee11/jetty-ee11-servlet/${jetty-version}</bundle>
+      <bundle>mvn:org.eclipse.jetty.ee11/jetty-ee11-webapp/${jetty-version}</bundle>
+      <bundle>mvn:org.eclipse.jetty.websocket/jetty-websocket-core-common/${jetty-version}</bundle>
+      <bundle>mvn:org.eclipse.jetty.websocket/jetty-websocket-core-server/${jetty-version}</bundle>
+      <bundle>mvn:org.eclipse.jetty.websocket/jetty-websocket-jetty-api/${jetty-version}</bundle>
+      <bundle>mvn:org.eclipse.jetty.websocket/jetty-websocket-jetty-common/${jetty-version}</bundle>
+      <bundle>mvn:org.eclipse.jetty.websocket/jetty-websocket-jetty-server/${jetty-version}</bundle>
+      <bundle>mvn:org.eclipse.jetty.ee11.websocket/jetty-ee11-websocket-servlet/${jetty-version}</bundle>
+      <bundle>mvn:org.eclipse.jetty.ee11.websocket/jetty-ee11-websocket-jetty-server/${jetty-version}</bundle>
+    </feature>
+
     <!-- All bundles needed by the broker -->
     <feature name="activemq" description="ActiveMQ broker libraries" version="${project.version}">
       <feature>connector</feature>
-      <feature>http</feature>
+      <feature version="${project.version}">activemq-jetty</feature>
       <feature version="${project.version}">activemq-client</feature>
       <bundle dependency="true">mvn:commons-codec/commons-codec/1.15</bundle>
       <bundle dependency="true">mvn:org.apache.servicemix.specs/org.apache.servicemix.specs.stax-api-1.0/${servicemix.specs.version}</bundle>
-      <bundle dependency="true">mvn:org.apache.servicemix.bundles/org.apache.servicemix.bundles.xpp3/${xpp3-bundle-version}</bundle>
-      <bundle dependency="true">mvn:org.apache.servicemix.bundles/org.apache.servicemix.bundles.xstream/${xstream-bundle-version}</bundle>
+      <!-- XStream for the HTTP transport's default wire format. Not dependency="true":
+           activemq-osgi imports it optionally, so the resolver would leave it out. Upstream
+           xstream is a bundle; the servicemix wrap requires javax.activation. -->
+      <bundle>mvn:org.apache.servicemix.bundles/org.apache.servicemix.bundles.xpp3/${xpp3-bundle-version}</bundle>
+      <bundle>mvn:io.github.x-stream/mxparser/${mxparser-version}</bundle>
+      <bundle>mvn:com.thoughtworks.xstream/xstream/${xstream-version}</bundle>
       <bundle dependency="true">mvn:org.apache.aries/org.apache.aries.util/${aries-version}</bundle>
       <bundle dependency="true">mvn:org.codehaus.jettison/jettison/${jettison-version}</bundle>
       <bundle dependency="true">mvn:com.fasterxml.jackson.core/jackson-core/${jackson-version}</bundle>
