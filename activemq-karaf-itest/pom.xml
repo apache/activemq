@@ -222,6 +222,7 @@
               <descriptors>
                 <descriptor>mvn:org.apache.karaf.features/framework/${karaf-version}/xml/features</descriptor>
                 <descriptor>mvn:org.apache.karaf.features/standard/${karaf-version}/xml/features</descriptor>
+                <descriptor>mvn:org.apache.karaf.features/specs/${karaf-version}/xml/features</descriptor>
                 <descriptor>mvn:org.apache.karaf.features/spring/${karaf-version}/xml/features</descriptor>
                 <descriptor>mvn:org.apache.karaf.features/enterprise/${karaf-version}/xml/features</descriptor>
                 <descriptor>mvn:org.apache.activemq/activemq-karaf/${project.version}/xml/features-core</descriptor>
