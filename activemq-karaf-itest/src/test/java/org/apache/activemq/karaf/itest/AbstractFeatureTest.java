@@ -138,7 +138,9 @@ public abstract class AbstractFeatureTest {
     }
 
     public static Option configureBrokerStart() {
-        return configureBrokerStart("activemq");
+        // the broker features install etc/activemq.xml themselves
+        return replaceConfigurationFile("etc/org.apache.activemq.server-default.cfg",
+                                        new File(RESOURCE_BASE + "org.apache.activemq.server-default.cfg"));
     }
 
     public static Option configure(String... features) {
