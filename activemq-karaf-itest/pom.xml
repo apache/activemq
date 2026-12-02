@@ -228,7 +228,7 @@
                 <descriptor>mvn:org.apache.activemq/activemq-karaf/${project.version}/xml/features</descriptor>
               </descriptors>
               <distribution>org.apache.karaf:apache-karaf:zip::${karaf-version}</distribution>
-              <javase>17</javase>
+              <javase>21</javase>
               <framework>
                 <feature>framework</feature>
               </framework>

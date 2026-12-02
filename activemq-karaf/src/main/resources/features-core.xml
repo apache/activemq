@@ -46,10 +46,10 @@
         <feature version="${spring-version-range}">spring</feature>
         <feature>aries-blueprint</feature>
         <feature>activemq-combined-jms-spec</feature>
-        <bundle>mvn:jakarta.activation/jakarta.activation-api/2.1.2</bundle>
-        <bundle>mvn:jakarta.xml.bind/jakarta.xml.bind-api/4.0.0</bundle>
+        <!-- same versions as the Karaf 4.5 framework feature installs -->
+        <bundle>mvn:jakarta.activation/jakarta.activation-api/2.1.4</bundle>
+        <bundle>mvn:jakarta.xml.bind/jakarta.xml.bind-api/4.0.5</bundle>
         <bundle>mvn:jakarta.jms/jakarta.jms-api/${jakarta-jms-api-version}</bundle>
-        <bundle>mvn:jakarta.activation/jakarta.activation-api/2.1.2</bundle>
         <bundle>mvn:jakarta.annotation/jakarta.annotation-api/${jakarta-annotation-api-version}</bundle>
         <bundle>mvn:jakarta.enterprise/jakarta.enterprise.lang-model/4.0.1</bundle>
         <bundle>mvn:jakarta.el/jakarta.el-api/${jakarta-el-api-version}</bundle>
