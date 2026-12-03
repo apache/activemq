@@ -44,12 +44,14 @@ import org.junit.runners.Parameterized;
  * resulting field on each object that acts on the answer:
  * <ul>
  * <li>the connection factory, set by setter or by a {@code jms.} URL option,
- *     last write wins;</li>
+ *     last write wins, and an explicit value of either kind wins over the
+ *     system property;</li>
  * <li>the connection, which copies the factory;</li>
- * <li>the failover transport, where a URI value is final, a factory {@code true}
- *     fills a gap, and nothing at all falls back to the system property;</li>
- * <li>the two task runner factories, whose executors also honour the system
- *     property on their own.</li>
+ * <li>the failover transport, where a URI value is final, an explicit factory
+ *     value is used when the URI has none, and with neither the system property
+ *     decides;</li>
+ * <li>the two task runner factories, whose executors follow the effective
+ *     setting, so an explicit false keeps them off when the property is on.</li>
  * </ul>
  */
 @Category(ParallelTest.class)
@@ -141,17 +143,23 @@ public class VirtualThreadConfigurationMatrixTest {
             connectionFactory.setUseVirtualThreadTaskRunner(false);
         }
 
-        boolean expectedFactory = factory == FactorySetting.SETTER_TRUE || factory == FactorySetting.URI_TRUE;
-        assertEquals("connection factory field", expectedFactory, connectionFactory.isUseVirtualThreadTaskRunner());
+        Boolean explicitFactory = null;
+        if (factory == FactorySetting.SETTER_TRUE || factory == FactorySetting.URI_TRUE) {
+            explicitFactory = Boolean.TRUE;
+        } else if (factory != FactorySetting.UNSET) {
+            explicitFactory = Boolean.FALSE;
+        }
+        var expectedFactory = explicitFactory != null ? explicitFactory : property;
+        assertEquals("connection factory setting", expectedFactory, connectionFactory.isUseVirtualThreadTaskRunner());
 
         try (var connection = (ActiveMQConnection) connectionFactory.createConnection()) {
             connection.start();
             assertEquals("connection field copies the factory", expectedFactory, connection.isUseVirtualThreadTaskRunner());
 
-            // the transport: a URI value is final, a factory true fills a gap, otherwise the property
+            // the transport: a URI value is final, then an explicit factory value, then the property
             var failover = connection.getTransport().narrow(FailoverTransport.class);
-            Boolean expectedRecorded = transportUri != null ? transportUri : (expectedFactory ? Boolean.TRUE : null);
-            boolean expectedTransport = transportUri != null ? transportUri : (expectedFactory || property);
+            var expectedRecorded = transportUri != null ? transportUri : explicitFactory;
+            var expectedTransport = expectedRecorded != null ? expectedRecorded : property;
             assertEquals("value recorded on the transport", expectedRecorded, failover.getUseVirtualThreadTaskRunner());
             assertEquals("effective transport setting", expectedTransport, failover.isUseVirtualThreadTaskRunner());
 
@@ -159,14 +167,12 @@ public class VirtualThreadConfigurationMatrixTest {
             var reconnectFactory = (TaskRunnerFactory) field(FailoverTransport.class, "reconnectTaskFactory").get(failover);
             assertNotNull("reconnect task factory created on start", reconnectFactory);
             assertEquals("reconnect factory flag", expectedTransport, reconnectFactory.isVirtualThreadTaskRunner());
-            // TaskRunnerFactory.init() applies the system property on its own, so the executor is
-            // virtual whenever either the flag or the property says so
-            assertEquals("reconnect executor", expectedTransport || property, runsOnVirtualThread(reconnectFactory.getExecutor()));
+            assertEquals("reconnect executor", expectedTransport, runsOnVirtualThread(reconnectFactory.getExecutor()));
 
             var sessionFactory = connection.getSessionTaskRunner();
             sessionFactory.init();
             assertEquals("session factory flag", expectedFactory, sessionFactory.isVirtualThreadTaskRunner());
-            assertEquals("session executor", expectedFactory || property, runsOnVirtualThread(sessionFactory.getExecutor()));
+            assertEquals("session executor", expectedFactory, runsOnVirtualThread(sessionFactory.getExecutor()));
         }
     }
 

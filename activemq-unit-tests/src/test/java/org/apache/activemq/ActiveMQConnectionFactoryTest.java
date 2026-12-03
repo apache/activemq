@@ -33,6 +33,7 @@ import javax.net.ServerSocketFactory;
 import org.apache.activemq.broker.BrokerRegistry;
 import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.TransportConnector;
+import org.apache.activemq.thread.TaskRunnerFactory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -234,6 +235,33 @@ public class ActiveMQConnectionFactoryTest extends CombinationTestSupport {
         assertTrue("useDedicatedTaskRunner lost", cf.isUseDedicatedTaskRunner());
         assertTrue("useVirtualThreadTaskRunner lost", cf.isUseVirtualThreadTaskRunner());
         assertEquals(7, cf.getMaxThreadPoolSize());
+    }
+
+    public void testExplicitVirtualThreadFalseWinsOverPropertyAfterSerialization() throws Exception {
+        var property = TaskRunnerFactory.USE_VIRTUAL_THREAD_TASK_RUNNER_PROPERTY;
+        var previous = System.getProperty(property);
+        System.setProperty(property, "true");
+        try {
+            var cf = new ActiveMQConnectionFactory();
+            assertTrue("unset follows the system property", cf.isUseVirtualThreadTaskRunner());
+            cf.setUseVirtualThreadTaskRunner(false);
+
+            var bytesOut = new ByteArrayOutputStream();
+            try (var objectsOut = new ObjectOutputStream(bytesOut)) {
+                objectsOut.writeObject(cf);
+            }
+            try (var objectsIn = new ObjectInputStream(new ByteArrayInputStream(bytesOut.toByteArray()))) {
+                cf = (ActiveMQConnectionFactory) objectsIn.readObject();
+            }
+
+            assertFalse("explicit false lost or overridden by the property", cf.isUseVirtualThreadTaskRunner());
+        } finally {
+            if (previous == null) {
+                System.clearProperty(property);
+            } else {
+                System.setProperty(property, previous);
+            }
+        }
     }
 
     public void testSetExceptionListener() throws Exception {

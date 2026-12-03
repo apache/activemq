@@ -211,7 +211,8 @@ public class ActiveMQConnection implements Connection, TopicConnection, QueueCon
     private DestinationSource destinationSource;
     private final Object ensureConnectionInfoSentMutex = new Object();
     private boolean useDedicatedTaskRunner;
-    private boolean useVirtualThreadTaskRunner;
+    // null follows the system property, true or false is an explicit choice
+    private Boolean useVirtualThreadTaskRunner;
     protected AtomicInteger transportInterruptionProcessingComplete = new AtomicInteger(0);
     private long consumerFailoverRedeliveryWaitPeriod;
     private volatile Scheduler scheduler;
@@ -1092,8 +1093,9 @@ public class ActiveMQConnection implements Connection, TopicConnection, QueueCon
         this.useDedicatedTaskRunner = useDedicatedTaskRunner;
     }
 
+    /** the effective setting: the explicit choice, otherwise the system property */
     public boolean isUseVirtualThreadTaskRunner() {
-        return useVirtualThreadTaskRunner;
+        return useVirtualThreadTaskRunner != null ? useVirtualThreadTaskRunner : TaskRunnerFactory.isVirtualThreadTaskRunnerDefault();
     }
 
     public void setUseVirtualThreadTaskRunner(boolean useVirtualThreadTaskRunner) {
@@ -1103,11 +1105,9 @@ public class ActiveMQConnection implements Connection, TopicConnection, QueueCon
     public TaskRunnerFactory getSessionTaskRunner() {
         synchronized (this) {
             if (sessionTaskRunner == null) {
-                if(isUseVirtualThreadTaskRunner()) {
-                    sessionTaskRunner = new TaskRunnerFactory("ActiveMQ Session Task", ThreadPriorities.INBOUND_CLIENT_SESSION, false, 1000, isUseDedicatedTaskRunner(), isUseVirtualThreadTaskRunner());
-                } else {
-                    sessionTaskRunner = new TaskRunnerFactory("ActiveMQ Session Task", ThreadPriorities.INBOUND_CLIENT_SESSION, false, 1000, isUseDedicatedTaskRunner(), maxThreadPoolSize);
-                }
+                sessionTaskRunner = new TaskRunnerFactory("ActiveMQ Session Task", ThreadPriorities.INBOUND_CLIENT_SESSION, false, 1000, isUseDedicatedTaskRunner(), maxThreadPoolSize);
+                // passed this way so an explicit false wins over the system property
+                sessionTaskRunner.setVirtualThreadTaskRunnerOverride(useVirtualThreadTaskRunner);
                 sessionTaskRunner.setRejectedTaskHandler(rejectedTaskHandler);
             }
         }

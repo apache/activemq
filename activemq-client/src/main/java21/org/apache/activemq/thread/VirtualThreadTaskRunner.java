@@ -117,11 +117,28 @@ class VirtualThreadTaskRunner implements TaskRunner {
     final void runTask() {
         try {
             int sinceYield = 0;
+            boolean failing = false;
             while (!shutdown) {
                 // clear before iterate() so a wakeup during the call leaves
                 // the flag set and the loop runs again instead of parking
                 pending.set(false);
-                if (task.iterate()) {
+                boolean more;
+                try {
+                    more = task.iterate();
+                    failing = false;
+                } catch (Throwable t) {
+                    // Ending the loop would stop this runner for good and later wakeups
+                    // would be lost. Run the task again, like the pooled runner, and log
+                    // only the first of repeated failures at error.
+                    if (!failing) {
+                        LOG.error("Virtual Thread task runner task failed, running it again: {}", task, t);
+                    } else {
+                        LOG.debug("Virtual Thread task runner task failed again: {}", task, t);
+                    }
+                    failing = true;
+                    more = true;
+                }
+                if (more) {
                     if (++sinceYield >= maxIterationsPerRun) {
                         sinceYield = 0;
                         Thread.yield();
@@ -140,9 +157,6 @@ class VirtualThreadTaskRunner implements TaskRunner {
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-        } catch (Throwable t) {
-            LOG.error("Virtual Thread task runner terminating on unexpected error: {}", task, t);
-            throw t;
         } finally {
             lock.lock();
             try {
