@@ -48,6 +48,9 @@ public class TaskRunnerFactory implements Executor {
 
     private static final Logger LOG = LoggerFactory.getLogger(TaskRunnerFactory.class);
     private final AtomicReference<ExecutorService> executorRef = new AtomicReference<>();
+    // Select persistent runners by executor identity, not by the virtual-thread flag.
+    // An injected pool may be bounded: a persistent runner holds its worker even when idle.
+    private volatile ExecutorService virtualThreadExecutor;
     private int maxIterationsPerRun;
     private String name;
     private int priority;
@@ -112,7 +115,10 @@ public class TaskRunnerFactory implements Executor {
                 //need to recheck if initDone is true under the lock
                 if (!initDone.get()) {
                     if (isVirtualThreadTaskRunner()) {
-                        executorRef.compareAndSet(null, createVirtualThreadExecutor());
+                        if (executorRef.get() == null) {
+                            virtualThreadExecutor = createVirtualThreadExecutor();
+                            executorRef.set(virtualThreadExecutor);
+                        }
                     } else if (dedicatedTaskRunner || "true".equalsIgnoreCase(System.getProperty("org.apache.activemq.UseDedicatedTaskRunner"))) {
                         executorRef.set(null);
                     } else {
@@ -169,6 +175,7 @@ public class TaskRunnerFactory implements Executor {
         //but then getting null from executorRef
         synchronized(this) {
             executorRef.set(null);
+            virtualThreadExecutor = null;
             initDone.set(false);
         }
     }
@@ -177,7 +184,7 @@ public class TaskRunnerFactory implements Executor {
         init();
         ExecutorService executor = executorRef.get();
         if (executor != null) {
-            if (isVirtualThreadTaskRunner()) {
+            if (executor == virtualThreadExecutor) {
                 return createVirtualThreadTaskRunner(executor, task, maxIterationsPerRun);
             } else {
                 return new PooledTaskRunner(executor, task, maxIterationsPerRun);
@@ -300,7 +307,12 @@ public class TaskRunnerFactory implements Executor {
     }
 
     public void setExecutor(ExecutorService executor) {
-        this.executorRef.set(executor);
+        synchronized (this) {
+            if (executor != virtualThreadExecutor) {
+                virtualThreadExecutor = null;
+            }
+            this.executorRef.set(executor);
+        }
     }
 
     public int getMaxIterationsPerRun() {

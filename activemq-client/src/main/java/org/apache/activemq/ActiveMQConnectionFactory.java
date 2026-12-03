@@ -59,6 +59,10 @@ import org.slf4j.LoggerFactory;
  * @see jakarta.jms.ConnectionFactory
  */
 public class ActiveMQConnectionFactory extends JNDIBaseStorable implements ConnectionFactory, QueueConnectionFactory, TopicConnectionFactory, StatsCapable, Cloneable {
+    // Keep the UID computed before useVirtualThreadTaskRunner changed from boolean to Boolean.
+    // Otherwise deserialization rejects existing streams before readExternal() can read their properties.
+    private static final long serialVersionUID = -1245872659730511585L;
+
     private static final Logger LOG = LoggerFactory.getLogger(ActiveMQConnectionFactory.class);
     private static final String DEFAULT_BROKER_HOST;
     private static final int DEFAULT_BROKER_PORT;

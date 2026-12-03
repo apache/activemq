@@ -216,6 +216,19 @@ public class ActiveMQConnectionFactoryTest extends CombinationTestSupport {
         assertEquals(cf.getClientID(), clientID);
     }
 
+    public void testDeserializeConnectionFactoryFromBeforeVirtualThreadChanges() throws Exception {
+        // Written by the connection factory at 82d99083f3, before PR #2866.
+        try (var fixture = getClass().getResourceAsStream("/connection-factory-pre-pr-2866.ser.bin")) {
+            assertNotNull("Missing pre-change connection factory fixture", fixture);
+            try (var objectsIn = new ObjectInputStream(fixture)) {
+                var cf = (ActiveMQConnectionFactory) objectsIn.readObject();
+                assertEquals("pre-virtual-thread-review", cf.getClientID());
+                assertEquals("vm://factory-serialization-test?create=false", cf.getBrokerURL());
+                assertEquals(7, cf.getMaxThreadPoolSize());
+            }
+        }
+    }
+
     public void testTaskRunnerSettingsSurviveSerialization() throws Exception {
         // Serialization and JNDI both go through populateProperties/buildFromProperties,
         // so a setting missing from populateProperties is silently reset on the way back

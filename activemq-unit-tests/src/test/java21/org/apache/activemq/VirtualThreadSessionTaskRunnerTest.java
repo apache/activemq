@@ -19,12 +19,14 @@ package org.apache.activemq;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeTrue;
 
 import java.io.IOException;
 import java.net.URI;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import jakarta.jms.Session;
@@ -85,6 +87,67 @@ public class VirtualThreadSessionTaskRunnerTest {
     @Test(timeout = 30000)
     public void testListenerThreadMatchesSetting() throws Exception {
         assertEquals(virtual, dispatchThreadIsVirtual(virtual));
+    }
+
+    @Test(timeout = 30000)
+    public void testClosingSessionTerminatesIdleVirtualRunner() throws Exception {
+        assumeTrue(virtual);
+        var received = new CountDownLatch(1);
+        var listenerThread = new AtomicReference<Thread>();
+        try (var connection = factory(true).createConnection();
+             var session = connection.createSession();
+             var producer = session.createProducer(QUEUE)) {
+            session.createConsumer(QUEUE).setMessageListener(message -> {
+                listenerThread.set(Thread.currentThread());
+                received.countDown();
+            });
+            connection.start();
+            producer.send(session.createMessage());
+            assertTrue("listener never invoked", received.await(5, TimeUnit.SECONDS));
+            var worker = listenerThread.get();
+            assertTrue("dispatch worker did not park", Wait.waitFor(() -> worker.getState() == Thread.State.WAITING,
+                    5000, 10));
+            session.close();
+            try {
+                worker.join(5000);
+                assertFalse("dispatch worker survived session close", worker.isAlive());
+            } finally {
+                if (worker.isAlive()) {
+                    worker.interrupt();
+                }
+            }
+        }
+    }
+
+    @Test(timeout = 30000)
+    public void testListenerInterruptDoesNotStallNextDelivery() throws Exception {
+        var first = new CountDownLatch(1);
+        var second = new CountDownLatch(1);
+        var deliveries = new AtomicInteger();
+        var listenerThread = new AtomicReference<Thread>();
+        try (var connection = factory(virtual).createConnection();
+             var session = connection.createSession(Session.SESSION_TRANSACTED);
+             var sendingSession = connection.createSession();
+             var producer = sendingSession.createProducer(QUEUE)) {
+            session.createConsumer(QUEUE).setMessageListener(message -> {
+                if (deliveries.incrementAndGet() == 1) {
+                    listenerThread.set(Thread.currentThread());
+                    Thread.currentThread().interrupt();
+                    first.countDown();
+                } else {
+                    second.countDown();
+                }
+            });
+            connection.start();
+            producer.send(sendingSession.createMessage());
+            assertTrue("first delivery did not arrive", first.await(5, TimeUnit.SECONDS));
+            var worker = listenerThread.get();
+            assertTrue("dispatch worker did not go idle", Wait.waitFor(() -> !worker.isAlive()
+                    || worker.getState() == Thread.State.WAITING || worker.getState() == Thread.State.TIMED_WAITING,
+                    5000, 10));
+            producer.send(sendingSession.createMessage());
+            assertTrue("listener interrupt stalled the second delivery", second.await(5, TimeUnit.SECONDS));
+        }
     }
 
     /**
