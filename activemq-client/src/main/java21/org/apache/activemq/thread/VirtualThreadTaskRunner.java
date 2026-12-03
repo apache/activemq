@@ -17,6 +17,7 @@
 package org.apache.activemq.thread;
 
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Condition;
@@ -39,6 +40,7 @@ class VirtualThreadTaskRunner implements TaskRunner {
 
     private final int maxIterationsPerRun;
     private final Task task;
+    private final Executor executor;
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition wakeupCondition = lock.newCondition();
     private final Condition terminationCondition = lock.newCondition();
@@ -52,6 +54,7 @@ class VirtualThreadTaskRunner implements TaskRunner {
 
     public VirtualThreadTaskRunner(Executor executor, final Task task, int maxIterationsPerRun) {
         this.task = task;
+        this.executor = executor;
         this.maxIterationsPerRun = maxIterationsPerRun;
         // The executor starts a virtual thread per submission. This is the
         // only submission for this runner.
@@ -137,6 +140,14 @@ class VirtualThreadTaskRunner implements TaskRunner {
                     }
                     failing = true;
                     more = true;
+                }
+                // A listener can restore its interrupt flag before returning. If we carry
+                // it into await(), the only worker exits and future wakeups are lost.
+                // Preserve an interrupt when the executor is shutting down so shutdownNow()
+                // can still terminate a worker that was interrupted during iterate().
+                if (Thread.interrupted() && executor instanceof ExecutorService service && service.isShutdown()) {
+                    Thread.currentThread().interrupt();
+                    break;
                 }
                 if (more) {
                     if (++sinceYield >= maxIterationsPerRun) {

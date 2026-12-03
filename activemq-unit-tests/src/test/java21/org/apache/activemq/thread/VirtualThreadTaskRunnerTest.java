@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -113,6 +114,33 @@ public class VirtualThreadTaskRunnerTest {
             assertTrue("task should run on a virtual thread", virtual.get());
         } finally {
             runner.shutdown(1000);
+        }
+    }
+
+    @Test(timeout = 30000)
+    public void testInjectedSingleThreadExecutorDispatchesBothTasks() throws Exception {
+        factory.setExecutor(Executors.newSingleThreadExecutor());
+        var firstRan = new CountDownLatch(1);
+        var secondRan = new CountDownLatch(1);
+        var first = factory.createTaskRunner(() -> {
+            firstRan.countDown();
+            return false;
+        }, "first");
+        try {
+            first.wakeup();
+            assertTrue("first task did not run", firstRan.await(5, TimeUnit.SECONDS));
+            var second = factory.createTaskRunner(() -> {
+                secondRan.countDown();
+                return false;
+            }, "second");
+            try {
+                second.wakeup();
+                assertTrue("idle first task held the only worker", secondRan.await(5, TimeUnit.SECONDS));
+            } finally {
+                second.shutdown(1);
+            }
+        } finally {
+            first.shutdown(1000);
         }
     }
 
@@ -306,18 +334,19 @@ public class VirtualThreadTaskRunnerTest {
     }
 
     @Test(timeout = 30000)
-    public void testInterruptTerminatesQuietly() throws Exception {
+    public void testExecutorShutdownNowTerminatesParkedRunnerQuietly() throws Exception {
         var appender = CapturingAppender.attach();
         try {
             var taskThread = new AtomicReference<Thread>();
-            var runner = factory.createTaskRunner(() -> {
+            factory.createTaskRunner(() -> {
                 taskThread.set(Thread.currentThread());
                 return false;
             }, "interrupted");
-            within(5000, () -> taskThread.get() != null, "task to start");
-            taskThread.get().interrupt();
-            var elapsed = timedShutdown(runner, 5000);
-            assertTrue("shutdown after interrupt took " + elapsed + "ms", elapsed < 2500);
+            within(5000, () -> taskThread.get() != null && taskThread.get().getState() == Thread.State.WAITING,
+                    "task to park");
+            factory.shutdownNow();
+            taskThread.get().join(5000);
+            assertFalse("shutdownNow did not stop the parked runner", taskThread.get().isAlive());
             assertTrue("interrupt must not log an error: " + appender.messages,
                     appender.messages.isEmpty());
         } finally {
