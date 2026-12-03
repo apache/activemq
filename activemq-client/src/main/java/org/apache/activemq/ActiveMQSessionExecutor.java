@@ -91,13 +91,21 @@ public class ActiveMQSessionExecutor implements Task {
                 try {
                     TaskRunner taskRunner = this.taskRunner;
                     if (taskRunner == null) {
-                        synchronized (this) {
+                        if (!isRunning()) {
+                            return;
+                        }
+                        // Connection.close() holds the connection lock while disposing sessions,
+                        // and dispose() takes the queue lock in executor.close(). Calling
+                        // getSessionTaskRunner() under the queue lock would reverse that order
+                        // and could deadlock with close(). Recheck isRunning() under the queue
+                        // lock in case the session closed while we were getting the factory.
+                        var factory = session.connection.getSessionTaskRunner();
+                        synchronized (messageQueue.getMutex()) {
                             if (this.taskRunner == null) {
                                 if (!isRunning()) {
-                                    // stop has been called
                                     return;
                                 }
-                                this.taskRunner = session.connection.getSessionTaskRunner().createTaskRunner(this,
+                                this.taskRunner = factory.createTaskRunner(this,
                                         "ActiveMQ Session: " + session.getSessionId());
                             }
                             taskRunner = this.taskRunner;
@@ -134,24 +142,36 @@ public class ActiveMQSessionExecutor implements Task {
         }
     }
 
-    synchronized void start() {
-        if (!messageQueue.isRunning()) {
-            messageQueue.start();
-            if (hasUncomsumedMessages()) {
-                wakeup();
+    void start() {
+        // Serialize restart with stop(), which waits for the old runner to exit.
+        synchronized (this) {
+            synchronized (messageQueue.getMutex()) {
+                if (messageQueue.isClosed() || messageQueue.isRunning()) {
+                    return;
+                }
+                messageQueue.start();
             }
+        }
+        if (hasUncomsumedMessages()) {
+            wakeup();
         }
     }
 
     void stop() throws JMSException {
         try {
-            if (messageQueue.isRunning()) {
-                synchronized(this) {
-                    messageQueue.stop();
-                    if (this.taskRunner != null) {
-                        this.taskRunner.shutdown();
-                        this.taskRunner = null;
+            synchronized (this) {
+                TaskRunner runner;
+                synchronized (messageQueue.getMutex()) {
+                    if (!messageQueue.isRunning()) {
+                        return;
                     }
+                    messageQueue.stop();
+                    runner = taskRunner;
+                    taskRunner = null;
+                }
+                // Don't wait with the queue locked: the runner may still be draining it.
+                if (runner != null) {
+                    runner.shutdown();
                 }
             }
         } catch (InterruptedException e) {
@@ -165,7 +185,23 @@ public class ActiveMQSessionExecutor implements Task {
     }
 
     void close() {
-        messageQueue.close();
+        TaskRunner runner;
+        // Close and detach under the same lock used to create the runner, so
+        // a concurrent wakeup cannot install a runner after close.
+        synchronized (messageQueue.getMutex()) {
+            messageQueue.close();
+            runner = taskRunner;
+            taskRunner = null;
+        }
+        if (runner != null) {
+            try {
+                // Closing the queue alone won't wake an idle runner. Bound the wait:
+                // disposal can hold a session or connection lock a listener needs.
+                runner.shutdown(1);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
     }
 
     void clear() {
