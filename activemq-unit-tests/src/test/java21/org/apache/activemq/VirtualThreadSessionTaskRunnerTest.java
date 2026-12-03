@@ -229,8 +229,8 @@ public class VirtualThreadSessionTaskRunnerTest {
                 + "&jms.useVirtualThreadTaskRunner=" + factoryFlag
                 + (transportOption == null ? "" : "&useVirtualThreadTaskRunner=" + transportOption);
         var expected = transportOption != null ? transportOption : factoryFlag;
-        // a factory left at false says nothing, so the transport records only true or the URI value
-        var recorded = transportOption != null ? transportOption : (factoryFlag ? Boolean.TRUE : null);
+        // the factory flag is explicit in the URL, so the transport records it unless the URI set its own
+        var recorded = transportOption != null ? transportOption : Boolean.valueOf(factoryFlag);
         var resumed = new CountDownLatch(1);
         var observedVirtual = new AtomicBoolean();
 

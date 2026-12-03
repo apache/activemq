@@ -48,8 +48,8 @@ import org.junit.runners.Parameterized;
 
 /**
  * Behavior tests for the virtual thread TaskRunner: one thread per runner,
- * wakeup delivery under contention, shutdown bounds and contract, failure
- * logging and thread release. Runners come from TaskRunnerFactory, so the
+ * wakeup delivery under contention, shutdown bounds and contract, surviving
+ * task failures and thread release. Runners come from TaskRunnerFactory, so the
  * multi-release class loading is covered, and the parameter runs every test
  * through both ways of enabling virtual threads: the factory flag and the
  * system property.
@@ -64,7 +64,6 @@ public class VirtualThreadTaskRunnerTest {
     }
 
     private static final String RUNNER_LOGGER = "org.apache.activemq.thread.VirtualThreadTaskRunner";
-    private static final Thread.UncaughtExceptionHandler SWALLOW = (thread, error) -> { };
 
     @Parameterized.Parameters(name = "{0}")
     public static Object[] setups() {
@@ -280,22 +279,27 @@ public class VirtualThreadTaskRunnerTest {
     }
 
     @Test(timeout = 30000)
-    public void testTaskFailureLogsErrorAndReleasesShutdown() throws Exception {
+    public void testTaskFailureDoesNotEndRunner() throws Exception {
         var appender = CapturingAppender.attach();
         try {
-            var thrown = new CountDownLatch(1);
+            var failuresLeft = new AtomicInteger(3);
+            var successes = new AtomicInteger();
             var runner = factory.createTaskRunner(() -> {
-                Thread.currentThread().setUncaughtExceptionHandler(SWALLOW);
-                thrown.countDown();
-                throw new RuntimeException("simulated task failure");
+                if (failuresLeft.getAndDecrement() > 0) {
+                    throw new RuntimeException("simulated task failure");
+                }
+                successes.incrementAndGet();
+                return false;
             }, "failing");
-            assertTrue(thrown.await(5, TimeUnit.SECONDS));
-            within(5000, () -> appender.contains("Virtual Thread task runner terminating on unexpected error"),
-                    "termination error log");
-            var elapsed = timedShutdown(runner, 5000);
-            assertTrue("shutdown after task failure took " + elapsed + "ms", elapsed < 2500);
-            // a wakeup after the runner died must be a silent no-op
+            // a failed task is run again without waiting for a wakeup
+            within(5000, () -> successes.get() == 1, "task to run again after failing");
+            // and the runner still serves wakeups afterwards
             runner.wakeup();
+            within(5000, () -> successes.get() == 2, "wakeup after the failures");
+            assertEquals("one error for repeated failures: " + appender.messages, 1,
+                    appender.messages.stream().filter(m -> m.contains("task failed, running it again")).count());
+            var elapsed = timedShutdown(runner, 5000);
+            assertTrue("shutdown after task failures took " + elapsed + "ms", elapsed < 2500);
         } finally {
             appender.detach();
         }

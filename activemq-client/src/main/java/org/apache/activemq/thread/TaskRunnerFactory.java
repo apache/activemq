@@ -64,7 +64,8 @@ public class TaskRunnerFactory implements Executor {
     private ClassLoader threadClassLoader;
 
     // [AMQ-9394] Virtual Thread support
-    private boolean virtualThreadTaskRunner = false;
+    // null follows the system property, true or false is an explicit choice
+    private Boolean virtualThreadTaskRunner;
 
     public TaskRunnerFactory() {
         this("ActiveMQ Task");
@@ -97,7 +98,8 @@ public class TaskRunnerFactory implements Executor {
         this.maxIterationsPerRun = maxIterationsPerRun;
         this.dedicatedTaskRunner = dedicatedTaskRunner;
         this.maxThreadPoolSize = maxThreadPoolSize;
-        this.virtualThreadTaskRunner = virtualThreadTaskRunner;
+        // false leaves the system property default in place, as it always has
+        this.virtualThreadTaskRunner = virtualThreadTaskRunner ? Boolean.TRUE : null;
     }
 
     public void init() {
@@ -109,7 +111,7 @@ public class TaskRunnerFactory implements Executor {
             synchronized(this) {
                 //need to recheck if initDone is true under the lock
                 if (!initDone.get()) {
-                    if (virtualThreadTaskRunner || isVirtualThreadTaskRunnerDefault()) {
+                    if (isVirtualThreadTaskRunner()) {
                         executorRef.compareAndSet(null, createVirtualThreadExecutor());
                     } else if (dedicatedTaskRunner || "true".equalsIgnoreCase(System.getProperty("org.apache.activemq.UseDedicatedTaskRunner"))) {
                         executorRef.set(null);
@@ -175,9 +177,7 @@ public class TaskRunnerFactory implements Executor {
         init();
         ExecutorService executor = executorRef.get();
         if (executor != null) {
-            // match init(): the system property enables virtual threads for
-            // factories that are not configured otherwise
-            if (isVirtualThreadTaskRunner() || isVirtualThreadTaskRunnerDefault()) {
+            if (isVirtualThreadTaskRunner()) {
                 return createVirtualThreadTaskRunner(executor, task, maxIterationsPerRun);
             } else {
                 return new PooledTaskRunner(executor, task, maxIterationsPerRun);
@@ -343,11 +343,33 @@ public class TaskRunnerFactory implements Executor {
         this.dedicatedTaskRunner = dedicatedTaskRunner;
     }
 
+    /**
+     * The effective setting: the explicit choice if there is one, otherwise the
+     * {@link #USE_VIRTUAL_THREAD_TASK_RUNNER_PROPERTY} system property.
+     */
     public boolean isVirtualThreadTaskRunner() {
+        return virtualThreadTaskRunner != null ? virtualThreadTaskRunner : isVirtualThreadTaskRunnerDefault();
+    }
+
+    /**
+     * True turns virtual threads on. False leaves the system property default in
+     * place, so existing configurations keep it; use
+     * {@link #setVirtualThreadTaskRunnerOverride(Boolean)} to turn them off.
+     */
+    public void setVirtualThreadTaskRunner(boolean virtualThreadTaskRunner) {
+        this.virtualThreadTaskRunner = virtualThreadTaskRunner ? Boolean.TRUE : null;
+    }
+
+    /** the explicit choice, null when the system property decides */
+    public Boolean getVirtualThreadTaskRunnerOverride() {
         return virtualThreadTaskRunner;
     }
 
-    public void setVirtualThreadTaskRunner(boolean virtualThreadTaskRunner) {
+    /**
+     * An explicit choice that wins over the system property in either direction,
+     * or null to follow it. Takes effect only before the factory is initialized.
+     */
+    public void setVirtualThreadTaskRunnerOverride(Boolean virtualThreadTaskRunner) {
         this.virtualThreadTaskRunner = virtualThreadTaskRunner;
     }
 

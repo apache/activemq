@@ -176,8 +176,9 @@ public class FailoverTransport implements CompositeTransport {
                     if (disposed) {
                         return DISPOSED_TASK;
                     }
-                    reconnectTaskFactory = new TaskRunnerFactory("ActiveMQ Task", Thread.NORM_PRIORITY, true, 1000,
-                            false, isUseVirtualThreadTaskRunner());
+                    reconnectTaskFactory = new TaskRunnerFactory("ActiveMQ Task", Thread.NORM_PRIORITY, true, 1000, false);
+                    // passed this way so an explicit false wins over the system property
+                    reconnectTaskFactory.setVirtualThreadTaskRunnerOverride(useVirtualThreadTaskRunner);
                     reconnectTaskFactory.init();
                     task = reconnectTaskFactory.createTaskRunner(new Task() {
             @Override
@@ -1512,9 +1513,9 @@ public class FailoverTransport implements CompositeTransport {
 
     /**
      * Run the reconnect task on a virtual thread (JDK 21+). A value given as a
-     * failover URI option is final; the owning connection factory turns this on
-     * when its own useVirtualThreadTaskRunner is set and the URI said nothing;
-     * left unset, the system property default applies. Takes effect only before
+     * failover URI option is final; the owning connection factory passes on its
+     * own explicit true or false when the URI said nothing; left unset, the system
+     * property default applies. Takes effect only before
      * the transport starts.
      */
     public void setUseVirtualThreadTaskRunner(Boolean useVirtualThreadTaskRunner) {

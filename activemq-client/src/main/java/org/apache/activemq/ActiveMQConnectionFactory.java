@@ -160,7 +160,8 @@ public class ActiveMQConnectionFactory extends JNDIBaseStorable implements Conne
     private int auditDepth = ActiveMQMessageAudit.DEFAULT_WINDOW_SIZE;
     private int auditMaximumProducerNumber = ActiveMQMessageAudit.MAXIMUM_PRODUCER_COUNT;
     private boolean useDedicatedTaskRunner;
-    private boolean useVirtualThreadTaskRunner;
+    // null follows the system property, true or false is an explicit choice
+    private Boolean useVirtualThreadTaskRunner;
     private long consumerFailoverRedeliveryWaitPeriod = 0;
     private boolean checkForDuplicates = true;
     private ClientInternalExceptionListener clientInternalExceptionListener;
@@ -393,14 +394,13 @@ public class ActiveMQConnectionFactory extends JNDIBaseStorable implements Conne
 
             configureConnection(connection);
 
-            // The failover reconnect task is created on first use, so the connection level
-            // virtual thread preference has to reach the transport before it starts. A value
-            // set on the failover URI itself takes precedence and is left alone, and a factory
-            // left at false says nothing, so the system property default still applies.
-            if (isUseVirtualThreadTaskRunner()) {
+            // The failover reconnect task is created on first use, so a value set on this
+            // factory has to reach the transport before it starts. A value on the failover
+            // URI wins. With neither, the system property decides.
+            if (useVirtualThreadTaskRunner != null) {
                 FailoverTransport failover = transport.narrow(FailoverTransport.class);
                 if (failover != null && failover.getUseVirtualThreadTaskRunner() == null) {
-                    failover.setUseVirtualThreadTaskRunner(true);
+                    failover.setUseVirtualThreadTaskRunner(useVirtualThreadTaskRunner);
                 }
             }
 
@@ -468,7 +468,9 @@ public class ActiveMQConnectionFactory extends JNDIBaseStorable implements Conne
         connection.setAuditDepth(getAuditDepth());
         connection.setAuditMaximumProducerNumber(getAuditMaximumProducerNumber());
         connection.setUseDedicatedTaskRunner(isUseDedicatedTaskRunner());
-        connection.setUseVirtualThreadTaskRunner(isUseVirtualThreadTaskRunner());
+        if (useVirtualThreadTaskRunner != null) {
+            connection.setUseVirtualThreadTaskRunner(useVirtualThreadTaskRunner);
+        }
         connection.setConsumerFailoverRedeliveryWaitPeriod(getConsumerFailoverRedeliveryWaitPeriod());
         connection.setCheckForDuplicates(isCheckForDuplicates());
         connection.setMessagePrioritySupported(isMessagePrioritySupported());
@@ -919,7 +921,9 @@ public class ActiveMQConnectionFactory extends JNDIBaseStorable implements Conne
         props.setProperty("nonBlockingRedelivery", Boolean.toString(isNonBlockingRedelivery()));
         props.setProperty("maxThreadPoolSize", Integer.toString(getMaxThreadPoolSize()));
         props.setProperty("useDedicatedTaskRunner", Boolean.toString(isUseDedicatedTaskRunner()));
-        props.setProperty("useVirtualThreadTaskRunner", Boolean.toString(isUseVirtualThreadTaskRunner()));
+        if (useVirtualThreadTaskRunner != null) {
+            props.setProperty("useVirtualThreadTaskRunner", Boolean.toString(useVirtualThreadTaskRunner));
+        }
         props.setProperty("nestedMapAndListEnabled", Boolean.toString(isNestedMapAndListEnabled()));
         props.setProperty("consumerFailoverRedeliveryWaitPeriod", Long.toString(getConsumerFailoverRedeliveryWaitPeriod()));
         props.setProperty("rmIdFromConnectionId", Boolean.toString(isRmIdFromConnectionId()));
@@ -1223,12 +1227,18 @@ public class ActiveMQConnectionFactory extends JNDIBaseStorable implements Conne
         return useDedicatedTaskRunner;
     }
 
+    /**
+     * Run session and failover reconnect tasks on virtual threads (JDK 21+). True or
+     * false wins over the {@code org.apache.activemq.UseVirtualThreadTaskRunner} system
+     * property; left unset, the property decides.
+     */
     public void setUseVirtualThreadTaskRunner(boolean useVirtualThreadTaskRunner) {
         this.useVirtualThreadTaskRunner = useVirtualThreadTaskRunner;
     }
 
+    /** the effective setting: the explicit choice, otherwise the system property */
     public boolean isUseVirtualThreadTaskRunner() {
-        return useVirtualThreadTaskRunner;
+        return useVirtualThreadTaskRunner != null ? useVirtualThreadTaskRunner : TaskRunnerFactory.isVirtualThreadTaskRunnerDefault();
     }
 
     public void setConsumerFailoverRedeliveryWaitPeriod(long consumerFailoverRedeliveryWaitPeriod) {
