@@ -204,25 +204,87 @@ public class ServerSessionPoolImpl implements ServerSessionPool {
         return ss;
     }
 
+    boolean startSession(ServerSessionImpl ss) throws JMSException {
+        sessionLock.lock();
+        try {
+            if (closing.get()) {
+                throw new JMSException("Session Pool Shutting Down.");
+            }
+            if (ss.isRunning()) {
+                return false;
+            }
+            // A dispatcher can borrow an active session before the worker returns it to idle.
+            // Move it back to active before reserving it for a new run.
+            if (idleSessions.remove(ss)) {
+                activeSessions.add(ss);
+            } else if (!activeSessions.contains(ss)) {
+                throw new JMSException("Server session is no longer in the pool.");
+            }
+            ss.setRunning(true);
+            return true;
+        } finally {
+            sessionLock.unlock();
+        }
+    }
+
+    void workSchedulingFailed(ServerSessionImpl ss) {
+        sessionLock.lock();
+        try {
+            ss.setRunning(false);
+        } finally {
+            sessionLock.unlock();
+        }
+    }
+
+    /**
+     * Returns a borrowed, non-running session to the pool if no messages are queued.
+     * A session still owned by a worker is returned by that worker instead.
+     */
     public void returnToPool(ServerSessionImpl ss) {
         sessionLock.lock();
-        activeSessions.remove(ss);
         try {
-            // make sure we only return non-stale sessions to the pool
-            if ( ss.isStale() ) {
-                if ( LOG.isDebugEnabled() ) {
-                    LOG.debug("Discarding stale ServerSession to be returned to pool: " + ss);
-                }
-                ss.close();
-            } else {
-                if (LOG.isDebugEnabled()) {
-                    LOG.debug("ServerSession returned to pool: " + ss);
-                }
-            idleSessions.add(ss);
+            if (ss.isRunning() || ss.hasUnconsumedMessages() || !returnIdleSession(ss)) {
+                return;
             }
         } finally {
             sessionLock.unlock();
         }
+        notifySessionReturned();
+    }
+
+    boolean returnToPoolIfIdle(ServerSessionImpl ss) {
+        sessionLock.lock();
+        try {
+            // Dispatch enqueues before startSession takes this lock. If its start request
+            // was coalesced into this run, the message is already visible to this check.
+            if (ss.hasUnconsumedMessages()) {
+                return false;
+            }
+            ss.setRunning(false);
+            returnIdleSession(ss);
+        } finally {
+            sessionLock.unlock();
+        }
+        notifySessionReturned();
+        return true;
+    }
+
+    // Called with sessionLock held.
+    private boolean returnIdleSession(ServerSessionImpl ss) {
+        if (!activeSessions.remove(ss)) {
+            return false;
+        }
+        if (ss.isStale()) {
+            LOG.debug("Discarding stale ServerSession to be returned to pool: {}", ss);
+            ss.close();
+        } else {
+            LOG.debug("ServerSession returned to pool: {}", ss);
+            idleSessions.add(ss);
+        }
+        return true;
+    }
+
+    private void notifySessionReturned() {
         synchronized (closing) {
             closing.notify();
         }
@@ -232,6 +294,7 @@ public class ServerSessionPoolImpl implements ServerSessionPool {
         sessionLock.lock();
         try {
             activeSessions.remove(ss);
+            ss.setRunning(false);
         } finally {
             sessionLock.unlock();
         }

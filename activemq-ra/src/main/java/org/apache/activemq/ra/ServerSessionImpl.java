@@ -65,6 +65,7 @@ public class ServerSessionImpl implements ServerSession, InboundContext, Work, D
     private MessageProducer messageProducer;
     private final ServerSessionPoolImpl pool;
 
+    // Pool membership and changes to running are coordinated under the pool's sessionLock.
     private final AtomicBoolean running = new AtomicBoolean(false);
 
     /**
@@ -115,6 +116,14 @@ public class ServerSessionImpl implements ServerSession, InboundContext, Work, D
         return running.get();
     }
 
+    void setRunning(boolean running) {
+        this.running.set(running);
+    }
+
+    boolean hasUnconsumedMessages() {
+        return session.hasUncomsumedMessages();
+    }
+
     public MessageProducer getMessageProducer() throws JMSException {
         if (messageProducer == null) {
             messageProducer = getSession().createProducer(null);
@@ -127,7 +136,7 @@ public class ServerSessionImpl implements ServerSession, InboundContext, Work, D
      */
     public void start() throws JMSException {
 
-        if (!running.compareAndSet(false, true)) {
+        if (!pool.startSession(this)) {
             log.debug("Start request ignored, already running.");
             return; // already running
         }
@@ -156,7 +165,7 @@ public class ServerSessionImpl implements ServerSession, InboundContext, Work, D
             });
         } catch (final WorkException e) {
             log.warn("Failed to schedule work for session {}, marking not running", this, e);
-            running.set(false); // make sure we don't leave the ServerSession in a running state (misleading)
+            pool.workSchedulingFailed(this);
             throw (JMSException)new JMSException("Start failed: " + e).initCause(e);
         }
     }
@@ -192,14 +201,11 @@ public class ServerSessionImpl implements ServerSession, InboundContext, Work, D
                 // This endpoint may have gone stale due to error
                 if (stale) {
                     log.debug("Session {} stale, removing from pool", this);
-                    running.set(false);
                     pool.removeFromPool(this);
                     break;
                 }
-                if (!session.hasUncomsumedMessages()) {
+                if (pool.returnToPoolIfIdle(this)) {
                     log.debug("Session {} has no unconsumed message, returning to pool", this);
-                    running.set(false);
-                    pool.returnToPool(this);
                     break;
                 } else {
                     log.debug("Session {} has more work to do b/c of unconsumed", this);
