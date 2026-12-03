@@ -88,6 +88,8 @@ matter, each with its own trust level:
 | Persistence store | KahaDB files, JDBC store | Filesystem / database | **In** (integrity/availability of stored messages) |
 | Network-of-brokers | `networkConnector` broker-to-broker links | Network (peer brokers) | **In** |
 | Java client library | `ActiveMQConnectionFactory`, OpenWire client marshaller | Network (broker → client) | **In** |
+| Multicast discovery | Network connectors, discovery clients, proxy connectors using `fanout:multicast://default` | Network (discovery announcements and advertised destinations) | Trusted-network use only; forged announcements from untrusted participants are **Out** — see §3 |
+| Plain HTTP transport | `http://` messaging transport | Network (plaintext HTTP traffic) | Trusted-network use only; traffic injection/interception is **Out** — see §3; independent security-control failures remain **In** |
 | Bundled examples / demos / `conf/` samples | `examples/`, sample `activemq.xml`, `credentials.properties` | Varies | **Out** — see §3 |
 
 ---
@@ -119,6 +121,17 @@ matter, each with its own trust level:
 - **`BlobMessage` URI fetching.** The URIs a `BlobMessage` references are the
   client's responsibility to validate; the broker does not vouch for them.
   *(documented — `SECURITY.md`)*
+- **Attacks relying on untrusted access to multicast discovery or plain HTTP
+  transport networks.** These protocols are for trusted networks only and must
+  be used with caution. Multicast announcements are unauthenticated; their
+  connection URIs are trusted input. Reports based on forged announcements
+  causing outbound requests (SSRF), embedded broker creation, or resource
+  exhaustion through those actions are out of model, including through network
+  connectors, discovery clients, and proxy connectors. Plain HTTP does not
+  provide transport confidentiality or integrity. Independent authentication or
+  authorization bypasses and failures of configured TLS or other security
+  controls remain in scope. *(documented — `SECURITY.md`, "Multicast discovery
+  and HTTP transports")*
 - **Bundled examples, demos, and the sample `conf/` files** (including the
   `admin/admin` web-console credentials and `credentials.properties`
   placeholders). These exist for out-of-the-box startup and local
@@ -194,6 +207,11 @@ anything else):
   (authentication, SSL/TLS, network restrictions, OS-level permissions) and the
   defaults are for developer testing, not production. *(documented —
   `SECURITY.md`: "Users are expected to secure their environments")*
+- **Trusted-only protocols:** operators isolate multicast discovery and plain
+  HTTP transports from untrusted participants, including on shared local
+  networks. Broker authentication does not authenticate discovery announcements
+  or prevent all discovery-triggered side effects before authentication.
+  *(documented — `SECURITY.md`)*
 - **Credential reload:** from 5.12 onward, JAAS property files are re-read only
   if `reload=true` is set; otherwise credentials are read once at startup. An
   operator who expects live credential revocation without that flag is
@@ -263,6 +281,8 @@ triager uses to look up a specific reported sink.
 | Web console / Jolokia (`:8161`) | HTTP requests, MBean operations | **yes** if reachable | require auth; change default creds; restrict network |
 | JMX | MBean invocations | **yes** if RMI port exposed | restrict/authenticate JMX; do not expose |
 | Network-of-brokers | peer commands, forwarded messages | **yes** (peer is adversarial) | authenticate the link; scope forwarded destinations |
+| Multicast discovery | advertised connection URIs | trusted input; no sender authentication | isolate discovery traffic; restrict proxy-port access and outbound destinations, or use explicit peer addresses |
+| Plain HTTP transport | plaintext requests and responses | trusted-network traffic; no transport integrity | isolate from untrusted participants; prefer correctly configured TLS and peer authentication |
 | KahaDB / JDBC store | on-disk / in-DB records | no — trusted storage | OS/DB permissions; exclusive broker ownership |
 
 Size/shape/rate: messages are streamed and may be large; the broker relies on
@@ -284,10 +304,10 @@ authenticated low-privilege principal trying to exceed their granted
 message bodies, open many connections, craft malformed or oversized frames,
 craft serialized-object payloads, and replay. *(confirmed — see §14 Q3)*
 
-**Also in scope:** a network attacker on the path of a plaintext connector
-(observe/modify traffic where TLS was not used — though the operator's choice
-to run plaintext bounds this), and an **authenticated-but-Byzantine peer
-broker** on a network-of-brokers link. *(confirmed — see §14 Q3, Q9)*
+**Also in scope:** a network attacker on the path of a plaintext connector,
+subject to the trusted-only multicast/plain HTTP exclusions in §3 and §9, and an
+**authenticated-but-Byzantine peer broker** on a network-of-brokers link.
+*(confirmed — see §14 Q3, Q9; trusted-only exclusions documented in `SECURITY.md`)*
 
 **Explicitly out of scope:**
 
@@ -400,6 +420,13 @@ kept narrow.
   message bodies in cleartext; confidentiality/integrity require the operator
   to choose an SSL variant. *(documented — OpenWire docs warn "traffic is
   unencrypted")*
+- **No security against untrusted participants on multicast discovery or plain
+  HTTP transport networks.** Multicast discovery does not authenticate senders
+  or establish that advertised connection URIs are safe. Plain HTTP provides
+  neither transport confidentiality nor integrity. These protocols require
+  trusted networks and caution (§3).
+  This does not disclaim independent authentication/authorization guarantees
+  or the operation of configured security controls. *(documented — `SECURITY.md`)*
 
 **False friends** (things that look like a security control but are not):
 
@@ -476,6 +503,12 @@ following. This is a contract, not a how-to.
 12. **Authorize connections**; configure connection authorization to lock down
     users that may establish network connections and authorize user-to-clientId
     value.
+13. **Use multicast discovery and plain HTTP only on trusted networks and with
+    caution.** Isolate them from untrusted participants; restrict access to
+    proxy ports and outbound destinations. Prefer explicit peer addresses and
+    TLS transports with two-way authentication where supported. Broker
+    authentication does not authenticate multicast discovery.
+    *(documented — `SECURITY.md`)*
 ---
 
 ## §11 Known misuse patterns
@@ -528,6 +561,15 @@ suppressing scan noise.
   *(documented)*
 - **"`BlobMessage` SSRF."** URI validation is the client's job; `BY-DESIGN` per
   §3/§9. *(documented)*
+- **"Forged multicast announcements cause SSRF, embedded broker creation, or
+  resource exhaustion."** Multicast discovery trusts announcement senders and
+  advertised URIs, including for network connectors, discovery clients, and
+  multicast-backed proxies. Untrusted access violates the trusted-network
+  requirement: `OUT-OF-MODEL: trusted-input` per §3/§6. Plain HTTP traffic
+  interception or injection likewise violates the trusted-network requirement
+  and concerns a property disclaimed in §9. Independent authentication or
+  authorization bypasses and failures of configured security controls remain
+  eligible for `VALID`. *(documented — `SECURITY.md`)*
 - **Findings in `examples/` or bundled demos.** `OUT-OF-MODEL:
   unsupported-component` per §3. *(inferred — see §14 Q1)*
 - **CVE history against unsupported lines** (5.18.x and earlier). Triaged
@@ -555,7 +597,7 @@ suppressing scan noise.
 | --- | --- | --- |
 | `VALID` | Violates a §8 property via an in-scope adversary/input on a properly-configured broker (e.g. authz bypass, OpenWire-marshaller RCE, allow-list bypass, TLS failure on a TLS connector, breach of a *configured* resource bound). | §8, §6, §7 |
 | `VALID-HARDENING` | No §8 property broken, but the API/config makes a §11 misuse easy enough to warrant hardening. Fixed at maintainer discretion; typically no CVE. | §11 |
-| `OUT-OF-MODEL: trusted-input` | Requires control of an input the model marks trusted (KahaDB/JDBC store, JAAS back-end data, `activemq.xml`). | §6 |
+| `OUT-OF-MODEL: trusted-input` | Requires control of an input the model marks trusted (KahaDB/JDBC store, JAAS back-end data, `activemq.xml`, multicast discovery announcements and advertised URIs). | §3, §6 |
 | `OUT-OF-MODEL: adversary-not-in-scope` | Requires operator/admin access or local filesystem access. | §7 |
 | `OUT-OF-MODEL: unsupported-component` | Lands in `examples/`, demos, or sample `conf/`. | §3 |
 | `OUT-OF-MODEL: non-default-build` | Only manifests with auth/authz disabled, resource bounds unset, `SERIALIZABLE_PACKAGES` widened, or other discouraged non-default posture. | §5a, §3 |
