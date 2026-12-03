@@ -219,7 +219,14 @@ public class ActiveMQResourceAdapter extends ActiveMQConnectionSupport implement
         ActiveMQEndpointWorker worker = new ActiveMQEndpointWorker(this, key);
 
         endpointWorkers.put(key, worker);
-        worker.start();
+        try {
+            worker.start();
+        } catch (ResourceException failure) {
+            synchronized (endpointWorkers) {
+                endpointWorkers.remove(key, worker);
+            }
+            throw failure;
+        }
     }
 
     /**

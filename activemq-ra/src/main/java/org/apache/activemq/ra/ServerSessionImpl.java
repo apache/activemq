@@ -17,6 +17,7 @@
 package org.apache.activemq.ra;
 
 import java.lang.reflect.Method;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import jakarta.jms.JMSException;
@@ -25,11 +26,10 @@ import jakarta.jms.MessageListener;
 import jakarta.jms.MessageProducer;
 import jakarta.jms.ServerSession;
 import jakarta.jms.Session;
+import jakarta.resource.spi.UnavailableException;
 import jakarta.resource.spi.endpoint.MessageEndpoint;
 import jakarta.resource.spi.work.Work;
-import jakarta.resource.spi.work.WorkEvent;
 import jakarta.resource.spi.work.WorkException;
-import jakarta.resource.spi.work.WorkListener;
 import jakarta.resource.spi.work.WorkManager;
 
 import org.apache.activemq.ActiveMQSession;
@@ -112,6 +112,10 @@ public class ServerSessionImpl implements ServerSession, InboundContext, Work, D
         return stale || !session.isRunning();
     }
 
+    boolean isClosed() {
+        return session.isClosed();
+    }
+
     protected boolean isRunning() {
         return running.get();
     }
@@ -141,32 +145,76 @@ public class ServerSessionImpl implements ServerSession, InboundContext, Work, D
             return; // already running
         }
 
-        // We get here because we need to start a async worker.
-        log.debug("Starting run.");
+        scheduleWork(this, ActiveMQEndpointWorker.INITIAL_RETRY_DELAY);
+    }
+
+    private void scheduleWork(Work work, long retryDelay) throws JMSException {
         try {
-            workManager.scheduleWork(this, WorkManager.INDEFINITE, null, new WorkListener() {
-                // The work listener is useful only for debugging...
-                public void workAccepted(WorkEvent event) {
-                    log.debug("Work accepted: " + event);
+            WorkSubmission.schedule(workManager, work, failure -> {
+                try {
+                    handleSchedulingFailure(failure, retryDelay);
+                } catch (JMSException error) {
+                    // Late rejection cannot be thrown back through the submission call.
+                    session.getConnection().onAsyncException(error);
                 }
-
-                public void workRejected(WorkEvent event) {
-                    log.debug("Work rejected: " + event);
-                }
-
-                public void workStarted(WorkEvent event) {
-                    log.debug("Work started: " + event);
-                }
-
-                public void workCompleted(WorkEvent event) {
-                    log.debug("Work completed: " + event);
-                }
-
             });
-        } catch (final WorkException e) {
-            log.warn("Failed to schedule work for session {}, marking not running", this, e);
-            pool.workSchedulingFailed(this);
-            throw (JMSException)new JMSException("Start failed: " + e).initCause(e);
+        } catch (WorkException | RejectedExecutionException failure) {
+            handleSchedulingFailure(failure, retryDelay);
+        }
+    }
+
+    private void handleSchedulingFailure(Exception failure, long retryDelay) throws JMSException {
+        if (!pool.canRetry(this)) {
+            return;
+        }
+        if (WorkSubmission.isRetryable(failure)) {
+            try {
+                // running also reserves the session while a retry is pending, so later
+                // dispatches enqueue messages without submitting another worker.
+                if (pool.retryWork(() -> retryWork(retryDelay), retryDelay)) {
+                    if (retryDelay == ActiveMQEndpointWorker.MAX_RETRY_DELAY) {
+                        log.warn("WorkManager is still rejecting delivery work for {}; retrying in {} ms", this, retryDelay, failure);
+                    } else {
+                        log.debug("WorkManager rejected session work; retrying in {} ms", retryDelay, failure);
+                    }
+                    return;
+                }
+            } catch (UnavailableException timerFailure) {
+                failure.addSuppressed(timerFailure);
+                log.error("Unable to retry rejected session work", failure);
+            }
+        }
+        throw schedulingFailed(failure);
+    }
+
+    private JMSException schedulingFailed(Exception failure) {
+        log.warn("Failed to schedule work for session {}, marking not running", this, failure);
+        pool.workSchedulingFailed(this);
+        return (JMSException) new JMSException("Start failed: " + failure).initCause(failure);
+    }
+
+    private void retryWork(long delay) {
+        if (!pool.canRetry(this)) {
+            return;
+        }
+        try {
+            scheduleWork(new Work() {
+                @Override
+                public void run() {
+                    // A submission already in flight cannot be recalled. Check again at
+                    // execution so a closed or removed session cannot start delivery.
+                    if (pool.canRetry(ServerSessionImpl.this)) {
+                        ServerSessionImpl.this.run();
+                    }
+                }
+
+                @Override
+                public void release() {
+                    ServerSessionImpl.this.release();
+                }
+            }, ActiveMQEndpointWorker.nextRetryDelay(delay));
+        } catch (JMSException failure) {
+            session.getConnection().onAsyncException(failure);
         }
     }
 

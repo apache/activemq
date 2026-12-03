@@ -236,6 +236,19 @@ public class ServerSessionPoolImpl implements ServerSessionPool {
         }
     }
 
+    boolean retryWork(Runnable retry, long delay) throws UnavailableException {
+        return activeMQAsfEndpointWorker.scheduleWorkRetry(retry, delay);
+    }
+
+    boolean canRetry(ServerSessionImpl ss) {
+        sessionLock.lock();
+        try {
+            return !closing.get() && activeSessions.contains(ss) && !ss.isClosed();
+        } finally {
+            sessionLock.unlock();
+        }
+    }
+
     /**
      * Returns a borrowed, non-running session to the pool if no messages are queued.
      * A session still owned by a worker is returned by that worker instead.

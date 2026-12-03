@@ -17,8 +17,12 @@
 package org.apache.activemq.ra;
 
 import java.lang.reflect.Method;
+import java.util.Timer;
+import java.util.TimerTask;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 
-import java.util.concurrent.atomic.AtomicBoolean;
 import jakarta.jms.Connection;
 import jakarta.jms.ConnectionConsumer;
 import jakarta.jms.ExceptionListener;
@@ -30,6 +34,8 @@ import jakarta.jms.Topic;
 import javax.naming.InitialContext;
 import javax.naming.NamingException;
 import jakarta.resource.ResourceException;
+import jakarta.resource.spi.BootstrapContext;
+import jakarta.resource.spi.UnavailableException;
 import jakarta.resource.spi.endpoint.MessageEndpointFactory;
 import jakarta.resource.spi.work.Work;
 import jakarta.resource.spi.work.WorkException;
@@ -51,8 +57,8 @@ public class ActiveMQEndpointWorker {
     public static final Method ON_MESSAGE_METHOD;
     private static final Logger LOG = LoggerFactory.getLogger(ActiveMQEndpointWorker.class);
 
-    private static final long INITIAL_RECONNECT_DELAY = 1000; // 1 second.
-    private static final long MAX_RECONNECT_DELAY = 1000 * 30; // 30 seconds.
+    static final long INITIAL_RETRY_DELAY = 1000; // 1 second.
+    static final long MAX_RETRY_DELAY = 1000 * 30; // 30 seconds.
     private static final ThreadLocal<Session> THREAD_LOCAL = new ThreadLocal<Session>();
 
     static {
@@ -70,100 +76,130 @@ public class ActiveMQEndpointWorker {
     protected final WorkManager workManager;
     protected final boolean transacted;
 
+    private final MessageResourceAdapter adapter;
+    private final BootstrapContext bootstrapContext;
     private final ActiveMQDestination dest;
-    private final Work connectWork;
-    private final AtomicBoolean connecting = new AtomicBoolean(false);    
+    private final Object connectionLock = new Object();
+    private boolean connecting; // Guarded by connectionLock.
     private final Object shutdownMutex = new String("shutdownMutex");
+    private final Object workRetryLock = new Object();
+    private Timer workRetryTimer; // Guarded by workRetryLock.
+    private ExecutorService workRetryExecutor; // Guarded by workRetryLock.
     
     private ActiveMQConnection connection;
     private ActiveMQConnectionConsumer consumer;
     private ServerSessionPoolImpl serverSessionPool;
-    private boolean running;
+    private volatile boolean running;
 
     protected ActiveMQEndpointWorker(final MessageResourceAdapter adapter, ActiveMQEndpointActivationKey key) throws ResourceException {
+        this.adapter = adapter;
         this.endpointActivationKey = key;
         this.endpointFactory = endpointActivationKey.getMessageEndpointFactory();
-        this.workManager = adapter.getBootstrapContext().getWorkManager();
+        this.bootstrapContext = adapter.getBootstrapContext();
+        this.workManager = bootstrapContext.getWorkManager();
         try {
             this.transacted = endpointFactory.isDeliveryTransacted(ON_MESSAGE_METHOD);
         } catch (NoSuchMethodException e) {
             throw new ResourceException("Endpoint does not implement the onMessage method.");
         }
 
-        connectWork = new Work() {
-            long currentReconnectDelay = INITIAL_RECONNECT_DELAY;
+        MessageActivationSpec activationSpec = endpointActivationKey.getActivationSpec();
+        if (activationSpec.isUseJndi()) {
+            try {
+                InitialContext initialContext = new InitialContext();
+                dest = (ActiveMQDestination) initialContext.lookup(activationSpec.getDestination());
+            } catch (NamingException exc) {
+                throw new ResourceException("JNDI lookup failed for " + activationSpec.getDestination());
+            }
+        } else if ("jakarta.jms.Queue".equals(activationSpec.getDestinationType())) {
+            dest = new ActiveMQQueue(activationSpec.getDestination());
+        } else if ("jakarta.jms.Topic".equals(activationSpec.getDestinationType())) {
+            dest = new ActiveMQTopic(activationSpec.getDestination());
+        } else {
+            throw new ResourceException("Unknown destination type: " + activationSpec.getDestinationType());
+        }
+    }
+
+    private Work createConnectWork(ServerSessionPoolImpl pool) {
+        return new Work() {
 
             public void release() {
                 //
             }
 
             public void run() {
-                currentReconnectDelay = INITIAL_RECONNECT_DELAY;
+                long currentReconnectDelay = INITIAL_RETRY_DELAY;
                 MessageActivationSpec activationSpec = endpointActivationKey.getActivationSpec();
                 if (LOG.isInfoEnabled()) {
                     LOG.info("Establishing connection to broker [" + adapter.getInfo().getServerUrl() + "]");
                 }
 
-                while (connecting.get() && running) {
+                while (isConnecting(pool)) {
                     try {
-                        connection = adapter.makeConnection(activationSpec);
-                        connection.setExceptionListener(new ExceptionListener() {
+                        ActiveMQConnection candidate = adapter.makeConnection(activationSpec);
+                        if (!publishConnection(pool, candidate)) {
+                            safeClose(candidate);
+                            return;
+                        }
+                        candidate.setExceptionListener(new ExceptionListener() {
                             public void onException(JMSException error) {
-                                if (!serverSessionPool.isClosing()) {
-                                    // initiate reconnection only once, i.e. on initial exception
-                                    // and only if not already trying to connect
-                                    LOG.error("Connection to broker failed: " + error.getMessage(), error);
-                                    if (connecting.compareAndSet(false, true)) {
-                                        synchronized (connectWork) {
-                                            disconnect();
-                                            serverSessionPool.closeSessions();
-                                            connect();
-                                        }
-                                    } else {
-                                        // connection attempt has already been initiated
-                                        LOG.info("Connection attempt already in progress, ignoring connection exception");
+                                synchronized (connectionLock) {
+                                    if (!running || serverSessionPool != pool || connection != candidate || pool.isClosing()) {
+                                        return;
                                     }
+                                    LOG.error("Connection to broker failed: " + error.getMessage(), error);
+                                    if (connecting) {
+                                        LOG.info("Connection attempt already in progress, ignoring connection exception");
+                                        return;
+                                    }
+                                    connecting = true;
                                 }
+                                disconnect(pool);
+                                pool.closeSessions();
+                                reconnect(pool, INITIAL_RETRY_DELAY);
                             }
                         });
-                        connection.start();
+                        candidate.start();
 
+                        ActiveMQConnectionConsumer candidateConsumer;
                         if (activationSpec.isDurableSubscription()) {
-                            consumer = (ActiveMQConnectionConsumer) connection.createDurableConnectionConsumer(
+                            candidateConsumer = (ActiveMQConnectionConsumer) candidate.createDurableConnectionConsumer(
                                     (Topic) dest,
                                     activationSpec.getSubscriptionName(),
                                     emptyToNull(activationSpec.getMessageSelector()),
-                                    serverSessionPool,
-                                    connection.getPrefetchPolicy().getDurableTopicPrefetch(),
+                                    pool,
+                                    candidate.getPrefetchPolicy().getDurableTopicPrefetch(),
                                     activationSpec.getNoLocalBooleanValue());
                         } else {
-                            consumer = (ActiveMQConnectionConsumer) connection.createConnectionConsumer(
+                            candidateConsumer = (ActiveMQConnectionConsumer) candidate.createConnectionConsumer(
                                     dest,
                                     emptyToNull(activationSpec.getMessageSelector()),
-                                    serverSessionPool,
-                                    getPrefetch(activationSpec, connection, dest),
+                                    pool,
+                                    getPrefetch(activationSpec, candidate, dest),
                                     activationSpec.getNoLocalBooleanValue());
                         }
 
-
-                        if (connecting.compareAndSet(true, false)) {
-                            if (LOG.isInfoEnabled()) {
-                                LOG.info("Successfully established connection to broker [" + adapter.getInfo().getServerUrl() + "]");
+                        synchronized (connectionLock) {
+                            if (isConnecting(pool)) {
+                                consumer = candidateConsumer;
+                                connecting = false;
+                                LOG.info("Successfully established connection to broker [{}]", adapter.getInfo().getServerUrl());
+                                if (candidateConsumer.getConsumerInfo().getCurrentPrefetchSize() == 0) {
+                                    LOG.error("Endpoint " + activationSpec + " will not receive any messages due to broker 'zero prefetch' configuration for: " + dest);
+                                }
+                                return;
                             }
-                        } else {
-                            LOG.error("Could not release connection lock");
                         }
-
-                        if (consumer.getConsumerInfo().getCurrentPrefetchSize() == 0) {
-                            LOG.error("Endpoint " + endpointActivationKey.getActivationSpec() + " will not receive any messages due to broker 'zero prefetch' configuration for: " + dest);
-                        }
+                        safeClose(candidateConsumer);
+                        return;
 
                     } catch (JMSException error) {
                         if (LOG.isDebugEnabled()) {
                             LOG.debug("Failed to connect: " + error.getMessage(), error);
                         }
-                        disconnect();
-                        pause(error);
+                        disconnect(pool);
+                        pause(error, currentReconnectDelay);
+                        currentReconnectDelay = nextRetryDelay(currentReconnectDelay);
                     }
                 }
             }
@@ -178,51 +214,24 @@ public class ActiveMQEndpointWorker {
                 }
             }
             
-            private void pause(JMSException error) {
-                if (currentReconnectDelay == MAX_RECONNECT_DELAY) {
+            private void pause(JMSException error, long currentReconnectDelay) {
+                if (currentReconnectDelay == MAX_RETRY_DELAY) {
                     LOG.error("Failed to connect to broker [" + adapter.getInfo().getServerUrl() + "]: " 
                             + error.getMessage(), error);
-                    LOG.error("Endpoint will try to reconnect to the JMS broker in " + (MAX_RECONNECT_DELAY / 1000) + " seconds");
+                    LOG.error("Endpoint will try to reconnect to the JMS broker in " + (MAX_RETRY_DELAY / 1000) + " seconds");
                 }
                 try {
                     synchronized ( shutdownMutex ) {
-                        // shutdownMutex will be notified by stop() method in
-                        // order to accelerate shutdown of endpoint
-                        shutdownMutex.wait(currentReconnectDelay);
+                        // Don't sleep if stop notified us before we reached the wait.
+                        if (isConnecting(pool)) {
+                            shutdownMutex.wait(currentReconnectDelay);
+                        }
                     }
                 } catch ( InterruptedException e ) {
                     Thread.interrupted();
                 }
-                currentReconnectDelay *= 2;
-                if (currentReconnectDelay > MAX_RECONNECT_DELAY) {
-                    currentReconnectDelay = MAX_RECONNECT_DELAY;
-                }                
             }
         };
-
-        MessageActivationSpec activationSpec = endpointActivationKey.getActivationSpec();
-        if (activationSpec.isUseJndi()) {
-            try {
-                InitialContext initialContext = new InitialContext();
-                dest = (ActiveMQDestination) initialContext.lookup(activationSpec.getDestination());
-            }
-            catch (NamingException exc) {
-                throw new ResourceException("JNDI lookup failed for "
-                    + activationSpec.getDestination());
-            }
-        }
-        else {
-            if ("jakarta.jms.Queue".equals(activationSpec.getDestinationType())) {
-                dest = new ActiveMQQueue(activationSpec.getDestination());
-            }
-            else if ("jakarta.jms.Topic".equals(activationSpec.getDestinationType())) {
-                dest = new ActiveMQTopic(activationSpec.getDestination());
-            }
-            else {
-                throw new ResourceException("Unknown destination type: "
-                    + activationSpec.getDestinationType());
-            }
-        }
     }
 
     /**
@@ -257,18 +266,28 @@ public class ActiveMQEndpointWorker {
      * 
      */
     public void start() throws ResourceException {
-        synchronized (connectWork) {
-            if (running)
-            return;
-        running = true;
-
-            if ( connecting.compareAndSet(false, true) ) {
+        ServerSessionPoolImpl pool;
+        synchronized (shutdownMutex) {
+            synchronized (connectionLock) {
+                if (running) {
+                    return;
+                }
                 LOG.info("Starting");
-        serverSessionPool = new ServerSessionPoolImpl(this, endpointActivationKey.getActivationSpec().getMaxSessionsIntValue());
-        connect();
-            } else {
-                LOG.warn("Ignoring start command, EndpointWorker is already trying to connect");
-    }
+                pool = new ServerSessionPoolImpl(this, endpointActivationKey.getActivationSpec().getMaxSessionsIntValue());
+                serverSessionPool = pool;
+                connecting = true;
+                running = true;
+            }
+        }
+        try {
+            connect(pool, INITIAL_RETRY_DELAY);
+        } catch (ResourceException failure) {
+            synchronized (connectionLock) {
+                if (serverSessionPool == pool) {
+                    running = false;
+                }
+            }
+            throw failure;
         }
     }
 
@@ -277,51 +296,190 @@ public class ActiveMQEndpointWorker {
      */
     public void stop() throws InterruptedException {
         synchronized (shutdownMutex) {
-            if (!running)
-                return;
-            running = false;
+            ServerSessionPoolImpl pool;
+            synchronized (connectionLock) {
+                if (!running) {
+                    return;
+                }
+                running = false;
+                connecting = false;
+                pool = serverSessionPool;
+            }
+            synchronized (workRetryLock) {
+                if (workRetryTimer != null) {
+                    workRetryTimer.cancel();
+                    workRetryTimer = null;
+                }
+                if (workRetryExecutor != null) {
+                    workRetryExecutor.shutdown();
+                    workRetryExecutor = null;
+                }
+            }
             LOG.info("Stopping");
             // wake up pausing reconnect attempt
             shutdownMutex.notifyAll();
             try {
-                serverSessionPool.close();
+                pool.close();
             } catch (Throwable ignored) {
                 LOG.debug("Unexpected error on server session pool close", ignored);
             }
+            disconnect(pool);
         }
-        disconnect();
     }
 
-    private boolean isRunning() {
-        return running;
+    private void reconnect(ServerSessionPoolImpl pool, long retryDelay) {
+        try {
+            connect(pool, retryDelay);
+        } catch (ResourceException failure) {
+            LOG.error("Endpoint could not reconnect", failure);
+        }
     }
 
-    private void connect() {
-        synchronized ( connectWork ) {
+    private boolean isConnecting(ServerSessionPoolImpl pool) {
+        synchronized (connectionLock) {
+            // A stopped worker can be restarted while a previous submission is still in flight.
+            return running && connecting && serverSessionPool == pool;
+        }
+    }
+
+    private boolean publishConnection(ServerSessionPoolImpl pool, ActiveMQConnection candidate) {
+        synchronized (connectionLock) {
+            if (!isConnecting(pool)) {
+                return false;
+            }
+            connection = candidate;
+            return true;
+        }
+    }
+
+    private void connect(ServerSessionPoolImpl pool, long retryDelay) throws ResourceException {
+        if (!isConnecting(pool)) {
+            return;
+        }
+
+        // Some containers block in scheduleWork. Don't hold a lock needed by stop or disconnect.
+        try {
+            WorkSubmission.schedule(workManager, createConnectWork(pool), failure -> {
+                try {
+                    handleConnectFailure(pool, failure, retryDelay);
+                } catch (ResourceException error) {
+                    LOG.error("Endpoint connection work failed", error);
+                }
+            });
+        } catch (WorkException | RejectedExecutionException failure) {
+            handleConnectFailure(pool, failure, retryDelay);
+        }
+    }
+
+    private void handleConnectFailure(ServerSessionPoolImpl pool, Exception failure, long retryDelay) throws ResourceException {
+        synchronized (connectionLock) {
+            if (!isConnecting(pool)) {
+                return;
+            }
+            if (WorkSubmission.isRetryable(failure)) {
+                // Keep connecting set during backoff so the exception listener cannot start a parallel reconnect.
+                try {
+                    if (scheduleWorkRetry(() -> reconnect(pool, nextRetryDelay(retryDelay)), retryDelay)) {
+                        if (retryDelay == MAX_RETRY_DELAY) {
+                            LOG.warn("WorkManager is still rejecting connection work for {}; retrying in {} ms", dest, retryDelay, failure);
+                        } else {
+                            LOG.debug("WorkManager rejected endpoint connection work; retrying in {} ms", retryDelay, failure);
+                        }
+                    }
+                    return;
+                } catch (UnavailableException timerFailure) {
+                    connecting = false;
+                    ResourceException error = new ResourceException("No timer available to retry rejected endpoint connection work", timerFailure);
+                    error.addSuppressed(failure);
+                    throw error;
+                }
+            }
+            connecting = false;
+            throw new ResourceException("WorkManager did not accept endpoint connection work", failure);
+        }
+    }
+
+    static long nextRetryDelay(long delay) {
+        return Math.min(delay * 2, MAX_RETRY_DELAY);
+    }
+
+    boolean scheduleWorkRetry(Runnable retry, long delay) throws UnavailableException {
+        synchronized (workRetryLock) {
+            if (!running) {
+                return false;
+            }
+            if (workRetryTimer == null) {
+                workRetryTimer = createWorkRetryTimer();
+            }
+            workRetryTimer.schedule(new TimerTask() {
+                @Override
+                public void run() {
+                    submitWorkRetry(retry);
+                }
+            }, delay);
+            return true;
+        }
+    }
+
+    private void submitWorkRetry(Runnable retry) {
+        synchronized (workRetryLock) {
+            // A timer callback may already have been dequeued when stop cancels the timer.
             if (!running) {
                 return;
             }
-
-            try {
-                workManager.scheduleWork(connectWork, WorkManager.INDEFINITE, null, null);
-            } catch (WorkException e) {
-                running = false;
-                LOG.error("Work Manager did not accept work: ", e);
+            if (workRetryExecutor == null) {
+                workRetryExecutor = Executors.newCachedThreadPool(task -> {
+                    Thread thread = new Thread(task, "ActiveMQ RA retry submission");
+                    thread.setDaemon(true);
+                    return thread;
+                });
             }
+            try {
+                // At most one retry chain per reserved session, plus one for reconnect.
+                // Some containers block scheduleWork; keep that off the shared timer.
+                workRetryExecutor.execute(retry);
+                return;
+            } catch (SecurityException restricted) {
+                LOG.debug("Cannot create a retry submission thread; using the timer thread", restricted);
+            }
+        }
+        // Containers that prohibit adapter-owned threads can still use their managed timer.
+        retry.run();
+    }
+
+    private Timer createWorkRetryTimer() throws UnavailableException {
+        try {
+            Timer timer = bootstrapContext.createTimer();
+            if (timer != null) {
+                return timer;
+            }
+        } catch (UnavailableException | UnsupportedOperationException failure) {
+            LOG.debug("Container work retry timer unavailable", failure);
+        }
+
+        // The daemon only resubmits work; the WorkManager still runs delivery and connection work.
+        try {
+            return new Timer("ActiveMQ RA work retry", true);
+        } catch (SecurityException failure) {
+            throw new UnavailableException("Container timer unavailable and adapter cannot create a retry timer", failure);
         }
     }
 
-    /**
-     * 
-     */
-    private void disconnect() {
-        synchronized ( connectWork ) {
-        safeClose(consumer);
-        consumer = null;
-        safeClose(connection);
-        connection = null;
-    }
+    private void disconnect(ServerSessionPoolImpl pool) {
+        ActiveMQConnectionConsumer oldConsumer;
+        ActiveMQConnection oldConnection;
+        synchronized (connectionLock) {
+            if (serverSessionPool != pool) {
+                return;
             }
+            oldConsumer = consumer;
+            oldConnection = connection;
+            consumer = null;
+            connection = null;
+        }
+        safeClose(oldConsumer);
+        safeClose(oldConnection);
+    }
 
     protected void registerThreadSession(Session session) {
         THREAD_LOCAL.set(session);
@@ -333,15 +491,13 @@ public class ActiveMQEndpointWorker {
 
     // for testing
     public void setConnection(ActiveMQConnection activeMQConnection) {
-        this.connection = activeMQConnection;
+        synchronized (connectionLock) {
+            this.connection = activeMQConnection;
+        }
     }
 
     protected ActiveMQConnection getConnection() {
-        // make sure we only return a working connection
-        // in particular make sure that we do not return null
-        // after the resource adapter got disconnected from
-        // the broker via the disconnect() method
-        synchronized ( connectWork ) {
+        synchronized (connectionLock) {
             return connection;
         }
     }
