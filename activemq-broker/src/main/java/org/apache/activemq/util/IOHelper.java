@@ -471,8 +471,10 @@ public final class IOHelper {
     }
 
     public static void copySingleFile(File src, File dest) throws IOException {
-        try (FileInputStream fileSrc = new FileInputStream(src);
-             FileOutputStream fileDest = new FileOutputStream(dest)) {
+        // only the source stream is owned here: copyInputStream() closes both streams
+        // in its own finally block, so the destination is already covered
+        try (FileInputStream fileSrc = new FileInputStream(src)) {
+            FileOutputStream fileDest = new FileOutputStream(dest);
             copyInputStream(fileSrc, fileDest);
         }
     }
