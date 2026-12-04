@@ -38,6 +38,8 @@ import org.junit.Test;
 
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -143,6 +145,46 @@ public class KahaDBStoreTest {
         // in the map leading to a possible small memory leak
         underTest.forgetRecoveredAcks(new ArrayList<>(acks.subList(5, 10)), false);
         assertTrue(underTest.ackedAndPreparedMap.isEmpty());
+    }
+
+    @Test
+    public void testDurableMessageRetainedUntilLastReferenceIsRemoved() throws Exception {
+        ActiveMQTopic topic = new ActiveMQTopic("durable-ack-references");
+        TopicMessageStore topicStore = store.createTopicMessageStore(topic);
+        topicStore.start();
+        for (String name : new String[] {"first", "removed", "last"}) {
+            SubscriptionInfo subscription = new SubscriptionInfo("client", name);
+            subscription.setDestination(topic);
+            topicStore.addSubscription(subscription, false);
+        }
+
+        MessageAck ack = new MessageAck();
+        ack.setDestination(topic);
+        ack.setAckType(MessageAck.INDIVIDUAL_ACK_TYPE);
+        ack.setMessageCount(1);
+        for (int i = 1; i <= 2; i++) {
+            ActiveMQMessage pending = new ActiveMQMessage();
+            pending.setDestination(topic);
+            pending.setPersistent(true);
+            pending.setMessageId(new MessageId(producerId, i));
+            topicStore.addMessage(null, pending);
+            ack.setLastMessageId(pending.getMessageId());
+            topicStore.acknowledge(null, "client", "first", pending.getMessageId(), ack);
+        }
+
+        MessageId first = new MessageId(producerId, 1);
+        MessageId second = new MessageId(producerId, 2);
+        ack.setLastMessageId(first);
+        topicStore.acknowledge(null, "client", "last", first, ack);
+        assertNotNull(topicStore.getMessage(first));
+
+        topicStore.deleteSubscription("client", "removed");
+        assertNull(topicStore.getMessage(first));
+        assertNotNull(topicStore.getMessage(second));
+
+        ack.setLastMessageId(second);
+        topicStore.acknowledge(null, "client", "last", second, ack);
+        assertNull(topicStore.getMessage(second));
     }
 
     @Test
