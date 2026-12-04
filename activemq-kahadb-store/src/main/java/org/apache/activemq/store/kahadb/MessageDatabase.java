@@ -2974,18 +2974,18 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
     // on a new message add, all existing subs are interested in this message
     private void addAckLocationForNewMessage(Transaction tx, KahaDestination kahaDest,
             StoredDestination sd, Long messageSequence, int messageSize) throws IOException {
-        for(String subscriptionKey : sd.subscriptionCache) {
-            SequenceSet sequences = sd.ackPositions.get(tx, subscriptionKey);
+        sd.ackPositions.updateAll(tx, sd.subscriptionCache, sequences -> {
             if (sequences == null) {
                 sequences = new SequenceSet();
-                sequences.add(new Sequence(messageSequence, messageSequence + 1));
-                sd.ackPositions.add(tx, subscriptionKey, sequences);
-            } else {
-                sequences.add(new Sequence(messageSequence, messageSequence + 1));
-                sd.ackPositions.put(tx, subscriptionKey, sequences);
             }
-
-            incrementAndAddSizeToStoreStat(kahaDest, subscriptionKey, messageSize);
+            sequences.add(messageSequence);
+            sequences.add(messageSequence + 1);
+            return sequences;
+        });
+        if (enableSubscriptionStatistics) {
+            for (String subscriptionKey : sd.subscriptionCache) {
+                incrementAndAddSizeToStoreStat(kahaDest, subscriptionKey, messageSize);
+            }
         }
     }
 
