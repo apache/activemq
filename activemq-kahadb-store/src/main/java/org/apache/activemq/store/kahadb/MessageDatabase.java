@@ -1472,7 +1472,7 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
                 incrementAndAddSizeToStoreStat(tx, command.getDestination(), location.getSize());
                 sd.orderIndex.put(tx, priority, id, new MessageKeys(command.getMessageId(), location));
                 if (sd.subscriptions != null && !sd.subscriptions.isEmpty(tx)) {
-                    addAckLocationForNewMessage(tx, command.getDestination(), sd, id);
+                    addAckLocationForNewMessage(tx, command.getDestination(), sd, id, location.getSize());
                 }
                 metadata.lastUpdate = location;
             } else {
@@ -1587,8 +1587,8 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
             // Make sure it's a valid message id...
             if (sequence != null) {
                 String subscriptionKey = command.getSubscriptionKey();
+                MessageKeys keys = sd.orderIndex.get(tx, sequence);
                 if (command.getAck() != UNMATCHED) {
-                    sd.orderIndex.get(tx, sequence);
                     byte priority = sd.orderIndex.lastGetPriority();
                     LastAck current = sd.subscriptionAcks.get(tx, subscriptionKey);
                     if (current == null || sequence > current.lastAckedSequence) {
@@ -1596,12 +1596,11 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
                     }
                 }
 
-                MessageKeys keys = sd.orderIndex.get(tx, sequence);
                 if (keys != null) {
                     recordAckMessageReferenceLocation(ackLocation, keys.location);
                 }
                 // The following method handles deleting un-referenced messages.
-                removeAckLocation(command, tx, sd, subscriptionKey, sequence);
+                removeAckLocation(command, tx, sd, subscriptionKey, sequence, keys);
                 metadata.lastUpdate = ackLocation;
             } else if (LOG.isDebugEnabled()) {
                 LOG.debug("on ack, no message sequence exists for id: {} and sub: {}",
@@ -2974,7 +2973,7 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
 
     // on a new message add, all existing subs are interested in this message
     private void addAckLocationForNewMessage(Transaction tx, KahaDestination kahaDest,
-            StoredDestination sd, Long messageSequence) throws IOException {
+            StoredDestination sd, Long messageSequence, int messageSize) throws IOException {
         for(String subscriptionKey : sd.subscriptionCache) {
             SequenceSet sequences = sd.ackPositions.get(tx, subscriptionKey);
             if (sequences == null) {
@@ -2986,8 +2985,7 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
                 sd.ackPositions.put(tx, subscriptionKey, sequences);
             }
 
-            MessageKeys key = sd.orderIndex.get(tx, messageSequence);
-            incrementAndAddSizeToStoreStat(kahaDest, subscriptionKey, key.location.getSize());
+            incrementAndAddSizeToStoreStat(kahaDest, subscriptionKey, messageSize);
         }
     }
 
@@ -3038,11 +3036,12 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
      * @param sd
      * @param subscriptionKey
      * @param messageSequence
+     * @param keys
      * @throws IOException
      */
     private void removeAckLocation(KahaRemoveMessageCommand command,
             Transaction tx, StoredDestination sd, String subscriptionKey,
-            Long messageSequence) throws IOException {
+            Long messageSequence, MessageKeys keys) throws IOException {
         // Remove the sub from the previous location set..
         if (messageSequence != null) {
             SequenceSet range = sd.ackPositions.get(tx, subscriptionKey);
@@ -3058,9 +3057,8 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
                 // from the ack set for the subscription
                 // Fix for AMQ-9420
                 if (removed) {
-                    MessageKeys key = sd.orderIndex.get(tx, messageSequence);
                     decrementAndSubSizeToStoreStat(command.getDestination(), subscriptionKey,
-                        key.location.getSize());
+                        keys.location.getSize());
                 } else {
                     LOG.warn("Received unexpected duplicate ack: messageId: {}, Sub: {}, Dest: {}",
                         command.getMessageId(), subscriptionKey, command.getDestination());
