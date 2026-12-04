@@ -202,6 +202,13 @@ public class JMSMappingInboundTransformerTest {
 
         assertNotNull("Message should not be null", jmsMessage);
         assertEquals("Unexpected message class type", ActiveMQBytesMessage.class, jmsMessage.getClass());
+
+        // JMS mapping uses only the Data payload, which is empty here. If mapping throws,
+        // the native/raw fallback also returns a BytesMessage but stores the entire encoded
+        // AMQP message in its body, so the type check alone would miss the failure.
+        ActiveMQBytesMessage bytesMessage = (ActiveMQBytesMessage) jmsMessage;
+        bytesMessage.reset();
+        assertEquals("Expected an empty JMS body", 0, bytesMessage.getBodyLength());
     }
 
     /**
