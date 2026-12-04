@@ -25,17 +25,23 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import java.io.File;
 import java.net.MalformedURLException;
 import java.net.URISyntaxException;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.UrlResource;
 
 public class UtilsTest {
+
+    @Rule
+    public TemporaryFolder tempFolder = new TemporaryFolder();
 
     @Test
     public void testIsAllowLocalFile() {
@@ -94,16 +100,21 @@ public class UtilsTest {
         Utils.validateUrlAllowed("file:/somefile.txt", Set.of(FILE_PROTOCOL));
         Utils.validateUrlAllowed("file:/somefile.txt", Set.of(FILE_PROTOCOL, CLASSPATH_PROTOCOL));
         Utils.validateUrlAllowed("file:some/other/file.txt", null);
+        // a space in the path must not make the URI invalid
+        Utils.validateUrlAllowed("file:/some dir/file.txt", Set.of(FILE_PROTOCOL));
 
         // Test File - Blocked
         assertValidateUrlAllowedThrows("file:somefile.txt", Set.of());
         assertValidateUrlAllowedThrows("file:some/other/file.txt", Set.of(""));
         assertValidateUrlAllowedThrows("file:some/other/file.txt", Set.of(CLASSPATH_PROTOCOL));
+        assertValidateUrlAllowedThrows("file:/some dir/file.txt", Set.of(CLASSPATH_PROTOCOL));
 
         // Test Remote File - Allowed
         Utils.validateUrlAllowed("file://somefile.txt", Set.of(REMOTE_FILE_PROTOCOL));
         Utils.validateUrlAllowed("file://somefile.txt", Set.of(FILE_PROTOCOL, REMOTE_FILE_PROTOCOL));
         Utils.validateUrlAllowed("file://some/other/file.txt", null);
+        // the scheme is case-insensitive, so this is still a remote file
+        Utils.validateUrlAllowed("FILE://somefile.txt", Set.of(REMOTE_FILE_PROTOCOL));
 
         // Test File - Blocked
         assertValidateUrlAllowedThrows("file://somefile.txt", Set.of());
@@ -111,6 +122,9 @@ public class UtilsTest {
         assertValidateUrlAllowedThrows("file://some/other/file.txt", Set.of(FILE_PROTOCOL));
         // Test extra slash, we consider everything with more than one slash to be remote to simplify
         assertValidateUrlAllowedThrows("file:///some/other/file.txt", Set.of(FILE_PROTOCOL));
+        // Test upper case scheme
+        assertValidateUrlAllowedThrows("FILE://some/other/file.txt", Set.of(FILE_PROTOCOL));
+        assertValidateUrlAllowedThrows("File:\\\\some\\other\\file.txt", Set.of(FILE_PROTOCOL));
 
         // Test http - Allowed
         Utils.validateUrlAllowed("http://somefile.txt", Set.of("http"));
@@ -233,6 +247,30 @@ public class UtilsTest {
         assertTrue(resource.exists());
     }
 
+    // Test 5: Check file is both allowed and exists, with a space in the path.
+    // XBeanBrokerFactory decodes the URI, so a %20 arrives here as a space
+    @Test
+    public void testResourceFromStringFileWithSpace() throws Exception {
+        File dir = tempFolder.newFolder("dir with space");
+        File file = new File(dir, "activemq.xml");
+        assertTrue(file.createNewFile());
+        String url = "file:" + file.getAbsolutePath().replace(File.separatorChar, '/');
+
+        Resource resource = Utils.resourceFromString(url, Set.of(FILE_PROTOCOL));
+        assertTrue(resource instanceof UrlResource);
+        assertTrue(resource.exists());
+        resource = Utils.resourceFromString(url, Set.of(FILE_PROTOCOL, CLASSPATH_PROTOCOL));
+        assertTrue(resource instanceof UrlResource);
+        assertTrue(resource.exists());
+        resource = Utils.resourceFromString(url, null);
+        assertTrue(resource instanceof UrlResource);
+        assertTrue(resource.exists());
+
+        // file is not allowed
+        assertNotAllowed("URL [" + url + "] uses protocol 'file' which is not allowed for loading URL resources",
+                () -> Utils.resourceFromString(url, Set.of(CLASSPATH_PROTOCOL)));
+    }
+
     // Test 1: Check classpath is NOT allowed to load, and does NOT exist
     @Test
     public void tetsResourceFromStringClasspath1() {
@@ -306,6 +344,8 @@ public class UtilsTest {
                 () -> Utils.resourceFromString("file://invalid", Set.of(FILE_PROTOCOL,CLASSPATH_PROTOCOL)));
         assertNotAllowed("URL [file:\\\\invalid] uses protocol 'remote-file' which is not allowed for loading URL resources",
                 () -> Utils.resourceFromString("file:\\\\invalid", Set.of(FILE_PROTOCOL,CLASSPATH_PROTOCOL)));
+        assertNotAllowed("URL [FILE://invalid] uses protocol 'remote-file' which is not allowed for loading URL resources",
+                () -> Utils.resourceFromString("FILE://invalid", Set.of(FILE_PROTOCOL,CLASSPATH_PROTOCOL)));
         assertNotAllowed("URL [http://invalid] uses protocol 'http' which is not allowed for loading URL resources",
                 () -> Utils.resourceFromString("http://invalid", Set.of(FILE_PROTOCOL,CLASSPATH_PROTOCOL)));
         assertNotAllowed("URL [ftp://invalid] uses protocol 'ftp' which is not allowed for loading URL resources",
