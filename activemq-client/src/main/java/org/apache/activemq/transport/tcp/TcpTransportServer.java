@@ -152,6 +152,7 @@ public class TcpTransportServer extends TransportServerThreadSupport implements 
             serverSocket = serverSocketFactory.createServerSocket(bind.getPort(), backlog, addr);
             configureServerSocket(serverSocket);
         } catch (IOException e) {
+            closeServerSocket();
             throw IOExceptionSupport.create("Failed to bind to server socket: " + bind + " due to: " + e, e);
         }
         try {
@@ -164,7 +165,29 @@ public class TcpTransportServer extends TransportServerThreadSupport implements 
                 setConnectURI(new URI(bind.getScheme(), bind.getUserInfo(), addr.getHostAddress(), serverSocket.getLocalPort(), bind.getPath(),
                     bind.getQuery(), bind.getFragment()));
             } catch (URISyntaxException e2) {
+                closeServerSocket();
                 throw IOExceptionSupport.create(e2);
+            }
+        } catch (IOException e) {
+            // resolveHostName() failed: the socket is bound but the caller never
+            // receives the server, so this is the last chance to release the port
+            closeServerSocket();
+            throw e;
+        }
+    }
+
+    /**
+     * Releases the socket of a failed bind attempt and clears the field, so that a
+     * later stop() does not operate on a socket that has already been closed.
+     */
+    private void closeServerSocket() {
+        ServerSocket socket = serverSocket;
+        serverSocket = null;
+        if (socket != null) {
+            try {
+                socket.close();
+            } catch (IOException e) {
+                LOG.debug("Failed to close the server socket after a bind failure", e);
             }
         }
     }

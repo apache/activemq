@@ -43,11 +43,18 @@ public class MulticastTraceBrokerPlugin extends UDPTraceBrokerPlugin {
 
     protected DatagramSocket createSocket() throws IOException {
         MulticastSocket s = new MulticastSocket();
-        s.setSendBufferSize(maxTraceDatagramSize);
-        s.setBroadcast(broadcast);
-        s.setLoopbackMode(true);
-        s.setTimeToLive(timeToLive);
-        return s;
+        try {
+            s.setSendBufferSize(maxTraceDatagramSize);
+            s.setBroadcast(broadcast);
+            s.setLoopbackMode(true);
+            s.setTimeToLive(timeToLive);
+            return s;
+        } catch (IOException | RuntimeException e) {
+            // the caller never receives the socket, so this is the last chance to
+            // release the port it is bound to
+            s.close();
+            throw e;
+        }
     }
 
     public int getTimeToLive() {
