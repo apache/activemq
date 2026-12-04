@@ -70,7 +70,8 @@ public abstract class ActiveMQDestination extends JNDIBaseStorable implements Da
     protected String physicalName;
 
     protected transient ActiveMQDestination[] compositeDestinations;
-    protected transient String[] destinationPaths;
+    // volatile: the paths are computed lazily and the same destination instance can be used by several threads
+    protected transient volatile String[] destinationPaths;
     protected transient boolean isPattern;
     protected transient int hashValue;
     protected Map<String, String> options;
@@ -304,8 +305,9 @@ public abstract class ActiveMQDestination extends JNDIBaseStorable implements Da
 
     public String[] getDestinationPaths() {
 
-        if (destinationPaths != null) {
-            return destinationPaths;
+        String[] paths = destinationPaths;
+        if (paths != null) {
+            return paths;
         }
 
         List<String> l = new ArrayList<String>();
@@ -321,9 +323,10 @@ public abstract class ActiveMQDestination extends JNDIBaseStorable implements Da
         }
         l.add(level.toString());
 
-        destinationPaths = new String[l.size()];
-        l.toArray(destinationPaths);
-        return destinationPaths;
+        // fill the array before publishing it, other threads must never see it partially filled
+        paths = l.toArray(new String[0]);
+        destinationPaths = paths;
+        return paths;
     }
 
     public abstract byte getDestinationType();
