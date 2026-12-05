@@ -208,23 +208,18 @@ public class SimpleCachedLDAPAuthorizationMap implements AuthorizationMap {
 
             }
         } catch (NamingException e) {
-            closeQuietly(eventContext);
-            closeQuietly(context);
+            if (eventContext != null) {
+                eventContext.close();
+            }
+            if (context != null) {
+                context.close();
+            }
             eventContext = null;
             context = null;
             throw e;
         }
 
         return context;
-    }
-
-    private static void closeQuietly(DirContext ctx) {
-        if (ctx != null) {
-            try {
-                ctx.close();
-            } catch (NamingException ignored) {
-            }
-        }
     }
 
     /**
