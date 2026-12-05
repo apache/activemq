@@ -1548,7 +1548,7 @@ public class PageFile {
     }
 
     private void stopWriter() throws InterruptedException {
-        if (enabledWriteThread && writerThread != null) {
+        if (enabledWriteThread) {
             stopWriter.set(true);
             writerThread.join();
         }
