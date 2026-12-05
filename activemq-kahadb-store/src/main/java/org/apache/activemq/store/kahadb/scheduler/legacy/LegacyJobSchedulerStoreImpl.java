@@ -292,16 +292,13 @@ final class LegacyJobSchedulerStoreImpl extends ServiceSupport {
                 this.pageFile.unload();
             }
         } finally {
-            try {
-                if (this.journal != null) {
-                    journal.close();
-                }
-            } finally {
-                if (this.lockFile != null) {
-                    this.lockFile.unlock();
-                }
-                this.lockFile = null;
+            if (this.journal != null) {
+                journal.close();
             }
+            if (this.lockFile != null) {
+                this.lockFile.unlock();
+            }
+            this.lockFile = null;
         }
         LOG.info(this + " stopped");
     }
