@@ -380,17 +380,20 @@ public class PListStoreImpl extends ServiceSupport implements BrokerServiceAware
         for (PListImpl pl : this.persistentLists.values()) {
             pl.unload(null);
         }
-        if (this.pageFile != null) {
-            this.pageFile.unload();
+        try {
+            if (this.pageFile != null) {
+                this.pageFile.unload();
+            }
+        } finally {
+            if (this.journal != null) {
+                journal.close();
+            }
+            if (this.lockFile != null) {
+                this.lockFile.unlock();
+            }
+            this.lockFile = null;
+            this.initialized = false;
         }
-        if (this.journal != null) {
-            journal.close();
-        }
-        if (this.lockFile != null) {
-            this.lockFile.unlock();
-        }
-        this.lockFile = null;
-        this.initialized = false;
         LOG.info(this + " stopped");
 
     }

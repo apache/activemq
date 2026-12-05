@@ -521,26 +521,29 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
 
     public void close() throws IOException, InterruptedException {
         if (opened.compareAndSet(true, false)) {
-            checkpointLock.writeLock().lock();
             try {
-                if (metadata.page != null) {
-                    checkpointUpdate(getCleanupOnStop());
+                checkpointLock.writeLock().lock();
+                try {
+                    if (metadata.page != null) {
+                        checkpointUpdate(getCleanupOnStop());
+                    }
+                    pageFile.unload();
+                    metadata = createMetadata();
+                } finally {
+                    checkpointLock.writeLock().unlock();
                 }
-                pageFile.unload();
-                metadata = createMetadata();
             } finally {
-                checkpointLock.writeLock().unlock();
-            }
-            journal.close();
-            synchronized(schedulerLock) {
-                if (scheduler != null) {
-                    ThreadPoolUtils.shutdownGraceful(scheduler, -1);
-                    scheduler = null;
+                journal.close();
+                synchronized(schedulerLock) {
+                    if (scheduler != null) {
+                        ThreadPoolUtils.shutdownGraceful(scheduler, -1);
+                        scheduler = null;
+                    }
                 }
+                // clear the cache and journalSize on shutdown of the store
+                storeCache.clear();
+                journalSize.set(0);
             }
-            // clear the cache and journalSize on shutdown of the store
-            storeCache.clear();
-            journalSize.set(0);
         }
     }
 
