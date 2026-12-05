@@ -169,17 +169,11 @@ public class TcpTransportServer extends TransportServerThreadSupport implements 
                 throw IOExceptionSupport.create(e2);
             }
         } catch (IOException e) {
-            // resolveHostName() failed: the socket is bound but the caller never
-            // receives the server, so this is the last chance to release the port
             closeServerSocket();
             throw e;
         }
     }
 
-    /**
-     * Releases the socket of a failed bind attempt and clears the field, so that a
-     * later stop() does not operate on a socket that has already been closed.
-     */
     private void closeServerSocket() {
         ServerSocket socket = serverSocket;
         serverSocket = null;

@@ -208,7 +208,6 @@ public class SimpleCachedLDAPAuthorizationMap implements AuthorizationMap {
 
             }
         } catch (NamingException e) {
-            // once the fields are cleared the contexts cannot be reached any more
             closeQuietly(eventContext);
             closeQuietly(context);
             eventContext = null;

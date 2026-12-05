@@ -106,8 +106,6 @@ public class UDPTraceBrokerPlugin extends BrokerPluginSupport {
             s.setBroadcast(broadcast);
             return s;
         } catch (IOException | RuntimeException e) {
-            // the caller never receives the socket, so this is the last chance to
-            // release the port it is bound to
             s.close();
             throw e;
         }

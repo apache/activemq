@@ -34,20 +34,12 @@ import javax.net.ServerSocketFactory;
 
 import org.junit.Test;
 
-/**
- * Checks that a failed {@link TcpTransportServer#bind()} releases the socket it has
- * already bound, and does not leave the field pointing at a closed socket.
- */
 public class TcpTransportServerBindTest {
 
     private static final String BIND_URI = "tcp://localhost:0";
 
     private final TcpTransportFactory transportFactory = new TcpTransportFactory();
 
-    /**
-     * Releases a real bound socket whose first configuration step fails, which is
-     * what configureServerSocket() does before it looks at the transport options.
-     */
     @Test
     public void testSocketIsClosedWhenSocketConfigurationFails() throws Exception {
         final ServerSocket[] created = new ServerSocket[1];
@@ -81,10 +73,6 @@ public class TcpTransportServerBindTest {
         assertNull("the server must not keep a reference to the closed socket", server.serverSocket);
     }
 
-    /**
-     * resolveHostName() throws UnknownHostException, which the bind() method did not
-     * catch before, so the socket stayed bound with nothing left to close it.
-     */
     @Test
     public void testSocketIsClosedWhenHostNameResolutionFails() throws Exception {
         final ServerSocket[] bound = new ServerSocket[1];

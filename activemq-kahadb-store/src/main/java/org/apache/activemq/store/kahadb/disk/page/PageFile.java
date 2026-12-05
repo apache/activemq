@@ -563,17 +563,10 @@ public class PageFile {
                 }
                 storeMetaData();
             } finally {
-                // flush() can be interrupted before the writer thread has drained its
-                // queue, so make sure it has exited: the handles below must not be
-                // closed while it is still writing through them. stopWriter() is
-                // idempotent, so repeating it on the normal path is harmless.
                 try {
                     stopWriter();
                 } catch (InterruptedException ignored) {
-                    // already failing, the handles are still released below
                 }
-                // the page file is unusable once loaded is false, so the handles are
-                // released even when one of the steps above failed
                 if (readFile != null) {
                     readFile.close();
                     readFile = null;
