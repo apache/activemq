@@ -539,14 +539,14 @@ public class PageFile {
      */
     public void unload() throws IOException {
         if (loaded.compareAndSet(true, false)) {
+            flush();
             try {
-                flush();
-                try {
-                    stopWriter();
-                } catch (InterruptedException e) {
-                    throw new InterruptedIOException();
-                }
+                stopWriter();
+            } catch (InterruptedException e) {
+                throw new InterruptedIOException();
+            }
 
+            try {
                 if (freeList.isEmpty()) {
                     metaData.setFreePages(0);
                 } else {
@@ -563,10 +563,6 @@ public class PageFile {
                 }
                 storeMetaData();
             } finally {
-                try {
-                    stopWriter();
-                } catch (InterruptedException ignored) {
-                }
                 if (readFile != null) {
                     readFile.close();
                     readFile = null;
