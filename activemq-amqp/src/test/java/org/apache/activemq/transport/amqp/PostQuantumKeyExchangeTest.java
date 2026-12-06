@@ -102,6 +102,28 @@ public class PostQuantumKeyExchangeTest {
     }
 
     @Test(timeout = 60000)
+    public void requiredPostQuantumKeyExchangeRefusesTls12Clients() throws Exception {
+        TransportConnector connector = start("?transport.requirePostQuantumKeyExchange=true");
+
+        assertThrows(IOException.class, () -> handshake(connector, null, "TLSv1.2"));
+        assertEquals("TLSv1.3", handshake(connector, null, "TLSv1.3"));
+    }
+
+    @Test(timeout = 60000)
+    public void enabledProtocolsDoNotBringTls12Back() throws Exception {
+        TransportConnector connector = start("?transport.requirePostQuantumKeyExchange=true&transport.enabledProtocols=TLSv1.2,TLSv1.3");
+
+        assertThrows(IOException.class, () -> handshake(connector, null, "TLSv1.2"));
+        assertEquals("TLSv1.3", handshake(connector, null, "TLSv1.3"));
+    }
+
+    @Test(timeout = 60000)
+    public void requiredPostQuantumKeyExchangeWithoutTls13StopsTheConnector() throws Exception {
+        addConnector(broker, transport + "://localhost:0?transport.requirePostQuantumKeyExchange=true&transport.enabledProtocols=TLSv1.2", sslContext(KEYSTORE));
+        assertStartFails("needs TLSv1.3");
+    }
+
+    @Test(timeout = 60000)
     public void namedGroupsSelectTheHybridGroup() throws Exception {
         TransportConnector connector = start("?transport.namedGroups=SecP256r1MLKEM768");
 
@@ -116,17 +138,22 @@ public class PostQuantumKeyExchangeTest {
 
         assertEquals("TLSv1.3", handshake(connector, CLASSICAL_ONLY));
         assertEquals("TLSv1.3", handshake(connector, HYBRID_ONLY));
+        assertEquals("TLSv1.2", handshake(connector, null, "TLSv1.2"));
     }
 
     @Test(timeout = 60000)
     public void requireAndNamedGroupsTogetherStopTheConnector() throws Exception {
         addConnector(broker, transport + "://localhost:0?transport.requirePostQuantumKeyExchange=true&transport.namedGroups=x25519", sslContext(KEYSTORE));
+        assertStartFails("cannot both be set");
+    }
+
+    private void assertStartFails(String expectedText) {
         Exception thrown = assertThrows(Exception.class, () -> broker.start());
         String messages = "";
         for (Throwable t = thrown; t != null; t = t.getCause()) {
             messages += t.getMessage() + " | ";
         }
-        assertTrue(messages, messages.contains("cannot both be set"));
+        assertTrue(messages, messages.contains(expectedText));
     }
 
     private TransportConnector start(String options) throws Exception {

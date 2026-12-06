@@ -97,7 +97,7 @@ public class AutoInitNioSSLTransport extends NIOSSLTransport {
             }
 
             if (enabledProtocols != null) {
-                sslEngine.setEnabledProtocols(enabledProtocols);
+                sslEngine.setEnabledProtocols(protocolsToEnable());
             }
 
             if (wantClientAuth) {

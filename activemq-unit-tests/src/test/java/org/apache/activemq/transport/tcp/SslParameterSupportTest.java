@@ -109,11 +109,25 @@ public class SslParameterSupportTest {
         if (HYBRID_GROUP) {
             assertTrue(SslParameterSupport.apply(parameters, null, null, true));
             assertArrayEquals(SslParameterSupport.POST_QUANTUM_NAMED_GROUPS, read(parameters, "getNamedGroups"));
+            assertArrayEquals(new String[] {"TLSv1.3"}, parameters.getProtocols());
+
+            var tls12Only = new SSLParameters(null, new String[] {"TLSv1.2"});
+            var refused = assertThrows(IllegalStateException.class, () -> SslParameterSupport.apply(tls12Only, null, null, true));
+            assertTrue(refused.getMessage(), refused.getMessage().contains("needs TLSv1.3"));
         } else {
             var thrown = assertThrows(IllegalStateException.class, () -> SslParameterSupport.apply(parameters, null, null, true));
             assertTrue(thrown.getMessage(), thrown.getMessage().contains("X25519MLKEM768"));
             assertTrue(thrown.getMessage(), thrown.getMessage().contains("Java " + Runtime.version()));
         }
+    }
+
+    @Test
+    public void postQuantumProtocolsLeaveOnlyTls13() {
+        assertArrayEquals(new String[] {"TLSv1.3"}, SslParameterSupport.postQuantumProtocols(null));
+        assertArrayEquals(new String[] {"TLSv1.3"}, SslParameterSupport.postQuantumProtocols(new String[] {"TLSv1.2", "TLSv1.3"}));
+        var thrown = assertThrows(IllegalStateException.class,
+                () -> SslParameterSupport.postQuantumProtocols(new String[] {"TLSv1.2"}));
+        assertTrue(thrown.getMessage(), thrown.getMessage().contains("[TLSv1.2]"));
     }
 
     @Test

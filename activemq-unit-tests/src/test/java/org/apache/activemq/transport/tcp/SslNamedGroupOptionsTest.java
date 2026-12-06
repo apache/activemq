@@ -22,6 +22,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeTrue;
 
 import java.lang.management.ManagementFactory;
 import java.util.Arrays;
@@ -30,6 +31,9 @@ import java.util.Collection;
 import javax.management.JMX;
 import javax.management.ObjectName;
 
+import jakarta.jms.JMSException;
+
+import org.apache.activemq.ActiveMQConnectionFactory;
 import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.TransportConnector;
 import org.apache.activemq.broker.jmx.BrokerMBeanSupport;
@@ -138,6 +142,26 @@ public class SslNamedGroupOptionsTest {
     private ConnectorViewMBean view(TransportConnector connector) throws Exception {
         ObjectName name = BrokerMBeanSupport.createConnectorName(broker.getBrokerObjectName().toString(), "clientConnectors", connector.getName());
         return JMX.newMBeanProxy(ManagementFactory.getPlatformMBeanServer(), name, ConnectorViewMBean.class);
+    }
+
+    @Test(timeout = 60000)
+    public void clientRequiringPostQuantumKeyExchangeRefusesATls12Broker() throws Exception {
+        assumeTrue(HYBRID_GROUP);
+        TransportConnector tls12 = broker.addConnector(transport + "://localhost:0?transport.enabledProtocols=TLSv1.2");
+        TransportConnector tls13 = broker.addConnector(transport + "://localhost:0");
+        broker.start();
+
+        connect(tls12, "");
+        connect(tls13, "&requirePostQuantumKeyExchange=true");
+        assertThrows(JMSException.class, () -> connect(tls12, "&requirePostQuantumKeyExchange=true"));
+    }
+
+    private void connect(TransportConnector connector, String options) throws Exception {
+        var factory = new ActiveMQConnectionFactory(
+                "ssl://localhost:" + connector.getConnectUri().getPort() + "?socket.verifyHostName=false" + options);
+        try (var connection = factory.createConnection()) {
+            connection.start();
+        }
     }
 
     @Test

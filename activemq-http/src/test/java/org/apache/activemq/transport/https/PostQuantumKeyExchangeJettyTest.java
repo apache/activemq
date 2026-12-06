@@ -108,9 +108,10 @@ public class PostQuantumKeyExchangeJettyTest {
         broker.start();
         broker.waitUntilStarted();
 
-        assertEquals("TLSv1.3", handshake(connector, null));
-        assertEquals("TLSv1.3", handshake(connector, HYBRID_ONLY));
-        assertThrows(IOException.class, () -> handshake(connector, CLASSICAL_ONLY));
+        assertEquals("TLSv1.3", handshake(connector, null, null));
+        assertEquals("TLSv1.3", handshake(connector, HYBRID_ONLY, null));
+        assertThrows(IOException.class, () -> handshake(connector, CLASSICAL_ONLY, null));
+        assertThrows(IOException.class, () -> handshake(connector, null, "TLSv1.2"));
     }
 
     @Test(timeout = 60000)
@@ -119,15 +120,19 @@ public class PostQuantumKeyExchangeJettyTest {
         broker.start();
         broker.waitUntilStarted();
 
-        assertEquals("TLSv1.3", handshake(connector, CLASSICAL_ONLY));
+        assertEquals("TLSv1.3", handshake(connector, CLASSICAL_ONLY, null));
+        assertEquals("TLSv1.2", handshake(connector, null, "TLSv1.2"));
     }
 
-    private static String handshake(TransportConnector connector, String[] clientNamedGroups) throws Exception {
+    private static String handshake(TransportConnector connector, String[] clientNamedGroups, String clientProtocol) throws Exception {
         SSLContext context = SSLContext.getInstance("TLS");
         context.init(null, new TrustManager[] {new TrustAll()}, null);
         URI uri = connector.getPublishableConnectURI();
         try (SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket(uri.getHost(), uri.getPort())) {
             socket.setSoTimeout(10000);
+            if (clientProtocol != null) {
+                socket.setEnabledProtocols(new String[] {clientProtocol});
+            }
             if (clientNamedGroups != null) {
                 SSLParameters parameters = socket.getSSLParameters();
                 // SSLParameters.setNamedGroups exists since Java 20; this module compiles for 17

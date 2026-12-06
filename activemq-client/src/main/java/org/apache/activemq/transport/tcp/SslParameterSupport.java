@@ -39,6 +39,8 @@ public final class SslParameterSupport {
     /** the hybrid key exchange groups of JEP 527, in preference order */
     public static final String[] POST_QUANTUM_NAMED_GROUPS = {"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"};
 
+    private static final String TLS_1_3 = "TLSv1.3";
+
     // not in Java 17, which this module compiles for
     private static final MethodHandle SET_NAMED_GROUPS = find("setNamedGroups", MethodType.methodType(void.class, String[].class));
     private static final MethodHandle GET_NAMED_GROUPS = find("getNamedGroups", MethodType.methodType(String[].class));
@@ -89,7 +91,8 @@ public final class SslParameterSupport {
      *
      * @return true when the parameters were changed
      * @throws IllegalArgumentException when requirePostQuantumKeyExchange and namedGroups are both set
-     * @throws IllegalStateException when this JDK cannot honour a request
+     * @throws IllegalStateException when this JDK cannot honour a request, or requirePostQuantumKeyExchange
+     *         is set and the parameters do not allow TLSv1.3
      */
     public static boolean apply(SSLParameters parameters, String[] namedGroups, String[] signatureSchemes, boolean requirePostQuantumKeyExchange) {
         checkCombination(namedGroups, requirePostQuantumKeyExchange);
@@ -98,6 +101,9 @@ public final class SslParameterSupport {
                 + POST_QUANTUM_NAMED_GROUPS[0] + ", " + runtime() + " does not" + namedGroupsProperty());
         }
         boolean changed = false;
+        if (requirePostQuantumKeyExchange) {
+            parameters.setProtocols(postQuantumProtocols(parameters.getProtocols()));
+        }
         String[] groups = effectiveNamedGroups(namedGroups, requirePostQuantumKeyExchange);
         if (groups != null) {
             set(SET_NAMED_GROUPS, "namedGroups", parameters, groups);
@@ -116,6 +122,21 @@ public final class SslParameterSupport {
             return POST_QUANTUM_NAMED_GROUPS.clone();
         }
         return isSet(namedGroups) ? namedGroups.clone() : null;
+    }
+
+    /**
+     * The protocols left when post-quantum key exchange is required. The hybrid groups
+     * exist in TLSv1.3 only, an earlier protocol would use a classical key exchange.
+     *
+     * @param enabledProtocols the protocols enabled so far, or null for the JDK default
+     * @throws IllegalStateException when TLSv1.3 is not among them
+     */
+    public static String[] postQuantumProtocols(String[] enabledProtocols) {
+        if (enabledProtocols != null && !Arrays.asList(enabledProtocols).contains(TLS_1_3)) {
+            throw new IllegalStateException("requirePostQuantumKeyExchange needs " + TLS_1_3
+                + ", the enabled protocols are " + Arrays.toString(enabledProtocols));
+        }
+        return new String[] {TLS_1_3};
     }
 
     static boolean offersHybridGroup(String[] supportedNamedGroups) {

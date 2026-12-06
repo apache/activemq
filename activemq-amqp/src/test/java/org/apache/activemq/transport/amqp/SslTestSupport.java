@@ -81,11 +81,21 @@ public final class SslTestSupport {
      * @throws IOException when the server refuses the handshake
      */
     public static String handshake(TransportConnector connector, String[] clientNamedGroups) throws Exception {
+        return handshake(connector, clientNamedGroups, null);
+    }
+
+    /**
+     * @param clientProtocol the only protocol the client offers, or null for the JDK default
+     */
+    public static String handshake(TransportConnector connector, String[] clientNamedGroups, String clientProtocol) throws Exception {
         SSLContext context = SSLContext.getInstance("TLS");
         context.init(null, new TrustManager[] {new TrustAll()}, null);
         URI uri = connector.getConnectUri();
         try (SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket(uri.getHost(), uri.getPort())) {
             socket.setSoTimeout(10000);
+            if (clientProtocol != null) {
+                socket.setEnabledProtocols(new String[] {clientProtocol});
+            }
             if (clientNamedGroups != null) {
                 SSLParameters parameters = socket.getSSLParameters();
                 setNamedGroups(parameters, clientNamedGroups);

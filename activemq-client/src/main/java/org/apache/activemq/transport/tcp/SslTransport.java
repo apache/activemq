@@ -122,6 +122,9 @@ public class SslTransport extends TcpTransport {
             }
         }
 
+        // sets enabledProtocols when given, which requirePostQuantumKeyExchange then narrows
+        super.initialiseSocket(sock);
+
         // Lets try to configure the SSL SNI field.  Handy in case your using
         // a single proxy to route to different messaging apps.
         // Start from the socket's own parameters: setSSLParameters copies the client
@@ -145,8 +148,6 @@ public class SslTransport extends TcpTransport {
         if (changed) {
             sslSocket.setSSLParameters(sslParams);
         }
-
-        super.initialiseSocket(sock);
     }
 
     /**

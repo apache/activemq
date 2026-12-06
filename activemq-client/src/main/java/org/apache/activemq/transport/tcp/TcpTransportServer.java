@@ -204,17 +204,22 @@ public class TcpTransportServer extends TransportServerThreadSupport implements 
                             "Invalid transport options {enabledCipherSuites=%s}", cipherSuites));
                     }
                 }
-
-                configureNamedGroups(((SSLServerSocket) socket).getSSLParameters(), (SSLServerSocket) socket);
-            } else if (isSslServer()) {
-                // nio+ssl listens on a plain socket and builds an engine per connection;
-                // still refuse a setting this JDK cannot honour before the connector starts
-                configureNamedGroups(new SSLParameters(), null);
             }
 
             //AMQ-6599 - don't strip out set properties on the socket as we need to set them
             //on the Transport as well later
             IntrospectionSupport.setProperties(socket, transportOptions, false);
+
+            // after enabledProtocols is on the socket, requirePostQuantumKeyExchange narrows it
+            if (socket instanceof SSLServerSocket) {
+                configureNamedGroups(((SSLServerSocket) socket).getSSLParameters(), (SSLServerSocket) socket);
+            } else if (isSslServer()) {
+                // nio+ssl listens on a plain socket and builds an engine per connection;
+                // still refuse a setting this JDK cannot honour before the connector starts
+                SSLParameters sslParams = new SSLParameters();
+                sslParams.setProtocols(StringArrayConverter.convertToStringArray(transportOptions.get("enabledProtocols")));
+                configureNamedGroups(sslParams, null);
+            }
         }
     }
 

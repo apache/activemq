@@ -135,7 +135,7 @@ public class NIOSSLTransport extends NIOTransport {
                 }
 
                 if (enabledProtocols != null) {
-                    sslEngine.setEnabledProtocols(enabledProtocols);
+                    sslEngine.setEnabledProtocols(protocolsToEnable());
                 }
 
                 if (wantClientAuth) {
@@ -673,6 +673,11 @@ public class NIOSSLTransport extends NIOTransport {
      */
     public void setRequirePostQuantumKeyExchange(boolean requirePostQuantumKeyExchange) {
         this.requirePostQuantumKeyExchange = requirePostQuantumKeyExchange;
+    }
+
+    // enabledProtocols replaces what configureSslParameters set, so the requirement is applied to it too
+    protected String[] protocolsToEnable() {
+        return requirePostQuantumKeyExchange ? SslParameterSupport.postQuantumProtocols(enabledProtocols) : enabledProtocols;
     }
 
     /**
