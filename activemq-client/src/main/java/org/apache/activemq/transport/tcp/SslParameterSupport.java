@@ -238,7 +238,8 @@ public final class SslParameterSupport {
      * alert a peer sends when no group is shared does not say so.
      *
      * @return the failure itself when the settings cannot have caused it, such as
-     *         a certificate that is not trusted or a socket error
+     *         a certificate that is not trusted, a socket error or a peer that only closed
+     *         the connection
      */
     public static IOException handshakeFailure(IOException failure, String peer, String[] namedGroups, boolean requirePostQuantumKeyExchange) {
         String[] groups = effectiveNamedGroups(namedGroups, requirePostQuantumKeyExchange);
@@ -269,8 +270,7 @@ public final class SslParameterSupport {
         if (!(failure instanceof SSLException) || message == null) {
             return false;
         }
-        return message.contains("terminated the handshake")
-            || NEGOTIATION_ALERTS.stream().anyMatch(alert -> message.contains("Received fatal alert: " + alert));
+        return NEGOTIATION_ALERTS.stream().anyMatch(alert -> message.contains("Received fatal alert: " + alert));
     }
 
     static String[] postQuantumNamedGroups(String configured) {

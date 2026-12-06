@@ -37,6 +37,7 @@ import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLEngineResult;
 import javax.net.ssl.SSLEngineResult.HandshakeStatus;
 import javax.net.ssl.SSLEngineResult.Status;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSession;
@@ -538,9 +539,26 @@ public class NIOSSLTransport extends NIOTransport {
                         return;
                 }
             }
+        } catch (SSLException e) {
+            sendPendingAlert();
+            throw e;
         } finally {
             if (key!=null) try {key.cancel();} catch (Exception ignore) {}
             if (selector!=null) try {selector.close();} catch (Exception ignore) {}
+        }
+    }
+
+    // the engine has the alert for a refused handshake ready, without it the peer sees only a closed connection
+    private void sendPendingAlert() {
+        try {
+            if (sslEngine.getHandshakeStatus() == HandshakeStatus.NEED_WRAP) {
+                ByteBuffer alert = ByteBuffer.allocate(sslEngine.getSession().getPacketBufferSize());
+                sslEngine.wrap(ByteBuffer.allocate(0), alert);
+                alert.flip();
+                // one attempt, the connection is closed next either way
+                channel.write(alert);
+            }
+        } catch (Exception ignored) {
         }
     }
 

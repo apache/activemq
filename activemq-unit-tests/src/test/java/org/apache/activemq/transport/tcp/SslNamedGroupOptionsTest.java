@@ -258,6 +258,7 @@ public class SslNamedGroupOptionsTest {
 
             var thrown = assertThrows(JMSException.class, () -> connect(connector, "&namedGroups=x25519"));
             assertTrue(thrown.getMessage(), thrown.getMessage().contains("TLS handshake with"));
+            assertTrue(thrown.getMessage(), thrown.getMessage().contains("Received fatal alert"));
             assertTrue(thrown.getMessage(), thrown.getMessage().contains("may not support the TLS named groups [x25519] of this connection"));
 
             // a blocking ssl connector may report the closed connection first, so only nio+ssl is checked
@@ -267,6 +268,20 @@ public class SslNamedGroupOptionsTest {
             }
         } finally {
             logger.removeAppender(appender);
+        }
+    }
+
+    @Test(timeout = 60000)
+    public void connectionRefusedForAnotherReasonIsNotBlamedOnTheNamedGroups() throws Exception {
+        assumeTrue(NAMED_GROUPS);
+        TransportConnector connector = broker.addConnector(transport + "://localhost:0?maximumConnections=1");
+        broker.start();
+        String uri = "ssl://localhost:" + connector.getConnectUri().getPort() + "?socket.verifyHostName=false&namedGroups=x25519";
+
+        try (var first = new ActiveMQConnectionFactory(uri).createConnection()) {
+            first.start();
+            var thrown = assertThrows(JMSException.class, () -> connect(uri));
+            assertFalse(thrown.getMessage(), thrown.getMessage().contains("named groups"));
         }
     }
 
