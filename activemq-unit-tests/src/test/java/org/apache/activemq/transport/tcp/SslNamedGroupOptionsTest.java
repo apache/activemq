@@ -111,6 +111,27 @@ public class SslNamedGroupOptionsTest {
     }
 
     @Test
+    public void namedGroupsOfOnlyPostQuantumGroupsNeedTheHybridGroup() throws Exception {
+        String uri = transport + "://localhost:0?transport.namedGroups=X25519MLKEM768,SecP256r1MLKEM768";
+        if (HYBRID_GROUP) {
+            assertNotNull(broker.addConnector(uri));
+            broker.start();
+            assertTrue(broker.isStarted());
+        } else {
+            assertRefused(uri, "are all post-quantum groups");
+        }
+    }
+
+    @Test(timeout = 60000)
+    public void namedGroupsWithAClassicalFallbackWorkWithoutTheHybridGroup() throws Exception {
+        assumeTrue(NAMED_GROUPS);
+        TransportConnector connector = broker.addConnector(transport + "://localhost:0?transport.namedGroups=X25519MLKEM768,x25519");
+        broker.start();
+
+        connect(connector, "");
+    }
+
+    @Test
     public void jmxShowsTheConfiguredValues() throws Exception {
         broker.setUseJmx(true);
         broker.getManagementContext().setCreateConnector(false);

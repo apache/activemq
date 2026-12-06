@@ -304,6 +304,11 @@ public class TransportConnector implements Connector, BrokerServiceAware {
             LOG.info("Connector {} TLS named groups {}{}", getName(), Arrays.toString(effective),
                     requirePostQuantum ? " (post-quantum key exchange required)" : "");
         }
+        String[] ignored = SslParameterSupport.unavailablePostQuantumGroups(getNamedGroups());
+        if (ignored.length > 0) {
+            LOG.warn("Connector {} TLS named groups {} are not offered by Java {} and are ignored", getName(),
+                    Arrays.toString(ignored), Runtime.version());
+        }
     }
 
     @Override

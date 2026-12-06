@@ -57,10 +57,55 @@ public class SslParameterSupportTest {
 
     @Test
     public void hybridGroupIsFoundInWhatTheJdkOffers() {
-        assertFalse(SslParameterSupport.offersHybridGroup(null));
-        assertFalse(SslParameterSupport.offersHybridGroup(new String[0]));
-        assertFalse(SslParameterSupport.offersHybridGroup(new String[] {"x25519", "secp256r1"}));
-        assertTrue(SslParameterSupport.offersHybridGroup(new String[] {"x25519", "X25519MLKEM768"}));
+        String[] known = SslParameterSupport.getPostQuantumNamedGroups();
+        assertFalse(SslParameterSupport.offersAny(null, known));
+        assertFalse(SslParameterSupport.offersAny(new String[0], known));
+        assertFalse(SslParameterSupport.offersAny(new String[] {"x25519", "secp256r1"}, known));
+        assertTrue(SslParameterSupport.offersAny(new String[] {"x25519", "X25519MLKEM768"}, known));
+        assertTrue(SslParameterSupport.offersAny(new String[] {"x25519", "secp384r1mlkem1024"}, known));
+        assertTrue(SslParameterSupport.offersAny(new String[] {"x25519", "NewGroup"}, new String[] {"NewGroup"}));
+        assertFalse(SslParameterSupport.offersAny(new String[] {"X25519MLKEM768"}, new String[0]));
+    }
+
+    @Test
+    public void knownPostQuantumGroupsCanBeReplaced() {
+        String[] defaults = {"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"};
+        assertArrayEquals(defaults, SslParameterSupport.postQuantumNamedGroups(null));
+        assertArrayEquals(new String[] {"NewGroup", "X25519MLKEM768"}, SslParameterSupport.postQuantumNamedGroups("NewGroup, X25519MLKEM768"));
+        assertEquals(0, SslParameterSupport.postQuantumNamedGroups("").length);
+        assertEquals(0, SslParameterSupport.postQuantumNamedGroups(" , ").length);
+        assertEquals("org.apache.activemq.ssl.PostQuantumNamedGroups", SslParameterSupport.POST_QUANTUM_NAMED_GROUPS_PROPERTY);
+        assertArrayEquals(defaults, SslParameterSupport.getPostQuantumNamedGroups());
+    }
+
+    @Test
+    public void postQuantumGroupsTheJdkLacksAreReported() {
+        assertEquals(0, SslParameterSupport.unavailablePostQuantumGroups(null).length);
+        assertEquals(0, SslParameterSupport.unavailablePostQuantumGroups(new String[] {"x25519", "secp256r1"}).length);
+        String[] mixed = {"x25519mlkem768", "x25519", " SecP256r1MLKEM768"};
+        if (HYBRID_GROUP) {
+            assertEquals(0, SslParameterSupport.unavailablePostQuantumGroups(mixed).length);
+        } else {
+            assertArrayEquals(new String[] {"x25519mlkem768", "SecP256r1MLKEM768"}, SslParameterSupport.unavailablePostQuantumGroups(mixed));
+        }
+    }
+
+    @Test
+    public void namedGroupsOfOnlyPostQuantumGroupsNeedTheJdkToOfferThem() throws Exception {
+        String[] postQuantumOnly = {"X25519MLKEM768", "SecP256r1MLKEM768"};
+        String[] mixed = {"X25519MLKEM768", "x25519"};
+        if (HYBRID_GROUP) {
+            assertTrue(SslParameterSupport.apply(new SSLParameters(), postQuantumOnly, null, false));
+        } else {
+            var thrown = assertThrows(IllegalStateException.class,
+                    () -> SslParameterSupport.apply(new SSLParameters(), postQuantumOnly, null, false));
+            assertTrue(thrown.getMessage(), thrown.getMessage().contains("are all post-quantum groups"));
+        }
+        if (NAMED_GROUPS) {
+            var parameters = new SSLParameters();
+            assertTrue(SslParameterSupport.apply(parameters, mixed, null, false));
+            assertArrayEquals(mixed, read(parameters, "getNamedGroups"));
+        }
     }
 
     @Test
@@ -123,7 +168,7 @@ public class SslParameterSupportTest {
         var parameters = new SSLParameters();
         if (HYBRID_GROUP) {
             assertTrue(SslParameterSupport.apply(parameters, null, null, true));
-            assertArrayEquals(SslParameterSupport.POST_QUANTUM_NAMED_GROUPS, read(parameters, "getNamedGroups"));
+            assertArrayEquals(SslParameterSupport.getPostQuantumNamedGroups(), read(parameters, "getNamedGroups"));
             assertArrayEquals(new String[] {"TLSv1.3"}, parameters.getProtocols());
 
             var tls12Only = new SSLParameters(null, new String[] {"TLSv1.2"});
@@ -149,8 +194,8 @@ public class SslParameterSupportTest {
     public void effectiveNamedGroupsDescribeWhatWillBeRequested() {
         assertNull(SslParameterSupport.effectiveNamedGroups(null, false));
         assertArrayEquals(new String[] {"x25519"}, SslParameterSupport.effectiveNamedGroups(new String[] {"x25519"}, false));
-        assertArrayEquals(SslParameterSupport.POST_QUANTUM_NAMED_GROUPS, SslParameterSupport.effectiveNamedGroups(null, true));
-        assertEquals("X25519MLKEM768", SslParameterSupport.POST_QUANTUM_NAMED_GROUPS[0]);
+        assertArrayEquals(SslParameterSupport.getPostQuantumNamedGroups(), SslParameterSupport.effectiveNamedGroups(null, true));
+        assertEquals("X25519MLKEM768", SslParameterSupport.getPostQuantumNamedGroups()[0]);
     }
 
     private static boolean hasMethod(String name) {

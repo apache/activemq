@@ -34,11 +34,21 @@ import javax.net.ssl.SSLParameters;
  * so a JDK update that adds the hybrid groups of JEP 527 is picked up as is.
  * A request the JDK cannot honour fails fast rather than failing every
  * handshake later with an unhelpful alert.
+ *
+ * <p>The group names treated as post-quantum can be replaced with the system
+ * property {@value #POST_QUANTUM_NAMED_GROUPS_PROPERTY}, a comma separated list
+ * in preference order, for a JDK that names them differently or adds new ones.
+ * An empty value leaves none, which turns the check of namedGroups off.
  */
 public final class SslParameterSupport {
 
+    public static final String POST_QUANTUM_NAMED_GROUPS_PROPERTY = "org.apache.activemq.ssl.PostQuantumNamedGroups";
+
     /** the hybrid key exchange groups of JEP 527, in preference order */
-    public static final String[] POST_QUANTUM_NAMED_GROUPS = {"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"};
+    private static final String[] DEFAULT_POST_QUANTUM_NAMED_GROUPS = {"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"};
+
+    private static final String[] POST_QUANTUM_NAMED_GROUPS =
+        postQuantumNamedGroups(System.getProperty(POST_QUANTUM_NAMED_GROUPS_PROPERTY));
 
     private static final String TLS_1_3 = "TLSv1.3";
 
@@ -62,7 +72,7 @@ public final class SslParameterSupport {
             try {
                 SSLContext probe = SSLContext.getInstance("TLS");
                 probe.init(null, null, null);
-                return offersHybridGroup((String[]) GET_NAMED_GROUPS.invokeExact(probe.getSupportedSSLParameters()));
+                return offersAny((String[]) GET_NAMED_GROUPS.invokeExact(probe.getSupportedSSLParameters()), POST_QUANTUM_NAMED_GROUPS);
             } catch (Throwable e) {
                 return false;
             }
@@ -75,6 +85,26 @@ public final class SslParameterSupport {
     /** whether this JDK can restrict key exchange to the post-quantum hybrid groups */
     public static boolean isPostQuantumKeyExchangeAvailable() {
         return HybridGroups.SUPPORTED;
+    }
+
+    /** the group names treated as post-quantum, in preference order */
+    public static String[] getPostQuantumNamedGroups() {
+        return POST_QUANTUM_NAMED_GROUPS.clone();
+    }
+
+    /**
+     * The entries of a namedGroups setting that are post-quantum groups this JDK
+     * does not offer. The JDK ignores them, so the other entries are what is left.
+     *
+     * @return the entries, empty when there are none
+     */
+    public static String[] unavailablePostQuantumGroups(String[] namedGroups) {
+        String[] groups = trim(namedGroups);
+        if (groups == null) {
+            return new String[0];
+        }
+        String[] postQuantum = Arrays.stream(groups).filter(SslParameterSupport::isPostQuantumGroup).toArray(String[]::new);
+        return postQuantum.length == 0 || HybridGroups.SUPPORTED ? new String[0] : postQuantum;
     }
 
     /** whether this JDK can apply named groups */
@@ -97,14 +127,17 @@ public final class SslParameterSupport {
      *
      * @return true when the parameters were changed
      * @throws IllegalArgumentException when requirePostQuantumKeyExchange and namedGroups are both set
-     * @throws IllegalStateException when this JDK cannot honour a request, or requirePostQuantumKeyExchange
-     *         is set and the parameters do not allow TLSv1.3
+     * @throws IllegalStateException when this JDK cannot honour a request, namedGroups lists only
+     *         post-quantum groups this JDK does not offer, or requirePostQuantumKeyExchange is set and
+     *         the parameters do not allow TLSv1.3
      */
     public static boolean apply(SSLParameters parameters, String[] namedGroups, String[] signatureSchemes, boolean requirePostQuantumKeyExchange) {
         checkCombination(namedGroups, requirePostQuantumKeyExchange);
         if (requirePostQuantumKeyExchange && !HybridGroups.SUPPORTED) {
-            throw new IllegalStateException("requirePostQuantumKeyExchange needs a JDK whose TLS offers "
-                + POST_QUANTUM_NAMED_GROUPS[0] + ", " + runtime() + " does not" + namedGroupsProperty());
+            throw new IllegalStateException(POST_QUANTUM_NAMED_GROUPS.length == 0
+                ? "requirePostQuantumKeyExchange needs post-quantum groups, " + POST_QUANTUM_NAMED_GROUPS_PROPERTY + " is empty"
+                : "requirePostQuantumKeyExchange needs a JDK whose TLS offers one of "
+                    + Arrays.toString(POST_QUANTUM_NAMED_GROUPS) + ", " + runtime() + " does not" + namedGroupsProperty());
         }
         boolean changed = false;
         if (requirePostQuantumKeyExchange) {
@@ -112,6 +145,10 @@ public final class SslParameterSupport {
         }
         String[] groups = effectiveNamedGroups(namedGroups, requirePostQuantumKeyExchange);
         if (groups != null) {
+            if (!requirePostQuantumKeyExchange && unavailablePostQuantumGroups(groups).length == groups.length) {
+                throw new IllegalStateException("namedGroups " + Arrays.toString(groups) + " are all post-quantum groups, "
+                    + runtime() + " does not offer them" + namedGroupsProperty());
+            }
             set(SET_NAMED_GROUPS, "namedGroups", parameters, groups);
             changed = true;
         }
@@ -126,7 +163,7 @@ public final class SslParameterSupport {
     /** the groups a connection will request: the explicit list, the post-quantum list, or null for the JDK default */
     public static String[] effectiveNamedGroups(String[] namedGroups, boolean requirePostQuantumKeyExchange) {
         if (requirePostQuantumKeyExchange) {
-            return POST_QUANTUM_NAMED_GROUPS.clone();
+            return getPostQuantumNamedGroups();
         }
         return trim(namedGroups);
     }
@@ -161,8 +198,26 @@ public final class SslParameterSupport {
         return new String[] {TLS_1_3};
     }
 
-    static boolean offersHybridGroup(String[] supportedNamedGroups) {
-        return supportedNamedGroups != null && Arrays.asList(supportedNamedGroups).contains(POST_QUANTUM_NAMED_GROUPS[0]);
+    static String[] postQuantumNamedGroups(String configured) {
+        if (configured == null) {
+            return DEFAULT_POST_QUANTUM_NAMED_GROUPS.clone();
+        }
+        String[] groups = trim(configured.split(","));
+        return groups != null ? groups : new String[0];
+    }
+
+    static boolean offersAny(String[] supportedNamedGroups, String[] postQuantumNamedGroups) {
+        return supportedNamedGroups != null && Arrays.stream(supportedNamedGroups)
+            .anyMatch(supported -> contains(postQuantumNamedGroups, supported));
+    }
+
+    private static boolean isPostQuantumGroup(String namedGroup) {
+        return contains(POST_QUANTUM_NAMED_GROUPS, namedGroup);
+    }
+
+    // the JDK matches group names without regard to case
+    private static boolean contains(String[] namedGroups, String namedGroup) {
+        return Arrays.stream(namedGroups).anyMatch(namedGroup::equalsIgnoreCase);
     }
 
     static void checkCombination(String[] namedGroups, boolean requirePostQuantumKeyExchange) {
