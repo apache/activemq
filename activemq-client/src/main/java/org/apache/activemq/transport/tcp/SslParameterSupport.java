@@ -86,6 +86,11 @@ public final class SslParameterSupport {
         return SET_SIGNATURE_SCHEMES != null;
     }
 
+    /** whether any of the three settings asks for a change, so a caller can skip reading the parameters */
+    public static boolean isRequested(String[] namedGroups, String[] signatureSchemes, boolean requirePostQuantumKeyExchange) {
+        return requirePostQuantumKeyExchange || isSet(namedGroups) || isSet(signatureSchemes);
+    }
+
     /**
      * Validates the combination and sets the requested groups and schemes on the parameters.
      *

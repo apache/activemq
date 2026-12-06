@@ -686,15 +686,14 @@ public class NIOSSLTransport extends NIOTransport {
      * flags are set, since setSSLParameters copies those flags too.
      */
     protected void configureSslParameters(SSLEngine engine) {
+        if (!verifyHostName && !SslParameterSupport.isRequested(namedGroups, signatureSchemes, requirePostQuantumKeyExchange)) {
+            return;
+        }
         SSLParameters sslParams = engine.getSSLParameters();
-        boolean changed = false;
         if (verifyHostName) {
             sslParams.setEndpointIdentificationAlgorithm("HTTPS");
-            changed = true;
         }
-        changed |= SslParameterSupport.apply(sslParams, namedGroups, signatureSchemes, requirePostQuantumKeyExchange);
-        if (changed) {
-            engine.setSSLParameters(sslParams);
-        }
+        SslParameterSupport.apply(sslParams, namedGroups, signatureSchemes, requirePostQuantumKeyExchange);
+        engine.setSSLParameters(sslParams);
     }
 }

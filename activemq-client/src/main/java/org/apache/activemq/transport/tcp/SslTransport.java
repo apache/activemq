@@ -130,22 +130,19 @@ public class SslTransport extends TcpTransport {
         // Start from the socket's own parameters: setSSLParameters copies the client
         // authentication flags too, so a fresh SSLParameters would clear what the
         // server socket configured on an accepted connection (AMQ-8445).
-        final SSLSocket sslSocket = (SSLSocket) this.socket;
-        final SSLParameters sslParams = sslSocket.getSSLParameters();
-        boolean changed = false;
-        if (remoteLocation != null) {
-            sslParams.setServerNames(Collections.singletonList(new SNIHostName(remoteLocation.getHost())));
-            changed = true;
-        }
+        if (remoteLocation != null || verifyHostName
+                || SslParameterSupport.isRequested(namedGroups, signatureSchemes, requirePostQuantumKeyExchange)) {
+            final SSLSocket sslSocket = (SSLSocket) this.socket;
+            final SSLParameters sslParams = sslSocket.getSSLParameters();
+            if (remoteLocation != null) {
+                sslParams.setServerNames(Collections.singletonList(new SNIHostName(remoteLocation.getHost())));
+            }
 
-        if (verifyHostName) {
-            sslParams.setEndpointIdentificationAlgorithm("HTTPS");
-            changed = true;
-        }
+            if (verifyHostName) {
+                sslParams.setEndpointIdentificationAlgorithm("HTTPS");
+            }
 
-        changed |= SslParameterSupport.apply(sslParams, namedGroups, signatureSchemes, requirePostQuantumKeyExchange);
-
-        if (changed) {
+            SslParameterSupport.apply(sslParams, namedGroups, signatureSchemes, requirePostQuantumKeyExchange);
             sslSocket.setSSLParameters(sslParams);
         }
     }
