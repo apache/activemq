@@ -20,6 +20,7 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.util.Arrays;
+import java.util.Objects;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
@@ -114,8 +115,9 @@ public final class SslParameterSupport {
             set(SET_NAMED_GROUPS, "namedGroups", parameters, groups);
             changed = true;
         }
-        if (isSet(signatureSchemes)) {
-            set(SET_SIGNATURE_SCHEMES, "signatureSchemes", parameters, signatureSchemes.clone());
+        String[] schemes = trim(signatureSchemes);
+        if (schemes != null) {
+            set(SET_SIGNATURE_SCHEMES, "signatureSchemes", parameters, schemes);
             changed = true;
         }
         return changed;
@@ -126,7 +128,22 @@ public final class SslParameterSupport {
         if (requirePostQuantumKeyExchange) {
             return POST_QUANTUM_NAMED_GROUPS.clone();
         }
-        return isSet(namedGroups) ? namedGroups.clone() : null;
+        return trim(namedGroups);
+    }
+
+    /**
+     * The entries without surrounding white space and without blank ones. The JDK
+     * drops a name it does not know, such as one with a space left after the comma.
+     *
+     * @return a new array, or null when nothing is left
+     */
+    public static String[] trim(String[] values) {
+        if (values == null) {
+            return null;
+        }
+        String[] trimmed = Arrays.stream(values).filter(Objects::nonNull).map(String::trim)
+            .filter(value -> !value.isEmpty()).toArray(String[]::new);
+        return trimmed.length > 0 ? trimmed : null;
     }
 
     /**
@@ -155,7 +172,7 @@ public final class SslParameterSupport {
     }
 
     static boolean isSet(String[] values) {
-        return values != null && values.length > 0;
+        return trim(values) != null;
     }
 
     private static void set(MethodHandle setter, String option, SSLParameters parameters, String[] values) {

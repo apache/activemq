@@ -91,6 +91,21 @@ public class SslParameterSupportTest {
     }
 
     @Test
+    public void entriesAreTrimmedAndBlankOnesDropped() throws Exception {
+        assertArrayEquals(new String[] {"x25519", "secp384r1"}, SslParameterSupport.trim(new String[] {" x25519", "", "secp384r1 ", null}));
+        assertNull(SslParameterSupport.trim(null));
+        assertNull(SslParameterSupport.trim(new String[] {" ", ""}));
+
+        var parameters = new SSLParameters();
+        assertFalse(SslParameterSupport.apply(parameters, new String[] {" "}, new String[] {""}, false));
+        if (NAMED_GROUPS && SIGNATURE_SCHEMES) {
+            assertTrue(SslParameterSupport.apply(parameters, new String[] {" x25519", "secp384r1 "}, new String[] {" ed25519"}, false));
+            assertArrayEquals(new String[] {"x25519", "secp384r1"}, read(parameters, "getNamedGroups"));
+            assertArrayEquals(new String[] {"ed25519"}, read(parameters, "getSignatureSchemes"));
+        }
+    }
+
+    @Test
     public void signatureSchemes() throws Exception {
         var parameters = new SSLParameters();
         String[] schemes = {"ed25519", "rsa_pss_rsae_sha256"};

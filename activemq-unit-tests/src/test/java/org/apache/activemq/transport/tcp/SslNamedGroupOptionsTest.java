@@ -116,7 +116,7 @@ public class SslNamedGroupOptionsTest {
         broker.getManagementContext().setCreateConnector(false);
         TransportConnector plain = broker.addConnector(transport + "://localhost:0");
         TransportConnector configured = NAMED_GROUPS && SIGNATURE_SCHEMES
-                ? broker.addConnector(transport + "://localhost:0?transport.namedGroups=x25519,secp256r1&transport.signatureSchemes=ed25519,rsa_pss_rsae_sha256")
+                ? broker.addConnector(transport + "://localhost:0?transport.namedGroups=x25519,%20secp256r1&transport.signatureSchemes=ed25519%20,rsa_pss_rsae_sha256")
                 : null;
         TransportConnector postQuantum = HYBRID_GROUP
                 ? broker.addConnector(transport + "://localhost:0?transport.requirePostQuantumKeyExchange=true")

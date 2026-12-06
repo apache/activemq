@@ -308,12 +308,12 @@ public class TransportConnector implements Connector, BrokerServiceAware {
 
     @Override
     public String[] getNamedGroups() {
-        return StringArrayConverter.convertToStringArray(transportOption("namedGroups"));
+        return SslParameterSupport.trim(StringArrayConverter.convertToStringArray(transportOption("namedGroups")));
     }
 
     @Override
     public String[] getSignatureSchemes() {
-        return StringArrayConverter.convertToStringArray(transportOption("signatureSchemes"));
+        return SslParameterSupport.trim(StringArrayConverter.convertToStringArray(transportOption("signatureSchemes")));
     }
 
     @Override
