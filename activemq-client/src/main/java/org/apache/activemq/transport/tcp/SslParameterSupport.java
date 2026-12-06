@@ -222,7 +222,7 @@ public final class SslParameterSupport {
         return new String[] {TLS_1_3};
     }
 
-    /** whether a handshake failed because the two sides share no named group, as reported by the side that found out */
+    /** whether a handshake failed because the two sides share no named group, which the accepting side finds out */
     public static boolean isNamedGroupMismatch(Throwable failure) {
         for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
             String message = cause.getMessage();
@@ -234,30 +234,33 @@ public final class SslParameterSupport {
     }
 
     /**
-     * Adds the named group settings of a connection to its handshake failure. The
-     * alert a peer sends when no group is shared does not say so.
+     * Adds what may explain the handshake failure of a connecting side: its named
+     * group settings, or with none of them a JDK without the post-quantum groups.
+     * The alert a peer sends when no group is shared does not say so.
      *
-     * @return the failure itself when the settings cannot have caused it, such as
-     *         a certificate that is not trusted, a socket error or a peer that only closed
-     *         the connection
+     * @return the failure itself when neither can have caused it, such as a
+     *         certificate that is not trusted, a socket error or a peer that only
+     *         closed the connection
      */
     public static IOException handshakeFailure(IOException failure, String peer, String[] namedGroups, boolean requirePostQuantumKeyExchange) {
-        String[] groups = effectiveNamedGroups(namedGroups, requirePostQuantumKeyExchange);
-        boolean mismatch = isNamedGroupMismatch(failure);
-        if (!mismatch && (groups == null || !isNegotiationFailure(failure))) {
+        if (!isNegotiationFailure(failure)) {
             return failure;
         }
+        String[] groups = effectiveNamedGroups(namedGroups, requirePostQuantumKeyExchange);
         StringBuilder message = new StringBuilder("TLS handshake with ").append(peer).append(" failed: ")
-            .append(failure.getMessage()).append(mismatch ? ". The peer offers none of the "
-                : isPostQuantumOnly(namedGroups, requirePostQuantumKeyExchange) ? ". The peer may not support " + TLS_1_3 + " or the "
-                : ". The peer may not support the ");
+            .append(failure.getMessage());
         if (groups != null) {
-            message.append("TLS named groups ").append(Arrays.toString(groups)).append(" of this connection");
+            message.append(isPostQuantumOnly(namedGroups, requirePostQuantumKeyExchange)
+                    ? ". The peer may not support " + TLS_1_3 + " or the " : ". The peer may not support the ")
+                .append("TLS named groups ").append(Arrays.toString(groups)).append(" of this connection");
+            if (requirePostQuantumKeyExchange) {
+                message.append(" (requirePostQuantumKeyExchange)");
+            }
+        } else if (!HybridGroups.SUPPORTED) {
+            message.append(". The peer may require post-quantum key exchange, which ").append(runtime())
+                .append(" does not offer").append(namedGroupsProperty());
         } else {
-            message.append("default TLS named groups of ").append(runtime());
-        }
-        if (requirePostQuantumKeyExchange) {
-            message.append(" (requirePostQuantumKeyExchange)");
+            return failure;
         }
         IOException described = new SSLHandshakeException(message.toString());
         described.initCause(failure);

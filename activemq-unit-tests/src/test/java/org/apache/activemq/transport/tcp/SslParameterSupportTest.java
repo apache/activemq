@@ -222,7 +222,6 @@ public class SslParameterSupportTest {
     @Test
     public void handshakeFailureNamesTheGroupsOfTheConnection() {
         var alert = new SSLHandshakeException("Received fatal alert: handshake_failure");
-        assertSame(alert, SslParameterSupport.handshakeFailure(alert, "ssl://broker:61617", null, false));
 
         var limited = SslParameterSupport.handshakeFailure(alert, "ssl://broker:61617", new String[] {"x25519"}, false);
         assertSame(alert, limited.getCause());
@@ -233,6 +232,20 @@ public class SslParameterSupportTest {
         var required = SslParameterSupport.handshakeFailure(version, "ssl://broker:61617", null, true);
         assertTrue(required.getMessage(), required.getMessage().contains("may not support TLSv1.3 or the TLS named groups [X25519MLKEM768, "));
         assertTrue(required.getMessage(), required.getMessage().endsWith("of this connection (requirePostQuantumKeyExchange)"));
+    }
+
+    @Test
+    public void handshakeFailureWithoutSettingsNamesAJdkWithoutPostQuantumGroups() {
+        var alert = new SSLProtocolException("(unexpected_message) Received fatal alert: unexpected_message");
+        var described = SslParameterSupport.handshakeFailure(alert, "ssl://broker:61617", null, false);
+        if (HYBRID_GROUP) {
+            assertSame(alert, described);
+        } else {
+            assertSame(alert, described.getCause());
+            assertTrue(described.getMessage(), described.getMessage().startsWith(
+                "TLS handshake with ssl://broker:61617 failed: (unexpected_message) Received fatal alert: unexpected_message. "
+                + "The peer may require post-quantum key exchange, which Java " + Runtime.version() + " does not offer"));
+        }
     }
 
     @Test
@@ -249,20 +262,16 @@ public class SslParameterSupportTest {
         for (IOException failure : unrelated) {
             assertSame(failure.getMessage(), failure, SslParameterSupport.handshakeFailure(failure, "ssl://broker:61617", groups, false));
             assertSame(failure.getMessage(), failure, SslParameterSupport.handshakeFailure(failure, "ssl://broker:61617", null, true));
+            assertSame(failure.getMessage(), failure, SslParameterSupport.handshakeFailure(failure, "ssl://broker:61617", null, false));
         }
     }
 
     @Test
-    public void namedGroupMismatchFoundLocallyIsStatedAsFact() {
+    public void namedGroupMismatchIsFoundInTheCauses() {
         var local = new SSLProtocolException("(unexpected_message) No common named group");
         assertTrue(SslParameterSupport.isNamedGroupMismatch(new IllegalStateException("Could not start", local)));
         assertFalse(SslParameterSupport.isNamedGroupMismatch(new SSLHandshakeException("Received fatal alert: handshake_failure")));
         assertFalse(SslParameterSupport.isNamedGroupMismatch(null));
-
-        var defaults = SslParameterSupport.handshakeFailure(local, "tcp://client:5000", null, false);
-        assertTrue(defaults.getMessage(), defaults.getMessage().contains("The peer offers none of the default TLS named groups of Java "));
-        var limited = SslParameterSupport.handshakeFailure(local, "tcp://client:5000", new String[] {"secp256r1"}, false);
-        assertTrue(limited.getMessage(), limited.getMessage().contains("The peer offers none of the TLS named groups [secp256r1] of this connection"));
     }
 
     @Test
