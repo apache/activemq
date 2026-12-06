@@ -25,6 +25,9 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.io.EOFException;
+import java.io.IOException;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.util.Arrays;
 
 import javax.net.ssl.SSLContext;
@@ -204,9 +207,29 @@ public class SslParameterSupportTest {
         assertEquals("TLS handshake with ssl://broker:61617 failed: Received fatal alert: handshake_failure. "
             + "The peer may not support the TLS named groups [x25519] of this connection", limited.getMessage());
 
-        var required = SslParameterSupport.handshakeFailure(new EOFException("closed"), "ssl://broker:61617", null, true);
+        var version = new SSLHandshakeException("(protocol_version) Received fatal alert: protocol_version");
+        var required = SslParameterSupport.handshakeFailure(version, "ssl://broker:61617", null, true);
         assertTrue(required.getMessage(), required.getMessage().contains("may not support TLSv1.3 or the TLS named groups [X25519MLKEM768, "));
         assertTrue(required.getMessage(), required.getMessage().endsWith("of this connection (requirePostQuantumKeyExchange)"));
+
+        var closed = new SSLHandshakeException("Remote host terminated the handshake");
+        assertSame(closed, SslParameterSupport.handshakeFailure(closed, "ssl://broker:61617", new String[] {"x25519"}, false).getCause());
+    }
+
+    @Test
+    public void handshakeFailureWithAnotherCauseIsLeftAlone() {
+        String[] groups = {"x25519"};
+        IOException[] unrelated = {
+            new SSLHandshakeException("PKIX path building failed: unable to find valid certification path to requested target"),
+            new SSLHandshakeException("(certificate_unknown) Received fatal alert: certificate_unknown"),
+            new SSLHandshakeException("(bad_certificate) Received fatal alert: bad_certificate"),
+            new SocketException("Connection reset"),
+            new SocketTimeoutException("Read timed out"),
+            new EOFException("closed")};
+        for (IOException failure : unrelated) {
+            assertSame(failure.getMessage(), failure, SslParameterSupport.handshakeFailure(failure, "ssl://broker:61617", groups, false));
+            assertSame(failure.getMessage(), failure, SslParameterSupport.handshakeFailure(failure, "ssl://broker:61617", null, true));
+        }
     }
 
     @Test

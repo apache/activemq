@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.StringTokenizer;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -68,6 +69,7 @@ public class TransportConnector implements Connector, BrokerServiceAware {
     private BrokerService brokerService;
     private TransportServer server;
     private URI uri;
+    private volatile Map.Entry<URI, Map<String, String>> uriParameters;
     private BrokerInfo brokerInfo = new BrokerInfo();
     private TaskRunnerFactory taskRunnerFactory;
     private MessageAuthorizationPolicy messageAuthorizationPolicy;
@@ -339,12 +341,24 @@ public class TransportConnector implements Connector, BrokerServiceAware {
         if (uri == null || !isSsl()) {
             return null;
         }
-        try {
-            return URISupport.parseParameters(uri).get("transport." + name);
-        } catch (URISyntaxException e) {
-            LOG.debug("Could not read transport options of connector {}", getName(), e);
-            return null;
+        return uriParameters(uri).get("transport." + name);
+    }
+
+    // parsed once for each URI, the JMX view asks for these on every poll
+    private Map<String, String> uriParameters(URI uri) {
+        Map.Entry<URI, Map<String, String>> parsed = this.uriParameters;
+        if (parsed == null || parsed.getKey() != uri) {
+            Map<String, String> parameters;
+            try {
+                parameters = URISupport.parseParameters(uri);
+            } catch (URISyntaxException e) {
+                LOG.debug("Could not read transport options of connector {}", getName(), e);
+                parameters = Map.of();
+            }
+            parsed = Map.entry(uri, parameters);
+            this.uriParameters = parsed;
         }
+        return parsed.getValue();
     }
 
     public String getPublishableConnectString() throws Exception {

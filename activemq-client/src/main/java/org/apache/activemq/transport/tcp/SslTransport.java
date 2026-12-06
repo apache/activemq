@@ -173,8 +173,9 @@ public class SslTransport extends TcpTransport {
     // done here and not left to the first read or write, where the thread that
     // reports the failure only sees that the connection has closed
     private void handshake() throws IOException {
-        if (initBuffer != null) {
-            // an auto transport has done the handshake to detect the protocol
+        if (remoteLocation == null) {
+            // an accepted connection: waiting for the client here would keep its
+            // start from finishing, and connectAttemptTimeout from closing it
             return;
         }
         // counted as a write, so soWriteTimeout covers a peer that never answers (AMQ-9569)

@@ -226,8 +226,11 @@ public class SslNamedGroupOptionsTest {
             assertTrue(thrown.getMessage(), thrown.getMessage().contains("TLS handshake with"));
             assertTrue(thrown.getMessage(), thrown.getMessage().contains("may not support the TLS named groups [x25519] of this connection"));
 
-            assertTrue("broker logs the mismatch", Wait.waitFor(() -> !refusals.isEmpty(), 10000, 10));
-            assertTrue(refusals.get(0), refusals.get(0).contains("the client offers none of the TLS named groups [secp256r1] of this connector"));
+            // a blocking ssl connector may report the closed connection first, so only nio+ssl is checked
+            if (transport.contains("nio")) {
+                assertTrue("broker logs the mismatch", Wait.waitFor(() -> !refusals.isEmpty(), 10000, 10));
+                assertTrue(refusals.get(0), refusals.get(0).contains("the client offers none of the TLS named groups [secp256r1] of this connector"));
+            }
         } finally {
             logger.removeAppender(appender);
         }

@@ -21,10 +21,12 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLParameters;
 
@@ -57,6 +59,9 @@ public final class SslParameterSupport {
 
     // what the JDK says on the side that finds no shared group
     private static final String NO_COMMON_NAMED_GROUP = "no common named group";
+
+    private static final List<String> NEGOTIATION_ALERTS =
+        List.of("handshake_failure", "unexpected_message", "protocol_version", "insufficient_security");
 
     // not in Java 17, which this module compiles for
     private static final MethodHandle SET_NAMED_GROUPS = find("setNamedGroups", MethodType.methodType(void.class, String[].class));
@@ -219,12 +224,13 @@ public final class SslParameterSupport {
      * Adds the named group settings of a connection to its handshake failure. The
      * alert a peer sends when no group is shared does not say so.
      *
-     * @return the failure itself when the settings cannot have caused it
+     * @return the failure itself when the settings cannot have caused it, such as
+     *         a certificate that is not trusted or a socket error
      */
     public static IOException handshakeFailure(IOException failure, String peer, String[] namedGroups, boolean requirePostQuantumKeyExchange) {
         String[] groups = effectiveNamedGroups(namedGroups, requirePostQuantumKeyExchange);
         boolean mismatch = isNamedGroupMismatch(failure);
-        if (groups == null && !mismatch) {
+        if (!mismatch && (groups == null || !isNegotiationFailure(failure))) {
             return failure;
         }
         StringBuilder message = new StringBuilder("TLS handshake with ").append(peer).append(" failed: ")
@@ -241,6 +247,16 @@ public final class SslParameterSupport {
         IOException described = new SSLHandshakeException(message.toString());
         described.initCause(failure);
         return described;
+    }
+
+    // what a peer that cannot agree on a group or a protocol version answers with
+    private static boolean isNegotiationFailure(IOException failure) {
+        String message = failure.getMessage();
+        if (!(failure instanceof SSLException) || message == null) {
+            return false;
+        }
+        return message.contains("terminated the handshake")
+            || NEGOTIATION_ALERTS.stream().anyMatch(alert -> message.contains("Received fatal alert: " + alert));
     }
 
     static String[] postQuantumNamedGroups(String configured) {
