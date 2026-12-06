@@ -16,13 +16,16 @@
  */
 package org.apache.activemq.transport.tcp;
 
+import java.io.IOException;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.Objects;
 
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLParameters;
 
 /**
@@ -51,6 +54,9 @@ public final class SslParameterSupport {
         postQuantumNamedGroups(System.getProperty(POST_QUANTUM_NAMED_GROUPS_PROPERTY));
 
     private static final String TLS_1_3 = "TLSv1.3";
+
+    // what the JDK says on the side that finds no shared group
+    private static final String NO_COMMON_NAMED_GROUP = "no common named group";
 
     // not in Java 17, which this module compiles for
     private static final MethodHandle SET_NAMED_GROUPS = find("setNamedGroups", MethodType.methodType(void.class, String[].class));
@@ -196,6 +202,45 @@ public final class SslParameterSupport {
                 + ", the enabled protocols are " + Arrays.toString(enabledProtocols));
         }
         return new String[] {TLS_1_3};
+    }
+
+    /** whether a handshake failed because the two sides share no named group, as reported by the side that found out */
+    public static boolean isNamedGroupMismatch(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            String message = cause.getMessage();
+            if (message != null && message.toLowerCase(Locale.ROOT).contains(NO_COMMON_NAMED_GROUP)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Adds the named group settings of a connection to its handshake failure. The
+     * alert a peer sends when no group is shared does not say so.
+     *
+     * @return the failure itself when the settings cannot have caused it
+     */
+    public static IOException handshakeFailure(IOException failure, String peer, String[] namedGroups, boolean requirePostQuantumKeyExchange) {
+        String[] groups = effectiveNamedGroups(namedGroups, requirePostQuantumKeyExchange);
+        boolean mismatch = isNamedGroupMismatch(failure);
+        if (groups == null && !mismatch) {
+            return failure;
+        }
+        StringBuilder message = new StringBuilder("TLS handshake with ").append(peer).append(" failed: ")
+            .append(failure.getMessage()).append(mismatch ? ". The peer offers none of the "
+                : requirePostQuantumKeyExchange ? ". The peer may not support " + TLS_1_3 + " or the " : ". The peer may not support the ");
+        if (groups != null) {
+            message.append("TLS named groups ").append(Arrays.toString(groups)).append(" of this connection");
+        } else {
+            message.append("default TLS named groups of ").append(runtime());
+        }
+        if (requirePostQuantumKeyExchange) {
+            message.append(" (requirePostQuantumKeyExchange)");
+        }
+        IOException described = new SSLHandshakeException(message.toString());
+        described.initCause(failure);
+        return described;
     }
 
     static String[] postQuantumNamedGroups(String configured) {

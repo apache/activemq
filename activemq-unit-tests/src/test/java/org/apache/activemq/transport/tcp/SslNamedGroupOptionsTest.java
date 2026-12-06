@@ -28,6 +28,7 @@ import java.lang.management.ManagementFactory;
 import java.net.ServerSocket;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import javax.management.JMX;
 import javax.management.ObjectName;
@@ -39,6 +40,10 @@ import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.TransportConnector;
 import org.apache.activemq.broker.jmx.BrokerMBeanSupport;
 import org.apache.activemq.broker.jmx.ConnectorViewMBean;
+import org.apache.activemq.util.DefaultTestAppender;
+import org.apache.activemq.util.Wait;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -191,7 +196,41 @@ public class SslNamedGroupOptionsTest {
 
         connect(tls12, "");
         connect(tls13, "&requirePostQuantumKeyExchange=true");
-        assertThrows(JMSException.class, () -> connect(tls12, "&requirePostQuantumKeyExchange=true"));
+        var thrown = assertThrows(JMSException.class, () -> connect(tls12, "&requirePostQuantumKeyExchange=true"));
+        assertTrue(thrown.getMessage(), thrown.getMessage().contains("TLS handshake with"));
+        assertTrue(thrown.getMessage(), thrown.getMessage().contains("The peer may not support TLSv1.3 or the TLS named groups"));
+    }
+
+    @Test(timeout = 60000)
+    public void namedGroupMismatchIsNamedOnBothSides() throws Exception {
+        assumeTrue(NAMED_GROUPS);
+        var refusals = new CopyOnWriteArrayList<String>();
+        var logger = (org.apache.logging.log4j.core.Logger) LogManager.getLogger(TransportConnector.class);
+        var appender = new DefaultTestAppender() {
+            @Override
+            public void append(LogEvent event) {
+                String message = event.getMessage().getFormattedMessage();
+                if (message.contains("refused the connection")) {
+                    refusals.add(message);
+                }
+            }
+        };
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            TransportConnector connector = broker.addConnector(transport
+                    + "://localhost:0?transport.namedGroups=secp256r1&transport.enabledProtocols=TLSv1.3");
+            broker.start();
+
+            var thrown = assertThrows(JMSException.class, () -> connect(connector, "&namedGroups=x25519"));
+            assertTrue(thrown.getMessage(), thrown.getMessage().contains("TLS handshake with"));
+            assertTrue(thrown.getMessage(), thrown.getMessage().contains("may not support the TLS named groups [x25519] of this connection"));
+
+            assertTrue("broker logs the mismatch", Wait.waitFor(() -> !refusals.isEmpty(), 10000, 10));
+            assertTrue(refusals.get(0), refusals.get(0).contains("the client offers none of the TLS named groups [secp256r1] of this connector"));
+        } finally {
+            logger.removeAppender(appender);
+        }
     }
 
     private void connect(TransportConnector connector, String options) throws Exception {

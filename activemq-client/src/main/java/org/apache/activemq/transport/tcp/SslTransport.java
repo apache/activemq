@@ -164,6 +164,35 @@ public class SslTransport extends TcpTransport {
         super(format, socket, initBuffer);
     }
 
+    @Override
+    protected void initializeStreams() throws Exception {
+        super.initializeStreams();
+        handshake();
+    }
+
+    // done here and not left to the first read or write, where the thread that
+    // reports the failure only sees that the connection has closed
+    private void handshake() throws IOException {
+        if (initBuffer != null) {
+            // an auto transport has done the handshake to detect the protocol
+            return;
+        }
+        // counted as a write, so soWriteTimeout covers a peer that never answers (AMQ-9569)
+        final TcpBufferedOutputStream out = buffOut instanceof TcpBufferedOutputStream ? (TcpBufferedOutputStream) buffOut : null;
+        try {
+            if (out != null) {
+                out.setWriting(true);
+            }
+            ((SSLSocket) socket).startHandshake();
+        } catch (IOException e) {
+            throw SslParameterSupport.handshakeFailure(e, getRemoteAddress(), namedGroups, requirePostQuantumKeyExchange);
+        } finally {
+            if (out != null) {
+                out.setWriting(false);
+            }
+        }
+    }
+
     /**
      * Overriding in order to add the client's certificates to ConnectionInfo
      * Commmands.

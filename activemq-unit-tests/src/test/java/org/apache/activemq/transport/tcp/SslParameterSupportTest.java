@@ -20,13 +20,17 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import java.io.EOFException;
 import java.util.Arrays;
 
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLProtocolException;
 
 import org.junit.Test;
 
@@ -188,6 +192,34 @@ public class SslParameterSupportTest {
         var thrown = assertThrows(IllegalStateException.class,
                 () -> SslParameterSupport.postQuantumProtocols(new String[] {"TLSv1.2"}));
         assertTrue(thrown.getMessage(), thrown.getMessage().contains("[TLSv1.2]"));
+    }
+
+    @Test
+    public void handshakeFailureNamesTheGroupsOfTheConnection() {
+        var alert = new SSLHandshakeException("Received fatal alert: handshake_failure");
+        assertSame(alert, SslParameterSupport.handshakeFailure(alert, "ssl://broker:61617", null, false));
+
+        var limited = SslParameterSupport.handshakeFailure(alert, "ssl://broker:61617", new String[] {"x25519"}, false);
+        assertSame(alert, limited.getCause());
+        assertEquals("TLS handshake with ssl://broker:61617 failed: Received fatal alert: handshake_failure. "
+            + "The peer may not support the TLS named groups [x25519] of this connection", limited.getMessage());
+
+        var required = SslParameterSupport.handshakeFailure(new EOFException("closed"), "ssl://broker:61617", null, true);
+        assertTrue(required.getMessage(), required.getMessage().contains("may not support TLSv1.3 or the TLS named groups [X25519MLKEM768, "));
+        assertTrue(required.getMessage(), required.getMessage().endsWith("of this connection (requirePostQuantumKeyExchange)"));
+    }
+
+    @Test
+    public void namedGroupMismatchFoundLocallyIsStatedAsFact() {
+        var local = new SSLProtocolException("(unexpected_message) No common named group");
+        assertTrue(SslParameterSupport.isNamedGroupMismatch(new IllegalStateException("Could not start", local)));
+        assertFalse(SslParameterSupport.isNamedGroupMismatch(new SSLHandshakeException("Received fatal alert: handshake_failure")));
+        assertFalse(SslParameterSupport.isNamedGroupMismatch(null));
+
+        var defaults = SslParameterSupport.handshakeFailure(local, "tcp://client:5000", null, false);
+        assertTrue(defaults.getMessage(), defaults.getMessage().contains("The peer offers none of the default TLS named groups of Java "));
+        var limited = SslParameterSupport.handshakeFailure(local, "tcp://client:5000", new String[] {"secp256r1"}, false);
+        assertTrue(limited.getMessage(), limited.getMessage().contains("The peer offers none of the TLS named groups [secp256r1] of this connection"));
     }
 
     @Test

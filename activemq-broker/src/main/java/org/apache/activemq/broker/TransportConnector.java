@@ -271,6 +271,13 @@ public class TransportConnector implements Connector, BrokerServiceAware {
             private void onAcceptError(Exception error, String remoteHost) {
                 if (brokerService != null && brokerService.isStopping()) {
                     LOG.info("Could not accept connection during shutdown {} : {} ({})", (remoteHost == null ? "" : "from " + remoteHost), error.getLocalizedMessage(),  ExceptionUtils.getRootCause(error).getMessage());
+                } else if (SslParameterSupport.isNamedGroupMismatch(error)) {
+                    String[] groups = SslParameterSupport.effectiveNamedGroups(getNamedGroups(), isRequirePostQuantumKeyExchange());
+                    LOG.warn("Connector {} refused the connection {}: the client offers none of the {}", getName(),
+                            (remoteHost == null ? "" : "from " + remoteHost),
+                            groups != null ? "TLS named groups " + Arrays.toString(groups) + " of this connector"
+                                    : "default TLS named groups of Java " + Runtime.version());
+                    LOG.debug("Reason: {}", error.getMessage(), error);
                 } else {
                     LOG.warn("Could not accept connection {}: {} ({})", (remoteHost == null ? "" : "from " + remoteHost), error.getMessage(), ExceptionUtils.getRootCause(error).getMessage());
                     LOG.debug("Reason: {}", error.getMessage(), error);
