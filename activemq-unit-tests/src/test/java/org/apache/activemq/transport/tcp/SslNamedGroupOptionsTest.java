@@ -25,6 +25,7 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
 import java.lang.management.ManagementFactory;
+import java.net.ServerSocket;
 import java.util.Arrays;
 import java.util.Collection;
 
@@ -167,6 +168,20 @@ public class SslNamedGroupOptionsTest {
     @Test
     public void requireAndNamedGroupsTogetherAreRefused() {
         assertRefused(transport + "://localhost:0?transport.requirePostQuantumKeyExchange=true&transport.namedGroups=x25519", "cannot both be set");
+    }
+
+    @Test
+    public void refusedConnectorReleasesItsPort() throws Exception {
+        int port;
+        try (var free = new ServerSocket(0)) {
+            port = free.getLocalPort();
+        }
+        String uri = transport + "://localhost:" + port;
+        assertRefused(uri + "?transport.requirePostQuantumKeyExchange=true&transport.namedGroups=x25519", "cannot both be set");
+
+        assertNotNull(broker.addConnector(uri));
+        broker.start();
+        assertTrue(broker.isStarted());
     }
 
     private void assertRefused(String uri, String expectedText) {
