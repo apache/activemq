@@ -321,10 +321,10 @@ public class TransportConnector implements Connector, BrokerServiceAware {
         return Boolean.parseBoolean(transportOption("requirePostQuantumKeyExchange"));
     }
 
-    /** a transport.* option as written on the connector URI, or null when absent */
+    /** a transport.* option as written on the URI of an SSL connector, or null when absent */
     private String transportOption(String name) {
         URI uri = getUri();
-        if (uri == null) {
+        if (uri == null || !isSsl()) {
             return null;
         }
         try {

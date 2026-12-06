@@ -140,6 +140,22 @@ public class SslNamedGroupOptionsTest {
         }
     }
 
+    @Test
+    public void jmxShowsNothingForAConnectorThatIsNotSsl() throws Exception {
+        broker.setUseJmx(true);
+        broker.getManagementContext().setCreateConnector(false);
+        String plainTransport = transport.replace("+ssl", "").replace("ssl", "tcp");
+        TransportConnector plain = broker.addConnector(plainTransport
+                + "://localhost:0?transport.requirePostQuantumKeyExchange=true&transport.namedGroups=x25519&transport.signatureSchemes=ed25519");
+        broker.start();
+
+        ConnectorViewMBean view = view(plain);
+        assertFalse(view.isSsl());
+        assertNull(view.getNamedGroups());
+        assertNull(view.getSignatureSchemes());
+        assertFalse(view.isRequirePostQuantumKeyExchange());
+    }
+
     private ConnectorViewMBean view(TransportConnector connector) throws Exception {
         ObjectName name = BrokerMBeanSupport.createConnectorName(broker.getBrokerObjectName().toString(), "clientConnectors", connector.getName());
         return JMX.newMBeanProxy(ManagementFactory.getPlatformMBeanServer(), name, ConnectorViewMBean.class);
