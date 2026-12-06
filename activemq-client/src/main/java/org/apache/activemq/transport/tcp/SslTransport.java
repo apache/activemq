@@ -122,7 +122,7 @@ public class SslTransport extends TcpTransport {
             }
         }
 
-        // sets enabledProtocols when given, which requirePostQuantumKeyExchange then narrows
+        // sets enabledProtocols when given, which a post-quantum only setting then narrows
         super.initialiseSocket(sock);
 
         // Lets try to configure the SSL SNI field.  Handy in case your using
@@ -222,7 +222,12 @@ public class SslTransport extends TcpTransport {
 
     /**
      * TLS named groups (key exchange algorithms) to offer, in preference order,
-     * for example {@code X25519MLKEM768,x25519}. Not available on Java 17.
+     * for example {@code X25519MLKEM768,x25519}. A list of only post-quantum groups
+     * limits the connection to TLS 1.3. Not available on Java 17.
+     *
+     * <p>Inside a composite URI such as {@code failover:(...)} or {@code static:(...)}
+     * a comma separates the URIs, so write the list as {@code X25519MLKEM768%2Cx25519}
+     * or, for failover, set it once with {@code nested.namedGroups}.
      */
     public void setNamedGroups(String[] namedGroups) {
         this.namedGroups = namedGroups;

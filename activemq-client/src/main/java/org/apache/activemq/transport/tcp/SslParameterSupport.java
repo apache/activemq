@@ -139,7 +139,7 @@ public final class SslParameterSupport {
      * @return true when the parameters were changed
      * @throws IllegalArgumentException when requirePostQuantumKeyExchange and namedGroups are both set
      * @throws IllegalStateException when this JDK cannot honour a request, namedGroups lists only
-     *         post-quantum groups this JDK does not offer, or requirePostQuantumKeyExchange is set and
+     *         post-quantum groups this JDK does not offer, or only post-quantum groups are left and
      *         the parameters do not allow TLSv1.3
      */
     public static boolean apply(SSLParameters parameters, String[] namedGroups, String[] signatureSchemes, boolean requirePostQuantumKeyExchange) {
@@ -151,15 +151,13 @@ public final class SslParameterSupport {
                     + Arrays.toString(POST_QUANTUM_NAMED_GROUPS) + ", " + runtime() + " does not" + namedGroupsProperty());
         }
         boolean changed = false;
-        if (requirePostQuantumKeyExchange) {
-            parameters.setProtocols(postQuantumProtocols(parameters.getProtocols()));
-        }
         String[] groups = effectiveNamedGroups(namedGroups, requirePostQuantumKeyExchange);
         if (groups != null) {
             if (!requirePostQuantumKeyExchange && unavailablePostQuantumGroups(groups).length == groups.length) {
                 throw new IllegalStateException("namedGroups " + Arrays.toString(groups) + " are all post-quantum groups, "
                     + runtime() + " does not offer them" + namedGroupsProperty());
             }
+            parameters.setProtocols(protocols(parameters.getProtocols(), namedGroups, requirePostQuantumKeyExchange));
             set(SET_NAMED_GROUPS, "namedGroups", parameters, groups);
             changed = true;
         }
@@ -194,17 +192,32 @@ public final class SslParameterSupport {
         return trimmed.length > 0 ? trimmed : null;
     }
 
+    /** whether the settings leave only post-quantum groups, by the switch or by a list made of nothing else */
+    public static boolean isPostQuantumOnly(String[] namedGroups, boolean requirePostQuantumKeyExchange) {
+        if (requirePostQuantumKeyExchange) {
+            return true;
+        }
+        String[] groups = trim(namedGroups);
+        return groups != null && Arrays.stream(groups).allMatch(SslParameterSupport::isPostQuantumGroup);
+    }
+
     /**
-     * The protocols left when post-quantum key exchange is required. The hybrid groups
-     * exist in TLSv1.3 only, an earlier protocol would use a classical key exchange.
+     * The protocols to enable with these settings. The hybrid groups exist in TLSv1.3
+     * only and an earlier protocol would use a classical key exchange, so when only
+     * post-quantum groups are left TLSv1.3 is the one protocol.
      *
      * @param enabledProtocols the protocols enabled so far, or null for the JDK default
-     * @throws IllegalStateException when TLSv1.3 is not among them
+     * @return enabledProtocols as given when a classical group is allowed
+     * @throws IllegalStateException when TLSv1.3 is needed and not among them
      */
-    public static String[] postQuantumProtocols(String[] enabledProtocols) {
+    public static String[] protocols(String[] enabledProtocols, String[] namedGroups, boolean requirePostQuantumKeyExchange) {
+        if (!isPostQuantumOnly(namedGroups, requirePostQuantumKeyExchange)) {
+            return enabledProtocols;
+        }
         if (enabledProtocols != null && !Arrays.asList(enabledProtocols).contains(TLS_1_3)) {
-            throw new IllegalStateException("requirePostQuantumKeyExchange needs " + TLS_1_3
-                + ", the enabled protocols are " + Arrays.toString(enabledProtocols));
+            throw new IllegalStateException((requirePostQuantumKeyExchange ? "requirePostQuantumKeyExchange needs "
+                : "namedGroups " + Arrays.toString(trim(namedGroups)) + " are all post-quantum groups and need ")
+                + TLS_1_3 + ", the enabled protocols are " + Arrays.toString(enabledProtocols));
         }
         return new String[] {TLS_1_3};
     }
@@ -235,7 +248,8 @@ public final class SslParameterSupport {
         }
         StringBuilder message = new StringBuilder("TLS handshake with ").append(peer).append(" failed: ")
             .append(failure.getMessage()).append(mismatch ? ". The peer offers none of the "
-                : requirePostQuantumKeyExchange ? ". The peer may not support " + TLS_1_3 + " or the " : ". The peer may not support the ");
+                : isPostQuantumOnly(namedGroups, requirePostQuantumKeyExchange) ? ". The peer may not support " + TLS_1_3 + " or the "
+                : ". The peer may not support the ");
         if (groups != null) {
             message.append("TLS named groups ").append(Arrays.toString(groups)).append(" of this connection");
         } else {

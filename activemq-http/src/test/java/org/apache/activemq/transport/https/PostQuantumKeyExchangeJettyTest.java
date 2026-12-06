@@ -115,6 +115,16 @@ public class PostQuantumKeyExchangeJettyTest {
     }
 
     @Test(timeout = 60000)
+    public void namedGroupsOfOnlyHybridGroupsRefuseTls12Clients() throws Exception {
+        TransportConnector connector = broker.addConnector(transport + "://127.0.0.1:0?transport.namedGroups=X25519MLKEM768");
+        broker.start();
+        broker.waitUntilStarted();
+
+        assertEquals("TLSv1.3", handshake(connector, null, null));
+        assertThrows(IOException.class, () -> handshake(connector, null, "TLSv1.2"));
+    }
+
+    @Test(timeout = 60000)
     public void defaultConnectorStillAcceptsClassicalClients() throws Exception {
         TransportConnector connector = broker.addConnector(transport + "://127.0.0.1:0");
         broker.start();

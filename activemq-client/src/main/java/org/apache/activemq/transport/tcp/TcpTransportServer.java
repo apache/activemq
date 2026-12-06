@@ -223,7 +223,7 @@ public class TcpTransportServer extends TransportServerThreadSupport implements 
             //on the Transport as well later
             IntrospectionSupport.setProperties(socket, transportOptions, false);
 
-            // after enabledProtocols is on the socket, requirePostQuantumKeyExchange narrows it
+            // after enabledProtocols is on the socket, a post-quantum only setting narrows it
             if (socket instanceof SSLServerSocket) {
                 configureNamedGroups(((SSLServerSocket) socket).getSSLParameters(), (SSLServerSocket) socket);
             } else if (isSslServer()) {

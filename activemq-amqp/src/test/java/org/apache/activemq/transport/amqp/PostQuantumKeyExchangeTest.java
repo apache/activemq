@@ -133,6 +133,22 @@ public class PostQuantumKeyExchangeTest {
     }
 
     @Test(timeout = 60000)
+    public void namedGroupsOfOnlyHybridGroupsRefuseTls12Clients() throws Exception {
+        TransportConnector connector = start("?transport.namedGroups=X25519MLKEM768&transport.enabledProtocols=TLSv1.2,TLSv1.3");
+
+        assertThrows(IOException.class, () -> handshake(connector, null, "TLSv1.2"));
+        assertEquals("TLSv1.3", handshake(connector, null, "TLSv1.3"));
+    }
+
+    @Test(timeout = 60000)
+    public void namedGroupsWithAClassicalGroupKeepTls12() throws Exception {
+        TransportConnector connector = start("?transport.namedGroups=X25519MLKEM768,x25519");
+
+        assertEquals("TLSv1.2", handshake(connector, null, "TLSv1.2"));
+        assertEquals("TLSv1.3", handshake(connector, HYBRID_ONLY));
+    }
+
+    @Test(timeout = 60000)
     public void defaultConnectorStillAcceptsClassicalClients() throws Exception {
         TransportConnector connector = start("");
 

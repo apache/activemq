@@ -102,7 +102,9 @@ public class SslParameterSupportTest {
         String[] postQuantumOnly = {"X25519MLKEM768", "SecP256r1MLKEM768"};
         String[] mixed = {"X25519MLKEM768", "x25519"};
         if (HYBRID_GROUP) {
-            assertTrue(SslParameterSupport.apply(new SSLParameters(), postQuantumOnly, null, false));
+            var parameters = new SSLParameters();
+            assertTrue(SslParameterSupport.apply(parameters, postQuantumOnly, null, false));
+            assertArrayEquals(new String[] {"TLSv1.3"}, parameters.getProtocols());
         } else {
             var thrown = assertThrows(IllegalStateException.class,
                     () -> SslParameterSupport.apply(new SSLParameters(), postQuantumOnly, null, false));
@@ -112,6 +114,7 @@ public class SslParameterSupportTest {
             var parameters = new SSLParameters();
             assertTrue(SslParameterSupport.apply(parameters, mixed, null, false));
             assertArrayEquals(mixed, read(parameters, "getNamedGroups"));
+            assertNull(parameters.getProtocols());
         }
     }
 
@@ -189,12 +192,31 @@ public class SslParameterSupportTest {
     }
 
     @Test
-    public void postQuantumProtocolsLeaveOnlyTls13() {
-        assertArrayEquals(new String[] {"TLSv1.3"}, SslParameterSupport.postQuantumProtocols(null));
-        assertArrayEquals(new String[] {"TLSv1.3"}, SslParameterSupport.postQuantumProtocols(new String[] {"TLSv1.2", "TLSv1.3"}));
-        var thrown = assertThrows(IllegalStateException.class,
-                () -> SslParameterSupport.postQuantumProtocols(new String[] {"TLSv1.2"}));
-        assertTrue(thrown.getMessage(), thrown.getMessage().contains("[TLSv1.2]"));
+    public void onlyPostQuantumGroupsLeaveOnlyTls13() {
+        String[] tls13 = {"TLSv1.3"};
+        String[] both = {"TLSv1.2", "TLSv1.3"};
+        String[] postQuantumOnly = {"X25519MLKEM768", " secp256r1mlkem768"};
+        assertArrayEquals(tls13, SslParameterSupport.protocols(null, null, true));
+        assertArrayEquals(tls13, SslParameterSupport.protocols(both, null, true));
+        assertArrayEquals(tls13, SslParameterSupport.protocols(null, postQuantumOnly, false));
+        assertArrayEquals(tls13, SslParameterSupport.protocols(both, postQuantumOnly, false));
+
+        var required = assertThrows(IllegalStateException.class,
+                () -> SslParameterSupport.protocols(new String[] {"TLSv1.2"}, null, true));
+        assertTrue(required.getMessage(), required.getMessage().contains("requirePostQuantumKeyExchange needs TLSv1.3"));
+        assertTrue(required.getMessage(), required.getMessage().contains("[TLSv1.2]"));
+        var listed = assertThrows(IllegalStateException.class,
+                () -> SslParameterSupport.protocols(new String[] {"TLSv1.2"}, postQuantumOnly, false));
+        assertTrue(listed.getMessage(), listed.getMessage().contains("are all post-quantum groups and need TLSv1.3"));
+    }
+
+    @Test
+    public void aClassicalGroupLeavesTheProtocolsAlone() {
+        String[] both = {"TLSv1.2", "TLSv1.3"};
+        assertNull(SslParameterSupport.protocols(null, null, false));
+        assertSame(both, SslParameterSupport.protocols(both, null, false));
+        assertSame(both, SslParameterSupport.protocols(both, new String[] {"X25519MLKEM768", "x25519"}, false));
+        assertNull(SslParameterSupport.protocols(null, new String[] {"x25519"}, false));
     }
 
     @Test

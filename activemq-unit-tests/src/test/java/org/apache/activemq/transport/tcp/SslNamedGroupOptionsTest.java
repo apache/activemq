@@ -202,6 +202,40 @@ public class SslNamedGroupOptionsTest {
     }
 
     @Test(timeout = 60000)
+    public void namedGroupsOfOnlyPostQuantumGroupsRefuseATls12Client() throws Exception {
+        assumeTrue(HYBRID_GROUP);
+        TransportConnector postQuantum = broker.addConnector(transport + "://localhost:0?transport.namedGroups=X25519MLKEM768");
+        TransportConnector fallback = broker.addConnector(transport + "://localhost:0?transport.namedGroups=X25519MLKEM768,x25519");
+        broker.start();
+
+        connect(postQuantum, "");
+        connect(fallback, "&socket.enabledProtocols=TLSv1.2");
+        assertThrows(JMSException.class, () -> connect(postQuantum, "&socket.enabledProtocols=TLSv1.2"));
+    }
+
+    @Test
+    public void namedGroupsOfOnlyPostQuantumGroupsNeedTls13() {
+        assumeTrue(HYBRID_GROUP);
+        assertRefused(transport + "://localhost:0?transport.namedGroups=X25519MLKEM768&transport.enabledProtocols=TLSv1.2",
+                "are all post-quantum groups and need TLSv1.3");
+    }
+
+    @Test(timeout = 60000)
+    public void namedGroupsKeepEveryEntryInsideAFailoverUri() throws Exception {
+        assumeTrue(NAMED_GROUPS);
+        TransportConnector connector = broker.addConnector(transport
+                + "://localhost:0?transport.namedGroups=secp256r1&transport.enabledProtocols=TLSv1.3");
+        broker.start();
+        String server = "ssl://localhost:" + connector.getConnectUri().getPort() + "?socket.verifyHostName=false";
+        String once = "startupMaxReconnectAttempts=1&maxReconnectAttempts=1";
+
+        // the broker takes the second entry only, so the connection needs the whole list
+        connect("failover:(" + server + "&namedGroups=x25519%2Csecp256r1)?" + once);
+        connect("failover:(" + server + ")?nested.namedGroups=x25519,secp256r1&" + once);
+        assertThrows(JMSException.class, () -> connect("failover:(" + server + "&namedGroups=x25519)?" + once));
+    }
+
+    @Test(timeout = 60000)
     public void namedGroupMismatchIsNamedOnBothSides() throws Exception {
         assumeTrue(NAMED_GROUPS);
         var refusals = new CopyOnWriteArrayList<String>();
@@ -237,8 +271,11 @@ public class SslNamedGroupOptionsTest {
     }
 
     private void connect(TransportConnector connector, String options) throws Exception {
-        var factory = new ActiveMQConnectionFactory(
-                "ssl://localhost:" + connector.getConnectUri().getPort() + "?socket.verifyHostName=false" + options);
+        connect("ssl://localhost:" + connector.getConnectUri().getPort() + "?socket.verifyHostName=false" + options);
+    }
+
+    private void connect(String uri) throws Exception {
+        var factory = new ActiveMQConnectionFactory(uri);
         try (var connection = factory.createConnection()) {
             connection.start();
         }

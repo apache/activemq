@@ -311,7 +311,8 @@ public class TransportConnector implements Connector, BrokerServiceAware {
         String[] effective = SslParameterSupport.effectiveNamedGroups(getNamedGroups(), requirePostQuantum);
         if (effective != null) {
             LOG.info("Connector {} TLS named groups {}{}", getName(), Arrays.toString(effective),
-                    requirePostQuantum ? " (post-quantum key exchange required)" : "");
+                    requirePostQuantum ? " (post-quantum key exchange required)"
+                    : SslParameterSupport.isPostQuantumOnly(getNamedGroups(), false) ? " (all post-quantum, TLSv1.3 only)" : "");
         }
         String[] ignored = SslParameterSupport.unavailablePostQuantumGroups(getNamedGroups());
         if (ignored.length > 0) {
