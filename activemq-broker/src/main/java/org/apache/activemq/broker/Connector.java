@@ -118,6 +118,27 @@ public interface Connector extends Service {
     public int getConnectionCount();
 
     /**
+     * @return the TLS named groups this connector offers, in preference order, or null for the JDK default
+     */
+    default String[] getNamedGroups() {
+        return null;
+    }
+
+    /**
+     * @return the TLS signature schemes this connector offers, in preference order, or null for the JDK default
+     */
+    default String[] getSignatureSchemes() {
+        return null;
+    }
+
+    /**
+     * @return true when the connector offers only the post-quantum hybrid key exchange groups
+     */
+    default boolean isRequirePostQuantumKeyExchange() {
+        return false;
+    }
+
+    /**
      * @return connector name
      */
     public String getName();
