@@ -127,14 +127,11 @@ public class TopicRegion extends AbstractRegion {
             SubscriptionKey key = new SubscriptionKey(clientId, subscriptionName);
             DurableTopicSubscription sub = durableSubscriptions.get(key);
             if (sub != null) {
-                // throw this exception only if link stealing is off
-                if (!context.isAllowLinkStealing() && sub.isActive()) {
-                    throw new JMSException("Durable consumer is in use for client: " + clientId +
-                                           " and subscriptionName: " + subscriptionName);
-                }
-                // Has the selector changed??
+                checkDurableConsumerInUse(context, sub, key);
                 if (hasDurableSubChanged(info, sub.getConsumerInfo())) {
-                    // Remove the consumer first then add it.
+                    // Recreate the subscription instead of handing off this instance. Stale cleanup
+                    // can only deactivate the old instance, so no lifecycle lock is needed here.
+                    // Keep it out of destination deletion, which holds the destinations read lock.
                     durableSubscriptions.remove(key);
                     destinationsLock.readLock().lock();
                     try {
@@ -152,26 +149,37 @@ public class TopicRegion extends AbstractRegion {
                     super.addConsumer(context, info);
                     sub = durableSubscriptions.get(key);
                 } else {
-                    // Change the consumer id key of the durable sub.
-                    if (sub.getConsumerInfo().getConsumerId() != null) {
-                        subscriptions.remove(sub.getConsumerInfo().getConsumerId());
+                    // Reuse the same subscription. Hold the guard through activation so stale
+                    // disconnect cleanup cannot overlap the handoff. Take it without destinationsLock:
+                    // activation and cleanup can wait for dispatch, which may need to create a topic.
+                    synchronized (sub.lifecycleLock) {
+                        if (durableSubscriptions.get(key) != sub) {
+                            throw new JMSException("Durable subscription changed during reattach: " + key);
+                        }
+                        checkDurableConsumerInUse(context, sub, key);
+                        // Change the consumer id key of the durable sub.
+                        if (sub.getConsumerInfo().getConsumerId() != null) {
+                            subscriptions.remove(sub.getConsumerInfo().getConsumerId());
+                        }
+                        // set the info and context to the new ones.
+                        // this is set in the activate() call below, but
+                        // that call is a NOP if it is already active.
+                        // hence need to set here and deactivate it first
+                        if ((sub.context != context) || (sub.info != info)) {
+                            sub.info = info;
+                            sub.context = context;
+                            sub.deactivate(keepDurableSubsActive, info.getLastDeliveredSequenceId());
+                        }
+                        //If NoLocal we need to update the NoLocal selector with the new connectionId
+                        //Simply setting the selector with the current one will trigger a
+                        //refresh of of the connectionId for the NoLocal expression
+                        if (info.isNoLocal()) {
+                            sub.setSelector(sub.getSelector());
+                        }
+                        subscriptions.put(info.getConsumerId(), sub);
+                        sub.activate(usageManager, context, info, broker);
+                        return sub;
                     }
-                    // set the info and context to the new ones.
-                    // this is set in the activate() call below, but
-                    // that call is a NOP if it is already active.
-                    // hence need to set here and deactivate it first
-                    if ((sub.context != context) || (sub.info != info)) {
-                        sub.info = info;
-                        sub.context = context;
-                        sub.deactivate(keepDurableSubsActive, info.getLastDeliveredSequenceId());
-                    }
-                    //If NoLocal we need to update the NoLocal selector with the new connectionId
-                    //Simply setting the selector with the current one will trigger a
-                    //refresh of of the connectionId for the NoLocal expression
-                    if (info.isNoLocal()) {
-                        sub.setSelector(sub.getSelector());
-                    }
-                    subscriptions.put(info.getConsumerId(), sub);
                 }
             } else {
                 super.addConsumer(context, info);
@@ -189,17 +197,26 @@ public class TopicRegion extends AbstractRegion {
         }
     }
 
+    private void checkDurableConsumerInUse(ConnectionContext context, DurableTopicSubscription sub,
+            SubscriptionKey key) throws JMSException {
+        // throw this exception only if link stealing is off
+        if (!context.isAllowLinkStealing() && sub.isActive()) {
+            throw new JMSException("Durable consumer is in use for client: " + key.getClientId() +
+                                   " and subscriptionName: " + key.getSubscriptionName());
+        }
+    }
+
     @Override
     public void removeConsumer(ConnectionContext context, ConsumerInfo info) throws Exception {
         if (info.isDurable()) {
             SubscriptionKey key = new SubscriptionKey(context.getClientId(), info.getSubscriptionName());
             DurableTopicSubscription sub = durableSubscriptions.get(key);
             if (sub != null) {
-                // deactivate only if given context is same
-                // as what is in the sub. otherwise, during linksteal
-                // sub will get new context, but will be removed here
-                if (sub.getContext() == context) {
-                    sub.deactivate(keepDurableSubsActive, info.getLastDeliveredSequenceId());
+                synchronized (sub.lifecycleLock) {
+                    // Check ownership and deactivate together so a stale close cannot stop the replacement.
+                    if (sub.getContext() == context && info.getConsumerId().equals(sub.getConsumerInfo().getConsumerId())) {
+                        sub.deactivate(keepDurableSubsActive, info.getLastDeliveredSequenceId());
+                    }
                 }
             }
         } else {
