@@ -206,16 +206,6 @@
       <artifactId>jmdns</artifactId>
       <optional>true</optional>
     </dependency>
-    <dependency>
-      <groupId>org.jasypt</groupId>
-      <artifactId>jasypt</artifactId>
-    </dependency>
-    <dependency>
-      <groupId>org.jasypt</groupId>
-      <artifactId>jasypt-spring4</artifactId>
-      <version>${jasypt-version}</version>
-      <optional>true</optional>
-    </dependency>
     <!-- database testing -->
     <dependency>
       <groupId>commons-collections</groupId>
@@ -665,8 +655,6 @@
                 <!-- m2 tests failing since move from assembly  -->
                 <exclude>**/QueueConsumerCloseAndReconnectTest.*</exclude>
                 <exclude>**/TwoBrokerMulticastQueueTest.*</exclude>
-                <!-- This test only works on machines which have ssh propertly configured -->
-                <exclude>**/SSHTunnelNetworkReconnectTest.*</exclude>
                 <!-- http://issues.apache.org/activemq/browse/AMQ-1027 -->
                 <exclude>**/FailoverConsumerTest.*</exclude>
                 <exclude>**/NioQueueSubscriptionTest.*/</exclude>
