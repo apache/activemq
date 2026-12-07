@@ -29,6 +29,10 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLParameters;
+import javax.net.ssl.TrustManager;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Applies the TLS key exchange and signature settings of the ssl transports
@@ -47,6 +51,8 @@ import javax.net.ssl.SSLParameters;
  */
 public final class SslParameterSupport {
 
+    private static final Logger LOG = LoggerFactory.getLogger(SslParameterSupport.class);
+
     public static final String POST_QUANTUM_NAMED_GROUPS_PROPERTY = "org.apache.activemq.ssl.PostQuantumNamedGroups";
 
     /** the hybrid key exchange groups of JEP 527, in preference order */
@@ -60,8 +66,11 @@ public final class SslParameterSupport {
     // what the JDK says on the side that finds no shared group
     private static final String NO_COMMON_NAMED_GROUP = "no common named group";
 
+    // the alert of a JDK peer that finds no shared group
+    private static final String NAMED_GROUP_ALERT = "unexpected_message";
+
     private static final List<String> NEGOTIATION_ALERTS =
-        List.of("handshake_failure", "unexpected_message", "protocol_version", "insufficient_security");
+        List.of("handshake_failure", NAMED_GROUP_ALERT, "protocol_version", "insufficient_security");
 
     // not in Java 17, which this module compiles for
     private static final MethodHandle SET_NAMED_GROUPS = find("setNamedGroups", MethodType.methodType(void.class, String[].class));
@@ -82,9 +91,11 @@ public final class SslParameterSupport {
             }
             try {
                 SSLContext probe = SSLContext.getInstance("TLS");
-                probe.init(null, null, null);
+                // no trust managers, so the default trust store is not read for this
+                probe.init(null, new TrustManager[0], null);
                 return offersAny((String[]) GET_NAMED_GROUPS.invokeExact(probe.getSupportedSSLParameters()), POST_QUANTUM_NAMED_GROUPS);
             } catch (Throwable e) {
+                LOG.debug("Could not read the TLS named groups of {}, post-quantum key exchange is taken as not available", runtime(), e);
                 return false;
             }
         }
@@ -235,8 +246,9 @@ public final class SslParameterSupport {
 
     /**
      * Adds what may explain the handshake failure of a connecting side: its named
-     * group settings, or with none of them a JDK without the post-quantum groups.
-     * The alert a peer sends when no group is shared does not say so.
+     * group settings, or with none of them a JDK without the post-quantum groups
+     * when the alert is the one a peer sends for no shared group. That alert does
+     * not say so.
      *
      * @return the failure itself when neither can have caused it, such as a
      *         certificate that is not trusted, a socket error or a peer that only
@@ -256,7 +268,7 @@ public final class SslParameterSupport {
             if (requirePostQuantumKeyExchange) {
                 message.append(" (requirePostQuantumKeyExchange)");
             }
-        } else if (!HybridGroups.SUPPORTED) {
+        } else if (isAlert(failure, List.of(NAMED_GROUP_ALERT)) && !HybridGroups.SUPPORTED) {
             message.append(". The peer may require post-quantum key exchange, which ").append(runtime())
                 .append(" does not offer").append(namedGroupsProperty());
         } else {
@@ -269,11 +281,15 @@ public final class SslParameterSupport {
 
     // what a peer that cannot agree on a group or a protocol version answers with
     private static boolean isNegotiationFailure(IOException failure) {
+        return isAlert(failure, NEGOTIATION_ALERTS);
+    }
+
+    private static boolean isAlert(IOException failure, List<String> alerts) {
         String message = failure.getMessage();
         if (!(failure instanceof SSLException) || message == null) {
             return false;
         }
-        return NEGOTIATION_ALERTS.stream().anyMatch(alert -> message.contains("Received fatal alert: " + alert));
+        return alerts.stream().anyMatch(alert -> message.contains("Received fatal alert: " + alert));
     }
 
     static String[] postQuantumNamedGroups(String configured) {

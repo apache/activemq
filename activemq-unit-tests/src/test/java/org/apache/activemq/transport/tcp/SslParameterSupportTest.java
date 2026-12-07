@@ -246,6 +246,12 @@ public class SslParameterSupportTest {
                 "TLS handshake with ssl://broker:61617 failed: (unexpected_message) Received fatal alert: unexpected_message. "
                 + "The peer may require post-quantum key exchange, which Java " + Runtime.version() + " does not offer"));
         }
+
+        // other alerts have too many causes to point at the key exchange
+        var version = new SSLHandshakeException("(protocol_version) Received fatal alert: protocol_version");
+        assertSame(version, SslParameterSupport.handshakeFailure(version, "ssl://broker:61617", null, false));
+        var suites = new SSLHandshakeException("Received fatal alert: handshake_failure");
+        assertSame(suites, SslParameterSupport.handshakeFailure(suites, "ssl://broker:61617", null, false));
     }
 
     @Test

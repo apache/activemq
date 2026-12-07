@@ -24,13 +24,20 @@ import java.io.IOException;
 import java.lang.reflect.Method;
 import java.net.URI;
 import java.security.KeyStore;
+import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
 
+import javax.net.ssl.KeyManager;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLContextSpi;
+import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLServerSocketFactory;
+import javax.net.ssl.SSLSessionContext;
 import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
@@ -60,6 +67,62 @@ public final class SslTestSupport {
         TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
         tmf.init(keyStore);
         return new DefaultSslContext(kmf.getKeyManagers(), tmf.getTrustManagers(), null);
+    }
+
+    /**
+     * A context whose engines start with TLSv1.2 only, as a JVM run with
+     * {@code -Djdk.tls.server.protocols=TLSv1.2} gives. Its server sockets are
+     * left alone, so this is for the transports that build an engine per connection.
+     */
+    public static SslContext sslContextWithoutTls13(String keystoreName) throws Exception {
+        SSLContext delegate = sslContext(keystoreName).getSSLContext();
+        SSLContext limited = new SSLContext(new SSLContextSpi() {
+            @Override
+            protected void engineInit(KeyManager[] km, TrustManager[] tm, SecureRandom random) {
+            }
+
+            @Override
+            protected SSLSocketFactory engineGetSocketFactory() {
+                return delegate.getSocketFactory();
+            }
+
+            @Override
+            protected SSLServerSocketFactory engineGetServerSocketFactory() {
+                return delegate.getServerSocketFactory();
+            }
+
+            @Override
+            protected SSLEngine engineCreateSSLEngine() {
+                return tls12(delegate.createSSLEngine());
+            }
+
+            @Override
+            protected SSLEngine engineCreateSSLEngine(String host, int port) {
+                return tls12(delegate.createSSLEngine(host, port));
+            }
+
+            @Override
+            protected SSLSessionContext engineGetServerSessionContext() {
+                return delegate.getServerSessionContext();
+            }
+
+            @Override
+            protected SSLSessionContext engineGetClientSessionContext() {
+                return delegate.getClientSessionContext();
+            }
+
+            private SSLEngine tls12(SSLEngine engine) {
+                engine.setEnabledProtocols(new String[] {"TLSv1.2"});
+                return engine;
+            }
+        }, delegate.getProvider(), delegate.getProtocol()) {
+        };
+        return new SslContext() {
+            @Override
+            public SSLContext getSSLContext() {
+                return limited;
+            }
+        };
     }
 
     /**

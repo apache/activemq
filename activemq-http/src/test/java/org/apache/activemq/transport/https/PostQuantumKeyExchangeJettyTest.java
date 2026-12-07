@@ -18,6 +18,7 @@ package org.apache.activemq.transport.https;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeNoException;
 import static org.junit.Assume.assumeTrue;
 
@@ -87,13 +88,18 @@ public class PostQuantumKeyExchangeJettyTest {
         broker.setPersistent(false);
         broker.setUseJmx(false);
         broker.setAdvisorySupport(false);
+        broker.setSslContext(sslContext("TLS"));
+    }
+
+    private static SpringSslContext sslContext(String protocol) throws Exception {
         SpringSslContext context = new SpringSslContext();
+        context.setProtocol(protocol);
         context.setKeyStore("src/test/resources/server.keystore");
         context.setKeyStoreKeyPassword("password");
         context.setTrustStore("src/test/resources/client.keystore");
         context.setTrustStorePassword("password");
         context.afterPropertiesSet();
-        broker.setSslContext(context);
+        return context;
     }
 
     @After
@@ -122,6 +128,19 @@ public class PostQuantumKeyExchangeJettyTest {
 
         assertEquals("TLSv1.3", handshake(connector, null, null));
         assertThrows(IOException.class, () -> handshake(connector, null, "TLSv1.2"));
+    }
+
+    @Test(timeout = 60000)
+    public void sslContextWithoutTls13StopsTheConnector() throws Exception {
+        broker.setSslContext(sslContext("TLSv1.2"));
+        broker.addConnector(transport + "://127.0.0.1:0?transport.requirePostQuantumKeyExchange=true");
+
+        Exception thrown = assertThrows(Exception.class, () -> broker.start());
+        String messages = "";
+        for (Throwable t = thrown; t != null; t = t.getCause()) {
+            messages += t.getMessage() + " | ";
+        }
+        assertTrue(messages, messages.contains("needs TLSv1.3"));
     }
 
     @Test(timeout = 60000)

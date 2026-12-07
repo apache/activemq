@@ -31,6 +31,7 @@ import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
+import java.security.GeneralSecurityException;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Set;
@@ -225,15 +226,19 @@ public class TcpTransportServer extends TransportServerThreadSupport implements 
 
             // after enabledProtocols is on the socket, a post-quantum only setting narrows it
             if (socket instanceof SSLServerSocket) {
-                configureNamedGroups(((SSLServerSocket) socket).getSSLParameters(), (SSLServerSocket) socket);
+                configureNamedGroups((SSLServerSocket) socket);
             } else if (isSslServer()) {
-                // nio+ssl listens on a plain socket and builds an engine per connection;
-                // still refuse a setting this JDK cannot honour before the connector starts
-                SSLParameters sslParams = new SSLParameters();
-                sslParams.setProtocols(StringArrayConverter.convertToStringArray(transportOptions.get("enabledProtocols")));
-                configureNamedGroups(sslParams, null);
+                configureNamedGroups(null);
             }
         }
+    }
+
+    /**
+     * The TLS parameters an accepted connection starts from, for a server that
+     * listens on a plain socket and builds an engine per connection.
+     */
+    protected SSLParameters engineSslParameters() throws GeneralSecurityException {
+        return new SSLParameters();
     }
 
     /**
@@ -242,16 +247,29 @@ public class TcpTransportServer extends TransportServerThreadSupport implements 
      * auto transports that handshake during protocol detection. The options stay in
      * the map so the accepted transports apply them again (AMQ-6599). A setting this
      * JDK cannot honour stops the connector from starting, like a bad cipher suite.
+     *
+     * @param socket the server socket, or null when each connection gets its own engine
      */
-    private void configureNamedGroups(SSLParameters sslParams, SSLServerSocket socket) throws SocketException {
+    private void configureNamedGroups(SSLServerSocket socket) throws SocketException {
         String[] namedGroups = StringArrayConverter.convertToStringArray(transportOptions.get("namedGroups"));
         String[] signatureSchemes = StringArrayConverter.convertToStringArray(transportOptions.get("signatureSchemes"));
         boolean requirePostQuantum = Boolean.parseBoolean(String.valueOf(transportOptions.get("requirePostQuantumKeyExchange")));
+        if (!SslParameterSupport.isRequested(namedGroups, signatureSchemes, requirePostQuantum)) {
+            return;
+        }
         try {
-            if (SslParameterSupport.apply(sslParams, namedGroups, signatureSchemes, requirePostQuantum) && socket != null) {
-                socket.setSSLParameters(sslParams);
+            if (socket != null) {
+                SSLParameters sslParams = socket.getSSLParameters();
+                if (SslParameterSupport.apply(sslParams, namedGroups, signatureSchemes, requirePostQuantum)) {
+                    socket.setSSLParameters(sslParams);
+                }
+            } else {
+                // the two steps an accepted connection takes, on what its engine starts from
+                SslParameterSupport.apply(engineSslParameters(), namedGroups, signatureSchemes, requirePostQuantum);
+                SslParameterSupport.protocols(StringArrayConverter.convertToStringArray(transportOptions.get("enabledProtocols")),
+                        namedGroups, requirePostQuantum);
             }
-        } catch (IllegalStateException | IllegalArgumentException e) {
+        } catch (IllegalStateException | IllegalArgumentException | GeneralSecurityException e) {
             throw new SocketException("Invalid transport options: " + e.getMessage());
         }
     }

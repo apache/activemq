@@ -5,6 +5,7 @@ import java.net.Socket;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.ByteBuffer;
+import java.security.GeneralSecurityException;
 import java.util.HashMap;
 import java.util.Set;
 import java.util.concurrent.Future;
@@ -12,6 +13,7 @@ import java.util.concurrent.Future;
 import javax.net.ServerSocketFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLParameters;
 
 import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.BrokerServiceAware;
@@ -83,6 +85,11 @@ public class AutoNIOSSLTransportServer extends AutoTcpTransportServer {
     @Override
     public boolean isSslServer() {
         return true;
+    }
+
+    @Override
+    protected SSLParameters engineSslParameters() throws GeneralSecurityException {
+        return (context != null ? context : SSLContext.getDefault()).createSSLEngine().getSSLParameters();
     }
 
     public boolean isNeedClientAuth() {

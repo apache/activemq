@@ -21,6 +21,7 @@ import static org.apache.activemq.transport.amqp.SslTestSupport.addConnector;
 import static org.apache.activemq.transport.amqp.SslTestSupport.handshake;
 import static org.apache.activemq.transport.amqp.SslTestSupport.hybridKeyExchangeOffered;
 import static org.apache.activemq.transport.amqp.SslTestSupport.sslContext;
+import static org.apache.activemq.transport.amqp.SslTestSupport.sslContextWithoutTls13;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -121,6 +122,24 @@ public class PostQuantumKeyExchangeTest {
     public void requiredPostQuantumKeyExchangeWithoutTls13StopsTheConnector() throws Exception {
         addConnector(broker, transport + "://localhost:0?transport.requirePostQuantumKeyExchange=true&transport.enabledProtocols=TLSv1.2", sslContext(KEYSTORE));
         assertStartFails("needs TLSv1.3");
+    }
+
+    @Test(timeout = 60000)
+    public void enginesWithoutTls13StopTheConnector() throws Exception {
+        assumeTrue(transport.contains("nio"));
+        addConnector(broker, transport + "://localhost:0?transport.requirePostQuantumKeyExchange=true", sslContextWithoutTls13(KEYSTORE));
+        assertStartFails("needs TLSv1.3");
+    }
+
+    @Test(timeout = 60000)
+    public void enginesWithoutTls13StillServeAClassicalConnector() throws Exception {
+        assumeTrue(transport.contains("nio"));
+        TransportConnector connector = addConnector(broker, transport + "://localhost:0?transport.namedGroups=x25519,secp256r1",
+                sslContextWithoutTls13(KEYSTORE));
+        broker.start();
+        broker.waitUntilStarted();
+
+        assertEquals("TLSv1.2", handshake(connector, null));
     }
 
     @Test(timeout = 60000)
