@@ -271,6 +271,9 @@ public class BrokerService implements Service {
     private final List<Runnable> preShutdownHooks = new CopyOnWriteArrayList<>();
 
     private int maxUncommittedCount = DEFAULT_MAX_UNCOMMITTED_COUNT;
+    private int maxOpenTransactionsPerConnection = 0;
+    private int maxOpenTransactions = 0;
+    private final AtomicInteger openTransactionCount = new AtomicInteger();
     private int maxInflatedDataSize = OpenWireFormat.DEFAULT_MAX_INFLATED_DATA_SIZE;
 
     static {
@@ -3412,6 +3415,79 @@ public class BrokerService implements Service {
 
     public void setMaxUncommittedCount(int maxUncommittedCount) {
         this.maxUncommittedCount = maxUncommittedCount;
+    }
+
+    /**
+     * @return the maximum number of transactions a single connection may hold
+     * open at once, or 0 (the default) for no limit.
+     */
+    public int getMaxOpenTransactionsPerConnection() {
+        return maxOpenTransactionsPerConnection;
+    }
+
+    /**
+     * Sets the maximum number of transactions a single connection may hold open
+     * at once. A transaction is opened by a BEGIN and stays open until its
+     * COMMIT, ROLLBACK or the connection closing, so a connection that keeps
+     * beginning transactions without finishing them accumulates connection
+     * state without bound. Once the limit is reached further begins on that
+     * connection are rejected until a transaction is finished.
+     * <p>
+     * The value is read on each begin, so it may be changed at runtime. A value
+     * of 0 (the default) disables the limit; the recommended value is 10000.
+     * The default is expected to become 10000 in 7.0.
+     */
+    public void setMaxOpenTransactionsPerConnection(int maxOpenTransactionsPerConnection) {
+        this.maxOpenTransactionsPerConnection = maxOpenTransactionsPerConnection;
+    }
+
+    /**
+     * @return the maximum number of transactions the broker may hold open at
+     * once across all connections, or 0 (the default) for no limit.
+     */
+    public int getMaxOpenTransactions() {
+        return maxOpenTransactions;
+    }
+
+    /**
+     * Sets the maximum number of transactions the broker may hold open at once
+     * across all connections. This is the broker-wide counterpart to
+     * {@link #setMaxOpenTransactionsPerConnection(int)}: once the broker is
+     * holding this many open transactions, a begin on any connection is
+     * rejected until a transaction is finished.
+     * <p>
+     * The value is read on each begin, so it may be changed at runtime. A value
+     * of 0 (the default) disables the limit.
+     */
+    public void setMaxOpenTransactions(int maxOpenTransactions) {
+        this.maxOpenTransactions = maxOpenTransactions;
+    }
+
+    /**
+     * @return the number of transactions currently open across all connections.
+     */
+    public int getCurrentOpenTransactionCount() {
+        return openTransactionCount.get();
+    }
+
+    /**
+     * Records that a connection has opened a transaction. Called from the
+     * transport layer as transactions begin.
+     */
+    public void incrementOpenTransactionCount() {
+        openTransactionCount.incrementAndGet();
+    }
+
+    /**
+     * Records that a connection has finished or released open transactions.
+     *
+     * @param count the number of transactions released; ignored when not
+     * positive.
+     */
+    public void decrementOpenTransactionCount(int count) {
+        if (count > 0) {
+            openTransactionCount.addAndGet(-count);
+        }
     }
 
     public int getMaxInflatedDataSize() {

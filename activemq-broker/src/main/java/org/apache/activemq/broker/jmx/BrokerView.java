@@ -715,4 +715,29 @@ public class BrokerView implements BrokerViewMBean {
         return broker.getDestinationStatistics().getMaxUncommittedExceededCount().getCount();
     }
 
+    @Override
+    public int getMaxOpenTransactionsPerConnection() {
+        return brokerService.getMaxOpenTransactionsPerConnection();
+    }
+
+    @Override
+    public void setMaxOpenTransactionsPerConnection(int maxOpenTransactionsPerConnection) {
+        brokerService.setMaxOpenTransactionsPerConnection(maxOpenTransactionsPerConnection);
+    }
+
+    @Override
+    public int getMaxOpenTransactions() {
+        return brokerService.getMaxOpenTransactions();
+    }
+
+    @Override
+    public void setMaxOpenTransactions(int maxOpenTransactions) {
+        brokerService.setMaxOpenTransactions(maxOpenTransactions);
+    }
+
+    @Override
+    public int getCurrentOpenTransactionCount() {
+        return brokerService.getCurrentOpenTransactionCount();
+    }
+
 }

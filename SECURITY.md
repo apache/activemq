@@ -65,6 +65,8 @@ Users are expected to secure their environments
 
 12. Specify maxUncommittedCount (Broker) and maxDestinations (PolicyEntry) to prevent DoS attacks.
 
+    Also specify maxOpenTransactionsPerConnection (Broker) to cap how many transactions a single connection may hold open at once, and optionally maxOpenTransactions (Broker) for a broker-wide cap across all connections. Both default to 0 (no limit); the recommended per-connection value is 10000. The per-connection default is expected to become 10000 in 7.0.
+
 13. Administrators are expected to change the default password (and optionally the default 'admin' user id)
 
 14. Recommend enabling connection authorization for network connections and allowed userName-to-clientId mapping. (v6.4.0 and higher)
