@@ -357,6 +357,21 @@ public interface BrokerViewMBean extends Service {
     @MBeanInfo(value="The total number of times that the max number of uncommitted count has been exceeded across all destinations")
     long getTotalMaxUncommittedExceededCount();
 
+    @MBeanInfo(value="Returns the configured max number of transactions a single connection may hold open at once (0 means no limit)")
+    int getMaxOpenTransactionsPerConnection();
+
+    @MBeanInfo(value="Temporarily set the max number of transactions a single connection may hold open at once (0 means no limit)")
+    void setMaxOpenTransactionsPerConnection(int maxOpenTransactionsPerConnection);
+
+    @MBeanInfo(value="Returns the configured max number of transactions the broker may hold open at once across all connections (0 means no limit)")
+    int getMaxOpenTransactions();
+
+    @MBeanInfo(value="Temporarily set the max number of transactions the broker may hold open at once across all connections (0 means no limit)")
+    void setMaxOpenTransactions(int maxOpenTransactions);
+
+    @MBeanInfo(value="The number of transactions currently open across all connections")
+    int getCurrentOpenTransactionCount();
+
     @MBeanInfo("Dedicated Task Runner enabled.")
     boolean isDedicatedTaskRunner();
 
