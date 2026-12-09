@@ -208,7 +208,7 @@ public class XATransaction extends Transaction {
 
     private void setStateFinished() {
         setState(Transaction.FINISHED_STATE);
-        broker.removeTransaction(xid);
+        broker.removeTransaction(this);
     }
 
     public ConnectionId getConnectionId() {

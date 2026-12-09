@@ -232,25 +232,31 @@ public class TransactionBroker extends BrokerFilter {
     }
 
     public void beginTransaction(ConnectionContext context, TransactionId xid) throws Exception {
-        // the transaction may have already been started.
-        if (xid.isXATransaction()) {
-            XATransaction transaction = null;
+        BrokerService brokerService = getBrokerService();
+        if (xid instanceof XATransactionId xaId) {
             synchronized (xaTransactions) {
-                transaction = xaTransactions.get(xid);
-                if (transaction != null) {
+                if (xaTransactions.containsKey(xaId)) {
                     return;
                 }
-                transaction = new XATransaction(transactionStore, (XATransactionId)xid, this, context.getConnectionId());
-                xaTransactions.put(xid, transaction);
+                brokerService.reserveOpenTransaction(context.isInRecoveryMode());
+                try {
+                    xaTransactions.put(xaId, new XATransaction(transactionStore, xaId, this, context.getConnectionId()));
+                } catch (RuntimeException e) {
+                    brokerService.releaseOpenTransaction();
+                    throw e;
+                }
             }
         } else {
             Map<TransactionId, Transaction> transactionMap = context.getTransactions();
-            Transaction transaction = transactionMap.get(xid);
-            if (transaction != null) {
-                throw new JMSException("Transaction '" + xid + "' has already been started.");
+            brokerService.reserveOpenTransaction(false);
+            try {
+                if (transactionMap.putIfAbsent(xid, new LocalTransaction(transactionStore, (LocalTransactionId) xid, context)) != null) {
+                    throw new JMSException("Transaction '" + xid + "' has already been started.");
+                }
+            } catch (JMSException | RuntimeException e) {
+                brokerService.releaseOpenTransaction();
+                throw e;
             }
-            transaction = new LocalTransaction(transactionStore, (LocalTransactionId)xid, context);
-            transactionMap.put(xid, transaction);
         }
     }
 
@@ -335,14 +341,12 @@ public class TransactionBroker extends BrokerFilter {
     }
 
     public void removeConnection(ConnectionContext context, ConnectionInfo info, Throwable error) throws Exception {
-        for (Iterator<Transaction> iter = context.getTransactions().values().iterator(); iter.hasNext();) {
+        for (Transaction transaction : context.getTransactions().values()) {
             try {
-                Transaction transaction = iter.next();
                 transaction.rollback();
             } catch (Exception e) {
                 LOG.warn("ERROR Rolling back disconnected client's transactions: ", e);
             }
-            iter.remove();
         }
 
         synchronized (xaTransactions) {
@@ -393,9 +397,11 @@ public class TransactionBroker extends BrokerFilter {
         }
     }
 
-    public void removeTransaction(XATransactionId xid) {
+    public void removeTransaction(XATransaction transaction) {
         synchronized (xaTransactions) {
-            xaTransactions.remove(xid);
+            if (xaTransactions.remove(transaction.getTransactionId(), transaction)) {
+                getBrokerService().releaseOpenTransaction();
+            }
         }
     }
 
