@@ -58,6 +58,8 @@ public class DurableTopicSubscription extends PrefetchSubscription implements Us
     private final ConcurrentMap<MessageId, Integer> redeliveredMessages = new ConcurrentHashMap<MessageId, Integer>();
     private final ConcurrentMap<ActiveMQDestination, Destination> durableDestinations = new ConcurrentHashMap<ActiveMQDestination, Destination>();
     private final SubscriptionKey subscriptionKey;
+    // TopicRegion takes this guard before activation or disconnect can acquire the dispatch locks.
+    final Object lifecycleLock = new Object();
     private boolean keepDurableSubsActive;
     private boolean enableMessageExpirationOnActiveDurableSubs;
     private final AtomicBoolean active = new AtomicBoolean();
