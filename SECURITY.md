@@ -97,8 +97,6 @@ trigger embedded broker creation, or exhaust resources through those actions.
 This exclusion does not cover independent authentication or authorization
 bypasses, or failures of configured TLS or other security controls.
 
-=======
-
 ## ActiveMQ Security Improvement Project
 
 The Apache ActiveMQ team has initiated a security hardening project to move from a default configuration that is geared for developer testing and learning to a secured-by-default stance.
@@ -143,15 +141,50 @@ Some of the most common reported examples:
 
 ## Non-Security issues
 
-1. Exploits that are only possible because users did not configure authentication or authorization. It is expected users modify the default configuration appropriately to enable security for their environment. 
+1. Attacks that are only possible because the relevant authentication or authorization control was not configured. Users are expected to configure security for their deployment.
 
-2. Any attack that require administrative access to be granted. For example, by default Jolokia and the web console now requires administrative access. By definition admins are allowed to do anything, so if the issue requires the user to login with admin credentials then the report will not be accepted and would be treated as a bug.
+2. Attacks that require the attacker to have been granted broker administrator access. This does not exclude a non-admin bypassing an admin-only restriction on the Web Console, Jolokia, or another management interface. Ordinary messaging credentials and destination-level permissions (including the `admin` permission to create or remove destinations) are not broker administrator access.
 
-3. DoS attacks caused by OOM because users did not configure a maxFrameSize or maxInflatedDataSize which are designed to limit the size of messages in memory.
+3. **Attacks requiring authentication and authorization.** We generally treat
+   a defect as a product bug, not a security vulnerability, if exploiting it
+   requires the attacker to authenticate successfully and already hold the
+   separate permissions needed to perform the operations that trigger it.
+   The test is which operations the attacker must be authorized to perform,
+   not whether every resulting effect was authorized. The exclusion does not
+   apply if the attack bypasses an authentication or authorization check
+   required to perform a triggering operation.
 
-4. Attacks that depend on exposing multicast discovery or plain HTTP transports
+   In rare cases, the project may, at its discretion, refer an otherwise
+   excluded report for security review. Any CVE assignment follows the ASF
+   security process.
+
+4. **Attacks requiring authentication only.** If exploiting a reported issue
+   requires the attacker to authenticate successfully, but does not require
+   any additional permissions, we may treat it as a product bug when both of
+   the following are true:
+
+   - The triggering operation is documented as available to all authenticated
+     users.
+   - The impact is confined to the caller's own session or resources, or is
+     explicitly excluded by the threat model.
+
+   A missing authorization check does not establish that
+   the operation is intended for all authenticated users. This clause does not
+   apply if the defect defeats a configured security control, grants access to
+   another user's data or privileges, or disrupts service for other users beyond
+   ordinary contention from authorized traffic.
+
+   The conditions and exceptions in this clause apply to authentication-only
+   reports, not to reports covered by item 3.
+
+5. DoS attacks caused by OOM because users did not configure a maxFrameSize or maxInflatedDataSize which are designed to limit the size of messages in memory.
+
+6. Attacks that depend on exposing multicast discovery or plain HTTP transports
    to untrusted network participants. See [Multicast discovery and HTTP transports](#multicast-discovery-and-http-transports)
    for the trust requirements and limits of this exclusion.
+
+Enabling a supported connector or feature is not itself a reason to exclude a
+report.
 
 ## Threat Model
 
