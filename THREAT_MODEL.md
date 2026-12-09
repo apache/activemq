@@ -7,19 +7,18 @@
 
 - **Project:** Apache ActiveMQ — the 6.x and 5.x message broker and
   its Java client.
-- **Version binding:** Written against the currently security-supported
-  lines — **6.4.x** and **5.19.x**. *(documented — `SECURITY.md`:
-  "Only versions 6.4.x and 5.19.x receive security support"; 5.19.x carries the
-  caveat "Except for EOL dependencies: Spring and Jetty".)* A report against an
-  older, unsupported line (5.18.x and earlier, 5.16/5.17) is triaged against
-  that line's behavior but is not eligible for a fix on that line.
+- **Version binding:** The [active versions in `SECURITY.md`](./SECURITY.md#active-versions)
+  define the supported release lines and dependency exceptions. Reports
+  against unsupported lines may inform triage on supported lines, but those
+  unsupported lines are not eligible for fixes.
 - **Date:** 2026-11-03
 - **Author:** ASF Security team, drafted via the threat-model-producer
   (Scovetta) rubric at the ActiveMQ PMC's request (path 3).
-- **Reporting cross-reference:** Findings that violate a §8 property should be
-  reported per the project's `SECURITY.md` and the ASF process at
-  <https://www.apache.org/security/>. Findings that fall under §3 (out of
-  scope) or §9 (properties not provided) will be closed citing this document.
+- **Reporting cross-reference:** Report suspected violations of §8, or
+  potential security impacts not covered by the model, privately per
+  [`SECURITY.md`](./SECURITY.md#reporting-a-vulnerability) and the ASF process
+  at <https://www.apache.org/security/>. See §3 for exclusions and §13 for
+  dispositions.
   Existing advisories are published at
   <https://activemq.apache.org/security-advisories>.
 - **Status:** Draft / awaiting maintainer review — 2026-07-04.
@@ -66,11 +65,10 @@ matter, each with its own trust level:
 - **Authenticated principal (semi-trusted):** a client that has passed JAAS or
   `SimpleAuthenticationPlugin` login and holds a set of group memberships,
   scoped by authorization entries. *(documented — JAAS / authorization docs)*
-- **Operator / administrator (fully trusted):** whoever controls
-  `activemq.xml`, JAAS config, the filesystem, JMX, and the web console.
-  Treated as trusted-by-design. *(documented — `SECURITY.md`: attacks that
-  require admin access are excluded "since admins can perform any action by
-  design")*
+- **Operator / administrator (fully trusted):** whoever controls broker
+  configuration, credentials, or the management plane. Destination-level
+  `admin` permission is not broker administrator access. *(documented —
+  `SECURITY.md`, authorization docs)*
 - **Peer broker (authenticated but adversarial):** the other end of a
   network-of-brokers link. Holds a legitimate identity but can behave
   arbitrarily. *(inferred — see §14 Q9)*
@@ -96,23 +94,30 @@ matter, each with its own trust level:
 
 ## §3 Out of scope (explicit non-goals)
 
-- **Deployments that did not configure user and connection authentication or
-  authorization.** The default distribution ships auth/authz **disabled** so
-  the sample broker starts out of the box; an unauthenticated-access "exploit"
-  against such a deployment is a configuration gap, not a broker vulnerability.
-  *(documented — `SECURITY.md`: "Exploits that are only possible because users
-  did not configure user and connection authentication or authorization" are
-  excluded)*
-- **Anything requiring administrator access.** Admins can perform any action by
-  design; a finding that presupposes admin/operator control (edit
-  `activemq.xml`, write JAAS files, reach JMX, log into the web console with
-  operator rights) is out of model. *(documented — `SECURITY.md`)*
-- **Resource-exhaustion (OOM) DoS where the operator did not set the relevant
-  bound.** DoS by OOM "because users did not configure a `maxDestinations`,
-  `maxUncommittedCount`, `maxFrameSize` or `maxInflatedDataSize`" is excluded —
-  the knobs exist and the operator is expected to set them. *(documented —
-  `SECURITY.md`)* (The default `activemq.xml` in fact ships
-  `wireFormat.maxFrameSize=10485760`.)
+- **Access allowed because the relevant authentication or authorization
+  control was not configured.** The sample broker ships messaging auth/authz
+  disabled; access permitted only because a relevant control is absent is a
+  configuration gap. That does not excuse a failure of a configured control
+  or an independent security property. *(documented — `SECURITY.md`)*
+- **Attacks that require granted broker administrator access.** An actor who
+  must already control broker configuration or hold operator rights is out of
+  scope. Reaching an admin-only operation without those rights is not excluded.
+  An operator setting up the deployment or destination before the attack does
+  not grant the attacker admin rights. *(documented — `SECURITY.md`)*
+- **Defects triggered through authenticated operations.** Apply the two
+  clauses in [`SECURITY.md` → Non-Security issues](./SECURITY.md#non-security-issues).
+  If an attack requires the caller to authenticate and already hold the
+  separate permissions for the triggering operations, classify it as `BUG`
+  unless it bypasses a check required for one of those operations or the
+  project exercises its discretion under item 3 to refer the report for
+  security review. For reports that require login but no separate
+  authorization, apply item 4 instead.
+- **Resource exhaustion due to an omitted applicable limit or ordinary workload
+  sizing.** OOM because the operator omitted bounds such as `maxFrameSize` or
+  `maxInflatedDataSize` is excluded. The project also recommends settings such
+  as `maxUncommittedCount` and `maxDestinations` to limit resource usage. This
+  does not exclude a dispatch or other availability defect merely because it
+  presents as a denial of service. *(documented — `SECURITY.md`; see §14 Q7/Q8)*
 - **JMS-specification behaviors that look like access-control gaps but are
   not:** message selectors filtering *within* a destination the principal is
   already authorized for; `ClientId` identifier semantics per the JMS spec;
@@ -170,6 +175,11 @@ Secondary boundaries:
 **Reachability precondition per family** (the test a triager applies before
 anything else):
 
+Reachability is necessary, not sufficient. Identify the permissions needed to
+trigger the defect and apply the exclusions in §3. Where no exclusion applies,
+evaluate the resulting impact against §8 and triage under §13. Enabling a
+supported connector or feature is not itself an exclusion.
+
 - OpenWire / AMQP / MQTT / STOMP / WS finding — in-model only if reachable from
   bytes an unauthenticated or authenticated *client* can send to an
   **enabled** connector. A finding in `activemq-openwire-legacy` reachable from
@@ -184,8 +194,9 @@ anything else):
 - Authorization finding — in-model only if a principal reaches a destination or
   operation their granted `read`/`write`/`admin` entries should forbid.
   *(documented — authorization docs)*
-- Web-console / JMX finding — in-model only if reachable without operator
-  credentials on a surface intended to require them. *(confirmed — see §14 Q4)*
+- Web-console / Jolokia / JMX finding — in-model if an actor without operator
+  rights can reach an operation intended to require them. *(confirmed — see
+  §14 Q4; `SECURITY.md`)*
 
 ---
 
@@ -244,19 +255,16 @@ maintainer stance below is what licenses that call.
 | `maxInflatedDataSize` | operator-set | Caps decompressed payload; unset → decompression-bomb OOM | Operator must set; OOM when unset is out of model — *(documented, `SECURITY.md`)* |
 | `org.apache.activemq.SERIALIZABLE_PACKAGES` (via `ACTIVEMQ_OPTS`) | a default broker-necessary allow-list | Widening (esp. `=*`) re-opens `ObjectMessage` RCE | Narrow list is the supported posture; `*` is explicitly unsafe — *(documented)* |
 | Client `setTrustAllPackages(true)` / `setTrustedPackages(...)` | `trustAll` off; default trusted list | Client-side deserialization allow-list; `trustAll` disables it | For testing only per docs — *(documented)* |
-| Web-console `authenticate` (jetty.xml) + `jetty-realm.properties` | console present, `admin/admin` sample creds | Unauthenticated or default-cred console = full operator access | Operator must change creds / enable auth / restrict — *(documented, web-console docs)* |
+| Web Console and Jolokia | admin-only management access; sample `admin/admin` credentials | Broker messaging permissions do not grant management access | Change the sample password and keep management access on restricted networks — *(documented, `SECURITY.md`)* |
 | Anonymous access (`anonymousAccessAllowed`) | off unless set (5.4.0+) | Permits unauthenticated connections as `anonymous` | Explicit operator opt-in — *(documented)* |
 | SSL/TLS vs. plain connectors | plain TCP OpenWire in default config | Plain connectors carry traffic unencrypted | Operator chooses `ssl://`/`nio+ssl://` for production — *(documented)* |
 | IP allow/deny | allow all | network reachable | Operator chooses to enable IP-allow/deny protection for production — *(documented)* |
 | Connection authorization | allow network connections and clientIds from any user | With it off, clients may spoof as a network connection or clientId | Operator chooses to enable connection authorization for production — *(documented)* |
 
-**Insecure-default ruling.** Per `SECURITY.md`, the disabled-auth/authz and
-unset-resource-bound defaults are **dev-conveniences the operator is expected
-to change**, so a report against them is `OUT-OF-MODEL: non-default-build`
-(non-default posture), not `VALID`. This ruling reshapes §8, §10, §11a,
-and §13 and is confirmed documented — but §14 Q1/Q8 ask the PMC to
-ratify the exact boundary (e.g. is the `admin/admin` web-console credential in
-the same bucket?).
+**Insecure configuration.** If an impact depends on an operator omitting or
+intentionally relaxing the relevant protection, it is out of scope for that
+protection (see §3 and §9). Enabling a supported connector or feature is not
+itself a security exclusion.
 
 ---
 
@@ -297,12 +305,11 @@ memory/store limits to bound resource use — **all of which are operator-tuned*
 
 **Primary in-scope adversary:** a network client that can reach an **enabled
 transport connector** on a broker where the operator **has** configured
-authentication and authorization. The adversary may be fully unauthenticated
-(if the operator allows anonymous or a connector is exposed) or an
-authenticated low-privilege principal trying to exceed their granted
-`read`/`write`/`admin` scope. Capabilities: send arbitrary protocol frames and
-message bodies, open many connections, craft malformed or oversized frames,
-craft serialized-object payloads, and replay. *(confirmed — see §14 Q3)*
+authentication and authorization. The adversary may be unauthenticated or an
+authenticated low-privilege principal. Authentication establishes identity;
+it does not make client input trusted. An adversary may be in scope while a
+particular report about operations they are permitted to perform is excluded
+from security triage under §3. *(see §4 and §14 Q3)*
 
 **Also in scope:** a network attacker on the path of a plaintext connector,
 subject to the trusted-only multicast/plain HTTP exclusions in §3 and §9, and an
@@ -311,13 +318,13 @@ subject to the trusted-only multicast/plain HTTP exclusions in §3 and §9, and 
 
 **Explicitly out of scope:**
 
-- **The operator/administrator.** Anyone who can edit `activemq.xml`, write JAAS
-  files, reach JMX, or log into the web console as operator has already won —
-  admin actions are by design. *(documented — `SECURITY.md`)*
-- **A client attacking a broker with user or connection auth/authz turned off.**
-  That is a configuration gap, not an adversary the model defends against. *(documented)*
-- **A client attacking a broker with IP allow/deny turned off.**
-  That is a configuration gap, not an adversary the model defends against. *(documented)*
+- **The operator/administrator.** An actor already granted broker operator
+  rights is trusted; reaching a management interface does not itself establish
+  those rights. *(documented — `SECURITY.md`)*
+- **An actor relying on the absence of the relevant control.** Access allowed
+  only because the applicable auth/authz or IP access rule was not configured
+  is a configuration gap, not a bypass. This does not exclude failures of
+  independent security properties. *(see §3)*
 - **A local attacker with filesystem access to the KahaDB directory, keystores,
   or credential files.** Storage is trusted. *(confirmed — see §14 Q5)*
 - **Attackers exploiting the operator's failure to set documented resource
@@ -329,25 +336,21 @@ subject to the trusted-only multicast/plain HTTP exclusions in §3 and §9, and 
 
 ## §8 Security properties the project provides
 
-Each property holds **only** under the configuration the operator is expected
-to apply (§5a, §10). "Given valid configuration" below means: an
-authentication plugin is enabled, an authorization plugin with appropriate
-entries is enabled, resource bounds are set, and `SERIALIZABLE_PACKAGES` is
-kept narrow.
+Each property states its relevant configuration prerequisites. An unrelated
+security setting does not determine whether that property applies. See §5a
+and §10 for the recommended deployment posture.
 
 1. **Client authentication.** Given a configured JAAS or
    `SimpleAuthenticationPlugin`, the broker rejects connections that do not
    present valid credentials (or a valid TLS client cert, per config).
    *Violation symptom:* an unauthenticated connection performs
-   authenticated-only operations. *Severity:* security-critical (auth bypass →
-   CVE). *(documented — authentication docs)*
+   authenticated-only operations. *(documented — authentication docs)*
 2. **Destination authorization.** Given a configured authorization plugin, a
    principal may only `read`/`write`/`admin` destinations permitted by its
    group's `authorizationEntry` set (wildcards included), and advisory-topic
    access follows the documented rules. *Violation symptom:* a principal
    consumes from / produces to / creates a destination outside its granted
-   scope. *Severity:* security-critical (authz bypass → CVE). *(documented —
-   authorization docs)*
+   scope. *(documented — authorization docs)*
 3. **Deserialization allow-listing for `ObjectMessage`.** With the default (or
    a narrowed) `SERIALIZABLE_PACKAGES` list, the broker and client refuse to
    deserialize classes outside the allow-list, blocking arbitrary-gadget
@@ -368,31 +371,36 @@ kept narrow.
    authenticated. *Violation symptom:* traffic readable/modifiable on a
    connector configured for TLS, or accepted cert that should be rejected.
    *Severity:* security-critical. *(documented — SSL transport docs)*
-5. **Management-surface access control when enabled.** With web-console
-   authentication enabled and non-default credentials, and with JMX
-   restricted, the management plane is reachable only by operators. *Violation
-   symptom:* an unauthenticated party reads/mutates broker state via the
-   console, Jolokia, or JMX on a surface configured to require auth. *Severity:*
-   security-critical. *(inferred — see §14 Q4)*
+5. **Management-surface access control.** The Web Console and Jolokia are
+   intended for administrators, and operator-only JMX operations require
+   appropriately secured JMX access. *Violation symptom:* an unauthenticated
+   user or authenticated non-admin can invoke an operation that requires
+   administrator rights despite the applicable access controls. *(documented —
+   `SECURITY.md`; see §14 Q4/Q6 for deployment details)*
 6. **Resource bounds are honored once set.** When the operator sets
    `maxUncommittedCount`, `maxDestinations`, `maxFrameSize`, `maxInflatedDataSize`, `maximumConnections`, memory/store
    limits, and flow control, the broker enforces them; a single client cannot
    exceed the configured frame/inflation/connection ceilings. *Violation
    symptom:* the broker exceeds a **configured** bound (accepts an oversized
-   frame, inflates past the cap). *Severity:* security-relevant (DoS) **only
-   when a bound is set and breached**; unset-bound OOM is out of model per §3.
+   frame, inflates past the cap). A configured-bound bypass is one kind of
+   security-relevant availability failure; it is not the only kind. OOM due
+   solely to an omitted applicable bound is out of scope per §3.
    *(documented — `SECURITY.md`, default config)*
 7. **Message durability/integrity of the persistence store.** Given exclusive,
    uncorrupted storage, persistent messages survive restart and are delivered
    per their QoS. *Violation symptom:* acknowledged persistent messages lost or
    corrupted absent hardware/OS fault. *Severity:* correctness-critical (data
    loss); not a confidentiality/authz property. *(confirmed — see §14 Q5)*
-8. **Connection authorization** Restricts ability for clients to spoof as a
-   network connection, or the clientId of another tenent.
-   *Violation symptom:* client connections appear as broker cluster connection,
-   or client able to impersonate another tenant to gain access to resources.
-   *Severity:* correctness-critical (data loss); not a confidentiality/authz
-   property. *(confirmed)*
+8. **Connection authorization.** When configured (6.4.0 and later), a user
+   can establish only the network connections and use only the client IDs
+   allowed by the applicable connection authorization rules. *Violation
+   symptom:* a client impersonates a peer broker or uses a `ClientId` that the
+   configured rules forbid. *(documented — `SECURITY.md`)*
+9. **Broker-provided producer attribution.** Where the broker is configured to
+   convey the authenticated producer's identity, that attribution must not be
+   replaceable by client-supplied data. This does not make ordinary application
+   properties proof of identity; see the [JMSXUserID documentation](https://activemq.apache.org/components/classic/documentation/jmsxuserid)
+   for the configuration requirements and anonymous-access caveat.
 
 ---
 
@@ -402,14 +410,20 @@ kept narrow.
   authentication and authorization **disabled** and ships sample credentials;
   it is not secure until configured. The defaults are for developer testing.
   *(documented — `SECURITY.md`, default config)*
-- **No protection for operators against themselves.** The model provides
-  nothing against an admin, and nothing against a client on an unconfigured
-  broker. *(documented)*
+- **No protection for operators against themselves.** The broker trusts actors
+  already granted broker administrator rights. A client without those rights
+  remains untrusted, even if it is authenticated. *(documented — `SECURITY.md`)*
 - **No unbounded-resource defense by default.** Without `maxUncommittedCount`,
   `maxDestinations`, `maxFrameSize` / `maxInflatedDataSize`
   (and connection/memory limits) set, a client can drive the broker to OOM;
   that is explicitly the operator's bound to set.
   *(documented — `SECURITY.md`)*
+- **No availability isolation from ordinary workload on a shared destination.**
+  Valid application traffic producing contention within the operator's sizing
+  and destination policies is not by itself a security issue. This does not
+  classify every broker-induced delivery failure as ordinary contention. A
+  failure affecting another principal's traffic should be evaluated on its
+  actual impact under §13. *(see §14 Q7/Q8)*
 - **No safety when the deserialization allow-list is widened.** Setting
   `SERIALIZABLE_PACKAGES=*` or client `setTrustAllPackages(true)`, or
   allow-listing a package that contains a gadget, re-opens `ObjectMessage`
@@ -435,9 +449,9 @@ kept narrow.
   authorized for; they do not restrict which destinations a principal may
   reach. Reporting "a selector let me see a message" on an authorized
   destination is not a vuln. *(documented — `SECURITY.md`)*
-- **`ClientId` is an identifier, not an authentication token.** Its behavior
-  follows the JMS spec; do not treat it as proof of identity. *(documented —
-  `SECURITY.md`)*
+- **`ClientId` is an identifier, not an authentication token.** Normal reuse
+  is not a bypass. This does not excuse a violation of configured
+  user-to-`ClientId` authorization (§8). *(documented — `SECURITY.md`)*
 - **The `SERIALIZABLE_PACKAGES` allow-list is a *package* gate, not a
   gadget-chain analysis.** It bounds which packages may deserialize; it does
   not certify that every class in an allowed package is gadget-free. *(inferred
@@ -481,8 +495,8 @@ following. This is a contract, not a how-to.
    production; never `setTrustAllPackages(true)` outside testing. Only
    allow-list packages you trust to be gadget-free. *(documented)*
 5. **Patch promptly** — especially the OpenWire marshaller (CVE-2023-46604
-   class) and client library; run a supported line (6.2.x / 5.19.x).
-   *(documented — `SECURITY.md`)*
+   class) and client library; run a line listed as supported in
+   [`SECURITY.md`](./SECURITY.md#active-versions).
 6. **Use TLS** (`ssl://` / `nio+ssl://`) for any connector carrying credentials
    or sensitive payloads; the default plain OpenWire connector is not
    encrypted. *(documented)*
@@ -499,10 +513,11 @@ following. This is a contract, not a how-to.
    live credential revocation. *(documented for reload; §14 Q5 for storage)*
 10. **Authenticate and scope network-of-brokers links**; treat a peer broker as
     adversarial. *(confirmed — see §14 Q9)*
-11. **Enable IP allow/deny**; only allow traffic from trusted hosts and networks
-12. **Authorize connections**; configure connection authorization to lock down
-    users that may establish network connections and authorize user-to-clientId
-    value.
+11. **Restrict connector IP access**; on 6.4.0 and later, enable the broker's
+    IP allow/deny lists as recommended in `SECURITY.md`.
+12. **Authorize connections** on 6.4.0 and later; use connection authorization
+    to restrict which users can establish network connections or use a given
+    `ClientId`.
 13. **Use multicast discovery and plain HTTP only on trusted networks and with
     caution.** Isolate them from untrusted participants; restrict access to
     proxy ports and outbound destinations. Prefer explicit peer addresses and
@@ -532,33 +547,33 @@ following. This is a contract, not a how-to.
 
 ## §11a Known non-findings (recurring false positives)
 
-These are patterns scanners, fuzzers, and AI analyzers repeatedly flag that are
-**not** bugs under this model. This section is the highest-leverage input for
-suppressing scan noise.
+These recurring reports are not security findings under the conditions listed.
+Do not extend the examples to independent security-control failures.
 
-- **"Authentication/authorization can be bypassed on the default broker."** The
-  default ships auth/authz disabled by design; this is `OUT-OF-MODEL:
-  non-default-build`, licensed by §3 and `SECURITY.md`. *(documented)*
-- **"Default web-console credentials `admin/admin`."** Sample credential in the
-  distribution meant to be changed; `OUT-OF-MODEL: unsupported-component` /
-  non-default posture per §3. *(documented — sample creds; §14 Q1)*
-- **"Unbounded memory / OOM on large or compressed messages."** If the reporter
-  did not set `maxUncommittedCount`, `maxDestinations`, `maxFrameSize` /
-  `maxInflatedDataSize`, this is `BY-DESIGN: property-disclaimed` per §3/§9.
-  If a *configured* bound is breached, it is `VALID`. *(documented)*
+- **"Authentication/authorization can be bypassed on the default broker."**
+  Access allowed only because the relevant control is disabled is
+  `OUT-OF-MODEL: insecure-configuration` per §3 and `SECURITY.md`.
+- **"Default web-console credentials `admin/admin`."** Use of the unchanged
+  sample password is `OUT-OF-MODEL: insecure-configuration` per §3.
+  *(documented — `SECURITY.md`; §14 Q1)*
+- **"Unbounded memory / OOM on large or compressed messages."** If it occurs
+  only because the relevant bound was omitted, this is
+  `OUT-OF-MODEL: insecure-configuration` per §3. A bypass of a configured bound
+  is `VALID`. *(documented — `SECURITY.md`)*
 - **"Java deserialization RCE via `ObjectMessage`."** If the class is outside a
   reasonable `SERIALIZABLE_PACKAGES` list, the allow-list already blocks it —
   `KNOWN-NON-FINDING` unless a genuine allow-list *bypass* is shown (then
-  `VALID`). If the operator set `SERIALIZABLE_PACKAGES=*`, it is `OUT-OF-MODEL:
-  non-default-build`. *(documented)*
+  `VALID`). If the operator set `SERIALIZABLE_PACKAGES=*`, it is
+  `OUT-OF-MODEL: insecure-configuration`. *(documented)*
 - **"Plaintext credentials/traffic on the OpenWire connector."** The default
   connector is plain TCP by documented design; using TLS is the operator's
   choice — `BY-DESIGN` per §9 unless a *configured* TLS connector fails to
   encrypt (then `VALID`). *(documented)*
 - **"A message selector returned a message I filtered on"** / **"`ClientId`
   reuse"** / **"durable subscriber saw messages"** on an authorized
-  destination — explicit non-issues per `SECURITY.md`; `BY-DESIGN` per §9.
-  *(documented)*
+  destination — `BY-DESIGN` only if the behavior is documented and does not
+  defeat applicable destination or connection authorization rules.
+  *(documented — `SECURITY.md`)*
 - **"`BlobMessage` SSRF."** URI validation is the client's job; `BY-DESIGN` per
   §3/§9. *(documented)*
 - **"Forged multicast announcements cause SSRF, embedded broker creation, or
@@ -572,9 +587,9 @@ suppressing scan noise.
   eligible for `VALID`. *(documented — `SECURITY.md`)*
 - **Findings in `examples/` or bundled demos.** `OUT-OF-MODEL:
   unsupported-component` per §3. *(inferred — see §14 Q1)*
-- **CVE history against unsupported lines** (5.18.x and earlier). Triaged
-  against that line but not fix-eligible; run a supported line. *(documented —
-  `SECURITY.md` supported-versions)*
+- **Reports against unsupported lines.** Check whether supported lines are
+  affected; unsupported lines are not fix-eligible. *(documented —
+  `SECURITY.md` supported versions)*
 
 ## §12 Conditions that would change this model
 
@@ -587,23 +602,32 @@ suppressing scan noise.
 - A **new management surface** or a change to web-console / Jolokia / JMX
   default authentication.
 - A change to the **supported-version** set in `SECURITY.md`.
-- **Model-incompleteness evidence:** any report that cannot be routed to a
-  single §13 disposition is a `MODEL-GAP` and triggers a revision of §8/§9
-  rather than an ad-hoc call.
+- **Model-incompleteness evidence:** an apparent security impact not covered
+  by the current properties or exclusions is a `MODEL-GAP`. Review privately
+  and update §8 or §9 when the project settles the boundary.
 
 ## §13 Triage dispositions
 
+Classify each claimed impact separately. Identify the actor's granted
+permissions, the relevant deployment settings, and the affected property or
+trust boundary. Apply §3, including the two authenticated-user clauses in
+[`SECURITY.md`](./SECURITY.md#non-security-issues), before assigning `VALID` or
+`MODEL-GAP`. For availability reports not excluded by §3, distinguish ordinary
+contention from a broker defect that blocks other users' delivery; assess the
+scope and persistence of the disruption and any configured controls it defeats.
+
 | Disposition | Meaning | Licensed by |
 | --- | --- | --- |
-| `VALID` | Violates a §8 property via an in-scope adversary/input on a properly-configured broker (e.g. authz bypass, OpenWire-marshaller RCE, allow-list bypass, TLS failure on a TLS connector, breach of a *configured* resource bound). | §8, §6, §7 |
+| `VALID` | Violates a §8 property through an in-scope adversary or input when the prerequisites for that property are met and no §3 exclusion applies. Security triage eligibility is not a CVE decision. | §3, §6, §7, §8 |
 | `VALID-HARDENING` | No §8 property broken, but the API/config makes a §11 misuse easy enough to warrant hardening. Fixed at maintainer discretion; typically no CVE. | §11 |
+| `BUG` | A broker defect that remains excluded under one of the authenticated-user clauses in §3, or with no demonstrated security-control failure or other plausible security impact. Fix through the normal bug process once triaged. | §3, §8, §9 |
 | `OUT-OF-MODEL: trusted-input` | Requires control of an input the model marks trusted (KahaDB/JDBC store, JAAS back-end data, `activemq.xml`, multicast discovery announcements and advertised URIs). | §3, §6 |
 | `OUT-OF-MODEL: adversary-not-in-scope` | Requires operator/admin access or local filesystem access. | §7 |
 | `OUT-OF-MODEL: unsupported-component` | Lands in `examples/`, demos, or sample `conf/`. | §3 |
-| `OUT-OF-MODEL: non-default-build` | Only manifests with auth/authz disabled, resource bounds unset, `SERIALIZABLE_PACKAGES` widened, or other discouraged non-default posture. | §5a, §3 |
-| `BY-DESIGN: property-disclaimed` | Concerns a property §9 explicitly does not provide (plaintext default, selector-as-ACL, `BlobMessage` URI, unset-bound OOM). | §9 |
+| `OUT-OF-MODEL: insecure-configuration` | The impact depends on the operator omitting or intentionally relaxing a relevant protection (e.g. auth/authz disabled, the applicable resource bound unset, or the deserialization allow-list widened). A supported non-default setting is not sufficient for this disposition. | §3, §5a, §9 |
+| `BY-DESIGN: property-disclaimed` | The impact is an intended behavior or concerns a property §9 explicitly does not provide (e.g. selector-as-ACL or `BlobMessage` URI validation). | §9 |
 | `KNOWN-NON-FINDING` | Matches a §11a recurring false positive. | §11a |
-| `MODEL-GAP` | Cannot be routed to any of the above; triggers a §12 revision. | §12 |
+| `MODEL-GAP` | Plausible security impact not covered by a current property or exclusion. Review privately; this disposition is neither a rejection nor a CVE decision. | §12 |
 
 ## §14 Open questions for the maintainers
 
