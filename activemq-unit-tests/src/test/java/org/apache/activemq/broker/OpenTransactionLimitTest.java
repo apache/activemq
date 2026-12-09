@@ -17,6 +17,7 @@
 package org.apache.activemq.broker;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.junit.Assume.assumeTrue;
@@ -27,14 +28,26 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
-import jakarta.jms.Connection;
+import jakarta.jms.JMSException;
 import jakarta.jms.MessageProducer;
+import jakarta.jms.ResourceAllocationException;
 import jakarta.jms.Session;
+import jakarta.jms.XAConnection;
+import jakarta.jms.XASession;
+import javax.transaction.xa.XAResource;
 
 import org.apache.activemq.ActiveMQConnection;
 import org.apache.activemq.ActiveMQConnectionFactory;
+import org.apache.activemq.ActiveMQXAConnectionFactory;
 import org.apache.activemq.command.ActiveMQQueue;
+import org.apache.activemq.command.ConnectionId;
+import org.apache.activemq.command.LocalTransactionId;
+import org.apache.activemq.command.TransactionInfo;
+import org.apache.activemq.command.XATransactionId;
 import org.apache.activemq.transport.stomp.Stomp;
 import org.apache.activemq.transport.stomp.StompConnection;
 import org.apache.activemq.transport.stomp.StompFrame;
@@ -127,24 +140,13 @@ public class OpenTransactionLimitTest {
                 Wait.waitFor(() -> broker.getCurrentOpenTransactionCount() == expected, 10000));
     }
 
-    /**
-     * Attempts one more open transaction than the limit allows and asserts it is
-     * refused. STOMP reports the refusal synchronously (the begin throws);
-     * OpenWire sends the begin asynchronously, so the refusal shows up as the
-     * transaction simply never being created. In both cases the broker's open
-     * transaction count must not rise above the limit.
-     */
     private void assertNextBeginRefused(ProtocolClient client, int limit) throws Exception {
-        if (protocol.refusalIsSynchronous()) {
-            try {
-                client.begin();
-                fail("Expected the open transaction beyond the limit to be refused");
-            } catch (Exception expected) {
-            }
+        if (client instanceof StompClient stompClient) {
+            stompClient.assertLimitError(stompClient.sendBegin("refused", true));
         } else {
-            client.begin();
-            awaitOpenTransactionCount(limit);
+            assertThrows(ResourceAllocationException.class, client::begin);
         }
+        assertEquals(limit, broker.getCurrentOpenTransactionCount());
     }
 
     @Test(timeout = 60000)
@@ -212,15 +214,100 @@ public class OpenTransactionLimitTest {
         assumeTrue(protocol.transactional());
         broker.setMaxOpenTransactions(6);
 
-        ProtocolClient connectionA = newClient();
-        ProtocolClient connectionB = newClient();
-        for (int i = 0; i < 3; i++) {
-            connectionA.begin();
-            connectionB.begin();
+        ProtocolClient first = newClient();
+        ProtocolClient second = newClient();
+        for (int i = 0; i < 5; i++) {
+            (i % 2 == 0 ? first : second).begin();
         }
-        awaitOpenTransactionCount(6);
+        if (protocol instanceof StompProtocol) {
+            first.begin();
+            assertNextBeginRefused(second, 6);
+            return;
+        }
 
-        assertNextBeginRefused(connectionB, 6);
+        CyclicBarrier lastSlot = new CyclicBarrier(2);
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var a = executor.submit(() -> tryBegin(first, lastSlot));
+            var b = executor.submit(() -> tryBegin(second, lastSlot));
+            assertTrue(a.get(5, TimeUnit.SECONDS) ^ b.get(5, TimeUnit.SECONDS));
+            assertEquals(6, broker.getCurrentOpenTransactionCount());
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    private boolean tryBegin(ProtocolClient client, CyclicBarrier lastSlot) throws Exception {
+        lastSlot.await(5, TimeUnit.SECONDS);
+        try {
+            client.begin();
+            return true;
+        } catch (ResourceAllocationException expected) {
+            return false;
+        }
+    }
+
+    @Test(timeout = 60000)
+    public void testRejectedStompBeginCanReuseTransactionId() throws Exception {
+        assumeTrue(protocol instanceof StompProtocol);
+        broker.setMaxOpenTransactionsPerConnection(1);
+        StompClient client = (StompClient) newClient();
+        Object accepted = client.begin();
+        client.assertLimitError(client.sendBegin("retry-with-receipt", true));
+        client.assertLimitError(client.sendBegin("retry-without-receipt", false));
+        client.commit(accepted);
+
+        client.expectReceipt(client.sendBegin("retry-with-receipt", true));
+        client.commit("retry-with-receipt");
+        client.expectReceipt(client.sendBegin("retry-without-receipt", true));
+        client.commit("retry-without-receipt");
+        assertEquals(0, broker.getCurrentOpenTransactionCount());
+    }
+
+    @Test(timeout = 60000)
+    public void testPreparedXaHoldsBrokerSlotAcrossDisconnect() throws Exception {
+        assumeTrue(protocol instanceof OpenWireProtocol);
+        broker.setMaxOpenTransactions(1);
+        var factory = new ActiveMQXAConnectionFactory("tcp://localhost:" + ports.get("tcp"));
+        XATransactionId xid = new XATransactionId();
+        xid.setFormatId(1);
+        xid.setGlobalTransactionId(new byte[] {1});
+        xid.setBranchQualifier(new byte[] {1});
+        try (XAConnection connection = factory.createXAConnection()) {
+            XASession session = connection.createXASession();
+            XAResource resource = session.getXAResource();
+            resource.start(xid, XAResource.TMNOFLAGS);
+            MessageProducer producer = session.createProducer(new ActiveMQQueue("OPEN.TX.LIMIT"));
+            producer.send(session.createTextMessage("prepared"));
+            resource.end(xid, XAResource.TMSUCCESS);
+            assertEquals(XAResource.XA_OK, resource.prepare(xid));
+        }
+        assertTrue(Wait.waitFor(() -> broker.getTransportConnectors().get(0).getConnections().isEmpty(), 5000));
+        ProtocolClient client = newClient();
+        assertNextBeginRefused(client, 1);
+        try (XAConnection connection = factory.createXAConnection()) {
+            connection.createXASession().getXAResource().commit(xid, false);
+        }
+        assertEquals(0, broker.getCurrentOpenTransactionCount());
+        client.begin();
+    }
+
+    @Test(timeout = 60000)
+    public void testFailedCommitRetainsOpenTransactionSlot() throws Exception {
+        assumeTrue(protocol instanceof OpenWireProtocol);
+        broker.setMaxOpenTransactionsPerConnection(1);
+        broker.setMaxOpenTransactions(1);
+        OpenWireClient client = (OpenWireClient) newClient();
+        LocalTransactionId xid = (LocalTransactionId) client.begin();
+        TransportConnection connection = broker.getTransportConnectors().get(0).getConnections().get(0);
+        connection.lookupConnectionState(xid.getConnectionId()).getContext().getTransactions().get(xid)
+                .setRollbackOnly(new JMSException("test rollback-only"));
+        assertThrows(JMSException.class, () -> client.commit(xid));
+        assertNextBeginRefused(client, 1);
+
+        client.connection.syncSendPacket(new TransactionInfo(xid.getConnectionId(), xid, TransactionInfo.ROLLBACK));
+        assertEquals(0, broker.getCurrentOpenTransactionCount());
+        client.begin();
     }
 
     @Test(timeout = 60000)
@@ -263,8 +350,6 @@ public class OpenTransactionLimitTest {
     private interface Protocol {
         String scheme();
         boolean transactional();
-        /** Whether the protocol surfaces a refused begin synchronously (begin throws). */
-        boolean refusalIsSynchronous();
         ProtocolClient create(String host, int port) throws Exception;
     }
 
@@ -281,7 +366,6 @@ public class OpenTransactionLimitTest {
     private static final class OpenWireProtocol implements Protocol {
         @Override public String scheme() { return "tcp"; }
         @Override public boolean transactional() { return true; }
-        @Override public boolean refusalIsSynchronous() { return false; }
         @Override public ProtocolClient create(String host, int port) {
             return new OpenWireClient(host, port);
         }
@@ -291,7 +375,7 @@ public class OpenTransactionLimitTest {
     private static final class OpenWireClient implements ProtocolClient {
         private final String uri;
         private ActiveMQConnection connection;
-        private final ActiveMQQueue queue = new ActiveMQQueue("OPEN.TX.LIMIT");
+        private long nextTransactionId;
 
         OpenWireClient(String host, int port) {
             this.uri = "tcp://" + host + ":" + port;
@@ -303,16 +387,15 @@ public class OpenTransactionLimitTest {
         }
 
         @Override public Object begin() throws Exception {
-            // A transacted session opens its broker transaction lazily on the
-            // first enlisted operation, so send one message to start it.
-            Session session = connection.createSession(true, Session.SESSION_TRANSACTED);
-            MessageProducer producer = session.createProducer(queue);
-            producer.send(session.createTextMessage("open"));
-            return session;
+            ConnectionId connectionId = connection.getConnectionInfo().getConnectionId();
+            LocalTransactionId xid = new LocalTransactionId(connectionId, ++nextTransactionId);
+            connection.syncSendPacket(new TransactionInfo(connectionId, xid, TransactionInfo.BEGIN));
+            return xid;
         }
 
         @Override public void commit(Object tx) throws Exception {
-            ((Session) tx).commit();
+            connection.syncSendPacket(new TransactionInfo(connection.getConnectionInfo().getConnectionId(),
+                    (LocalTransactionId) tx, TransactionInfo.COMMIT_ONE_PHASE));
         }
 
         @Override public void abandon() throws Exception {
@@ -329,7 +412,6 @@ public class OpenTransactionLimitTest {
     private static final class StompProtocol implements Protocol {
         @Override public String scheme() { return "stomp"; }
         @Override public boolean transactional() { return true; }
-        @Override public boolean refusalIsSynchronous() { return true; }
         @Override public ProtocolClient create(String host, int port) {
             return new StompClient(host, port);
         }
@@ -354,10 +436,21 @@ public class OpenTransactionLimitTest {
 
         @Override public Object begin() throws Exception {
             String txId = "tx-" + (++txCounter);
-            String receipt = "r-" + txId;
-            stomp.sendFrame("BEGIN\n" + "transaction:" + txId + "\n" + "receipt:" + receipt + "\n\n" + Stomp.NULL);
-            expectReceipt(receipt);
+            expectReceipt(sendBegin(txId, true));
             return txId;
+        }
+
+        private String sendBegin(String txId, boolean withReceipt) throws Exception {
+            String receipt = withReceipt ? "r-" + txId : null;
+            stomp.sendFrame("BEGIN\ntransaction:" + txId + "\n" + (withReceipt ? "receipt:" + receipt + "\n" : "") + "\n" + Stomp.NULL);
+            return receipt;
+        }
+
+        private void assertLimitError(String receipt) throws Exception {
+            StompFrame response = stomp.receive(5000);
+            assertEquals(Stomp.Responses.ERROR, response.getAction());
+            assertEquals(receipt, response.getHeaders().get(Stomp.Headers.Response.RECEIPT_ID));
+            assertTrue(response.getHeaders().get(Stomp.Headers.Error.MESSAGE).contains("maximum number of open transactions"));
         }
 
         @Override public void commit(Object tx) throws Exception {
@@ -373,6 +466,7 @@ public class OpenTransactionLimitTest {
                 throw new IllegalStateException("Broker did not accept the frame: "
                         + (response == null ? "<no response>" : response.getAction() + " " + response.getBody()));
             }
+            assertEquals(receipt, response.getHeaders().get(Stomp.Headers.Response.RECEIPT_ID));
         }
 
         @Override public void abandon() throws Exception {
@@ -391,7 +485,6 @@ public class OpenTransactionLimitTest {
     private static final class MqttProtocol implements Protocol {
         @Override public String scheme() { return "mqtt"; }
         @Override public boolean transactional() { return false; }
-        @Override public boolean refusalIsSynchronous() { return false; }
         @Override public ProtocolClient create(String host, int port) {
             return new MqttClient(host, port);
         }

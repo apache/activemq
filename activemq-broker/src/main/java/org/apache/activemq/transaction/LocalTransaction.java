@@ -65,7 +65,7 @@ public class LocalTransaction extends Transaction {
         }
 
         setState(Transaction.FINISHED_STATE);
-        context.getTransactions().remove(xid);
+        removeTransaction();
         try {
             transactionStore.commit(getTransactionId(), false, preCommitTask, postCommitTask);
             this.waitPostCommitDone(postCommitTask);
@@ -87,7 +87,7 @@ public class LocalTransaction extends Transaction {
                     + " syncCount: " + size());
         }
         setState(Transaction.FINISHED_STATE);
-        context.getTransactions().remove(xid);
+        removeTransaction();
         transactionStore.rollback(getTransactionId());
         try {
             fireAfterRollback();
@@ -97,6 +97,13 @@ public class LocalTransaction extends Transaction {
             xae.errorCode = XAException.XAER_RMERR;
             xae.initCause(e);
             throw xae;
+        }
+    }
+
+    private void removeTransaction() {
+        // Commit can call rollback after already removing this transaction.
+        if (context.getTransactions().remove(xid, this)) {
+            context.getBroker().getBrokerService().releaseOpenTransaction();
         }
     }
 
