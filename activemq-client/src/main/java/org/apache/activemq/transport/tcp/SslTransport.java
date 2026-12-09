@@ -52,6 +52,10 @@ public class SslTransport extends TcpTransport {
      */
     private Boolean verifyHostName = null;
 
+    private String[] namedGroups;
+    private String[] signatureSchemes;
+    private boolean requirePostQuantumKeyExchange;
+
     /**
      * Connect to a remote node such as a Broker.
      *
@@ -118,23 +122,29 @@ public class SslTransport extends TcpTransport {
             }
         }
 
+        // sets enabledProtocols when given, which a post-quantum only setting then narrows
+        super.initialiseSocket(sock);
+
         // Lets try to configure the SSL SNI field.  Handy in case your using
         // a single proxy to route to different messaging apps.
-        final SSLParameters sslParams = new SSLParameters();
-        if (remoteLocation != null) {
-            sslParams.setServerNames(Collections.singletonList(new SNIHostName(remoteLocation.getHost())));
-        }
+        // Start from the socket's own parameters: setSSLParameters copies the client
+        // authentication flags too, so a fresh SSLParameters would clear what the
+        // server socket configured on an accepted connection (AMQ-8445).
+        if (remoteLocation != null || verifyHostName
+                || SslParameterSupport.isRequested(namedGroups, signatureSchemes, requirePostQuantumKeyExchange)) {
+            final SSLSocket sslSocket = (SSLSocket) this.socket;
+            final SSLParameters sslParams = sslSocket.getSSLParameters();
+            if (remoteLocation != null) {
+                sslParams.setServerNames(Collections.singletonList(new SNIHostName(remoteLocation.getHost())));
+            }
 
-        if (verifyHostName) {
-            sslParams.setEndpointIdentificationAlgorithm("HTTPS");
-        }
+            if (verifyHostName) {
+                sslParams.setEndpointIdentificationAlgorithm("HTTPS");
+            }
 
-        if (remoteLocation != null || verifyHostName) {
-            // AMQ-8445 only set SSLParameters if it has been populated before
-            ((SSLSocket) this.socket).setSSLParameters(sslParams);
+            SslParameterSupport.apply(sslParams, namedGroups, signatureSchemes, requirePostQuantumKeyExchange);
+            sslSocket.setSSLParameters(sslParams);
         }
-
-        super.initialiseSocket(sock);
     }
 
     /**
@@ -152,6 +162,36 @@ public class SslTransport extends TcpTransport {
     public SslTransport(WireFormat format, SSLSocket socket,
             InitBuffer initBuffer) throws IOException {
         super(format, socket, initBuffer);
+    }
+
+    @Override
+    protected void initializeStreams() throws Exception {
+        super.initializeStreams();
+        handshake();
+    }
+
+    // done here and not left to the first read or write, where the thread that
+    // reports the failure only sees that the connection has closed
+    private void handshake() throws IOException {
+        if (remoteLocation == null) {
+            // an accepted connection: waiting for the client here would keep its
+            // start from finishing, and connectAttemptTimeout from closing it
+            return;
+        }
+        // counted as a write, so soWriteTimeout covers a peer that never answers (AMQ-9569)
+        final TcpBufferedOutputStream out = buffOut instanceof TcpBufferedOutputStream ? (TcpBufferedOutputStream) buffOut : null;
+        try {
+            if (out != null) {
+                out.setWriting(true);
+            }
+            ((SSLSocket) socket).startHandshake();
+        } catch (IOException e) {
+            throw SslParameterSupport.handshakeFailure(e, getRemoteAddress(), namedGroups, requirePostQuantumKeyExchange);
+        } finally {
+            if (out != null) {
+                out.setWriting(false);
+            }
+        }
     }
 
     /**
@@ -174,6 +214,45 @@ public class SslTransport extends TcpTransport {
 
     public void setVerifyHostName(Boolean verifyHostName) {
         this.verifyHostName = verifyHostName;
+    }
+
+    public String[] getNamedGroups() {
+        return namedGroups;
+    }
+
+    /**
+     * TLS named groups (key exchange algorithms) to offer, in preference order,
+     * for example {@code X25519MLKEM768,x25519}. A list of only post-quantum groups
+     * limits the connection to TLS 1.3. Not available on Java 17.
+     *
+     * <p>Inside a composite URI such as {@code failover:(...)} or {@code static:(...)}
+     * a comma separates the URIs, so write the list as {@code X25519MLKEM768%2Cx25519}
+     * or, for failover, set it once with {@code nested.namedGroups}.
+     */
+    public void setNamedGroups(String[] namedGroups) {
+        this.namedGroups = namedGroups;
+    }
+
+    public String[] getSignatureSchemes() {
+        return signatureSchemes;
+    }
+
+    /** TLS signature schemes to offer, in preference order. Not available on Java 17. */
+    public void setSignatureSchemes(String[] signatureSchemes) {
+        this.signatureSchemes = signatureSchemes;
+    }
+
+    public boolean isRequirePostQuantumKeyExchange() {
+        return requirePostQuantumKeyExchange;
+    }
+
+    /**
+     * Offer only the post-quantum hybrid key exchange groups of TLS 1.3, so a
+     * peer without them is refused. Needs a JDK whose TLS has these groups,
+     * Java 25.0.5 and later today.
+     */
+    public void setRequirePostQuantumKeyExchange(boolean requirePostQuantumKeyExchange) {
+        this.requirePostQuantumKeyExchange = requirePostQuantumKeyExchange;
     }
 
     /**

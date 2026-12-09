@@ -20,9 +20,11 @@ import java.io.IOException;
 import java.net.Socket;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.security.GeneralSecurityException;
 
 import javax.net.ServerSocketFactory;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
 
 import org.apache.activemq.transport.Transport;
 import org.apache.activemq.transport.tcp.TcpTransportFactory;
@@ -58,6 +60,11 @@ public class NIOSSLTransportServer extends TcpTransportServer {
     @Override
     public boolean isSslServer() {
         return true;
+    }
+
+    @Override
+    protected SSLParameters engineSslParameters() throws GeneralSecurityException {
+        return (context != null ? context : SSLContext.getDefault()).createSSLEngine().getSSLParameters();
     }
 
     public boolean isNeedClientAuth() {

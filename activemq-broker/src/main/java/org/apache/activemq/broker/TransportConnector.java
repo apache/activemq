@@ -19,10 +19,12 @@ package org.apache.activemq.broker;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.StringTokenizer;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -45,10 +47,13 @@ import org.apache.activemq.transport.TransportServer;
 import org.apache.activemq.transport.TransportConnectorPolicy;
 import org.apache.activemq.transport.discovery.DiscoveryAgent;
 import org.apache.activemq.transport.discovery.DiscoveryAgentFactory;
+import org.apache.activemq.transport.tcp.SslParameterSupport;
 import org.apache.activemq.transport.tcp.TcpTransportServer;
 import org.apache.activemq.util.ExceptionUtils;
 import org.apache.activemq.util.ServiceStopper;
 import org.apache.activemq.util.ServiceSupport;
+import org.apache.activemq.util.StringArrayConverter;
+import org.apache.activemq.util.URISupport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -64,6 +69,7 @@ public class TransportConnector implements Connector, BrokerServiceAware {
     private BrokerService brokerService;
     private TransportServer server;
     private URI uri;
+    private volatile Map.Entry<URI, Map<String, String>> uriParameters;
     private BrokerInfo brokerInfo = new BrokerInfo();
     private TaskRunnerFactory taskRunnerFactory;
     private MessageAuthorizationPolicy messageAuthorizationPolicy;
@@ -267,6 +273,13 @@ public class TransportConnector implements Connector, BrokerServiceAware {
             private void onAcceptError(Exception error, String remoteHost) {
                 if (brokerService != null && brokerService.isStopping()) {
                     LOG.info("Could not accept connection during shutdown {} : {} ({})", (remoteHost == null ? "" : "from " + remoteHost), error.getLocalizedMessage(),  ExceptionUtils.getRootCause(error).getMessage());
+                } else if (SslParameterSupport.isNamedGroupMismatch(error)) {
+                    String[] groups = SslParameterSupport.effectiveNamedGroups(getNamedGroups(), isRequirePostQuantumKeyExchange());
+                    LOG.warn("Connector {} refused the connection {}: the client offers none of the {}", getName(),
+                            (remoteHost == null ? "" : "from " + remoteHost),
+                            groups != null ? "TLS named groups " + Arrays.toString(groups) + " of this connector"
+                                    : "default TLS named groups of Java " + Runtime.version());
+                    LOG.debug("Reason: {}", error.getMessage(), error);
                 } else {
                     LOG.warn("Could not accept connection {}: {} ({})", (remoteHost == null ? "" : "from " + remoteHost), error.getMessage(), ExceptionUtils.getRootCause(error).getMessage());
                     LOG.debug("Reason: {}", error.getMessage(), error);
@@ -289,6 +302,64 @@ public class TransportConnector implements Connector, BrokerServiceAware {
 
         started.set(true);
         LOG.info("Connector {} started", getName());
+        logNamedGroups();
+    }
+
+    /** shows what key exchange a connector was told to request, so refusals of classical peers are explainable */
+    private void logNamedGroups() {
+        boolean requirePostQuantum = isRequirePostQuantumKeyExchange();
+        String[] effective = SslParameterSupport.effectiveNamedGroups(getNamedGroups(), requirePostQuantum);
+        if (effective != null) {
+            LOG.info("Connector {} TLS named groups {}{}", getName(), Arrays.toString(effective),
+                    requirePostQuantum ? " (post-quantum key exchange required)"
+                    : SslParameterSupport.isPostQuantumOnly(getNamedGroups(), false) ? " (all post-quantum, TLSv1.3 only)" : "");
+        }
+        String[] ignored = SslParameterSupport.unavailablePostQuantumGroups(getNamedGroups());
+        if (ignored.length > 0) {
+            LOG.warn("Connector {} TLS named groups {} are not offered by Java {} and are ignored", getName(),
+                    Arrays.toString(ignored), Runtime.version());
+        }
+    }
+
+    @Override
+    public String[] getNamedGroups() {
+        return SslParameterSupport.trim(StringArrayConverter.convertToStringArray(transportOption("namedGroups")));
+    }
+
+    @Override
+    public String[] getSignatureSchemes() {
+        return SslParameterSupport.trim(StringArrayConverter.convertToStringArray(transportOption("signatureSchemes")));
+    }
+
+    @Override
+    public boolean isRequirePostQuantumKeyExchange() {
+        return Boolean.parseBoolean(transportOption("requirePostQuantumKeyExchange"));
+    }
+
+    /** a transport.* option as written on the URI of an SSL connector, or null when absent */
+    private String transportOption(String name) {
+        URI uri = getUri();
+        if (uri == null || !isSsl()) {
+            return null;
+        }
+        return uriParameters(uri).get("transport." + name);
+    }
+
+    // parsed once for each URI, the JMX view asks for these on every poll
+    private Map<String, String> uriParameters(URI uri) {
+        Map.Entry<URI, Map<String, String>> parsed = this.uriParameters;
+        if (parsed == null || parsed.getKey() != uri) {
+            Map<String, String> parameters;
+            try {
+                parameters = URISupport.parseParameters(uri);
+            } catch (URISyntaxException e) {
+                LOG.debug("Could not read transport options of connector {}", getName(), e);
+                parameters = Map.of();
+            }
+            parsed = Map.entry(uri, parameters);
+            this.uriParameters = parsed;
+        }
+        return parsed.getValue();
     }
 
     public String getPublishableConnectString() throws Exception {

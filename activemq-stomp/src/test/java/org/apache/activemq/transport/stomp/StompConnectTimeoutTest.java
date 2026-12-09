@@ -17,6 +17,7 @@
 package org.apache.activemq.transport.stomp;
 
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeTrue;
 
 import java.io.IOException;
 import java.net.Socket;
@@ -119,6 +120,16 @@ public class StompConnectTimeoutTest extends StompTestSupport {
         }, TimeUnit.SECONDS.toMillis(15), TimeUnit.MILLISECONDS.toMillis(500)));
 
         assertTrue("no exceptions", exceptions.isEmpty());
+    }
+
+    @Test(timeout = 30000)
+    public void testClientThatNeverStartsTheTlsHandshakeIsClosed() throws Exception {
+        assumeTrue(isUseSslConnector());
+        connection = new Socket("localhost", sslPort);
+        final var connector = brokerService.getTransportConnectorByScheme(getConnectorScheme());
+
+        assertTrue("one connection", Wait.waitFor(() -> 1 == connector.getConnectionCount(), 15000, 10));
+        assertTrue("no dangling connections", Wait.waitFor(() -> 0 == connector.getConnectionCount(), 15000, 10));
     }
 
     @Override

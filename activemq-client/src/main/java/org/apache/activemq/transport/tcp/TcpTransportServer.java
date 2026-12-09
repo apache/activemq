@@ -31,6 +31,7 @@ import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
+import java.security.GeneralSecurityException;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Set;
@@ -57,6 +58,7 @@ import org.apache.activemq.transport.TransportServerThreadSupport;
 import org.apache.activemq.util.IOExceptionSupport;
 import org.apache.activemq.util.InetAddressUtil;
 import org.apache.activemq.util.IntrospectionSupport;
+import org.apache.activemq.util.StringArrayConverter;
 import org.apache.activemq.util.ServiceListener;
 import org.apache.activemq.util.ServiceStopper;
 import org.apache.activemq.util.ServiceSupport;
@@ -152,6 +154,7 @@ public class TcpTransportServer extends TransportServerThreadSupport implements 
             serverSocket = serverSocketFactory.createServerSocket(bind.getPort(), backlog, addr);
             configureServerSocket(serverSocket);
         } catch (IOException e) {
+            closeServerSocket();
             throw IOExceptionSupport.create("Failed to bind to server socket: " + bind + " due to: " + e, e);
         }
         try {
@@ -165,6 +168,18 @@ public class TcpTransportServer extends TransportServerThreadSupport implements 
                     bind.getQuery(), bind.getFragment()));
             } catch (URISyntaxException e2) {
                 throw IOExceptionSupport.create(e2);
+            }
+        }
+    }
+
+    // a socket left bound after a refused option would keep the port until the JVM exits
+    private void closeServerSocket() {
+        final ServerSocket socket = this.serverSocket;
+        if (socket != null) {
+            this.serverSocket = null;
+            try {
+                socket.close();
+            } catch (IOException ignored) {
             }
         }
     }
@@ -203,12 +218,59 @@ public class TcpTransportServer extends TransportServerThreadSupport implements 
                             "Invalid transport options {enabledCipherSuites=%s}", cipherSuites));
                     }
                 }
-
             }
 
             //AMQ-6599 - don't strip out set properties on the socket as we need to set them
             //on the Transport as well later
             IntrospectionSupport.setProperties(socket, transportOptions, false);
+
+            // after enabledProtocols is on the socket, a post-quantum only setting narrows it
+            if (socket instanceof SSLServerSocket) {
+                configureNamedGroups((SSLServerSocket) socket);
+            } else if (isSslServer()) {
+                configureNamedGroups(null);
+            }
+        }
+    }
+
+    /**
+     * The TLS parameters an accepted connection starts from, for a server that
+     * listens on a plain socket and builds an engine per connection.
+     */
+    protected SSLParameters engineSslParameters() throws GeneralSecurityException {
+        return new SSLParameters();
+    }
+
+    /**
+     * Key exchange and signature settings are applied to the server socket here, so
+     * they hold for the handshake of every accepted connection, including the blocking
+     * auto transports that handshake during protocol detection. The options stay in
+     * the map so the accepted transports apply them again (AMQ-6599). A setting this
+     * JDK cannot honour stops the connector from starting, like a bad cipher suite.
+     *
+     * @param socket the server socket, or null when each connection gets its own engine
+     */
+    private void configureNamedGroups(SSLServerSocket socket) throws SocketException {
+        String[] namedGroups = StringArrayConverter.convertToStringArray(transportOptions.get("namedGroups"));
+        String[] signatureSchemes = StringArrayConverter.convertToStringArray(transportOptions.get("signatureSchemes"));
+        boolean requirePostQuantum = Boolean.parseBoolean(String.valueOf(transportOptions.get("requirePostQuantumKeyExchange")));
+        if (!SslParameterSupport.isRequested(namedGroups, signatureSchemes, requirePostQuantum)) {
+            return;
+        }
+        try {
+            if (socket != null) {
+                SSLParameters sslParams = socket.getSSLParameters();
+                if (SslParameterSupport.apply(sslParams, namedGroups, signatureSchemes, requirePostQuantum)) {
+                    socket.setSSLParameters(sslParams);
+                }
+            } else {
+                // the two steps an accepted connection takes, on what its engine starts from
+                SslParameterSupport.apply(engineSslParameters(), namedGroups, signatureSchemes, requirePostQuantum);
+                SslParameterSupport.protocols(StringArrayConverter.convertToStringArray(transportOptions.get("enabledProtocols")),
+                        namedGroups, requirePostQuantum);
+            }
+        } catch (IllegalStateException | IllegalArgumentException | GeneralSecurityException e) {
+            throw new SocketException("Invalid transport options: " + e.getMessage());
         }
     }
 

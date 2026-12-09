@@ -101,6 +101,11 @@ public class TcpBufferedOutputStream extends FilterOutputStream implements TimeS
         }
     }
 
+    // for a step that blocks like a write without being one, so that a write timeout covers it
+    void setWriting(boolean writing) {
+        writeTimestamp = writing ? System.currentTimeMillis() : -1;
+    }
+
     /**
      * flush the data to the output stream This doesn't call flush on the
      * underlying outputstream, because Tcp is particularly efficent at doing

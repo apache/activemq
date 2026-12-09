@@ -37,10 +37,12 @@ import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLEngineResult;
 import javax.net.ssl.SSLEngineResult.HandshakeStatus;
 import javax.net.ssl.SSLEngineResult.Status;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSession;
 
+import org.apache.activemq.transport.tcp.SslParameterSupport;
 import org.apache.activemq.MaxFrameSizeExceededException;
 import org.apache.activemq.command.ConnectionInfo;
 import org.apache.activemq.openwire.OpenWireFormat;
@@ -60,6 +62,9 @@ public class NIOSSLTransport extends NIOTransport {
     protected String[] enabledCipherSuites;
     protected String[] enabledProtocols;
     protected boolean verifyHostName = false;
+    protected String[] namedGroups;
+    protected String[] signatureSchemes;
+    protected boolean requirePostQuantumKeyExchange;
 
     protected SSLContext sslContext;
     protected SSLEngine sslEngine;
@@ -123,11 +128,7 @@ public class NIOSSLTransport extends NIOTransport {
                     sslEngine = sslContext.createSSLEngine();
                 }
 
-                if (verifyHostName) {
-                    SSLParameters sslParams = new SSLParameters();
-                    sslParams.setEndpointIdentificationAlgorithm("HTTPS");
-                    sslEngine.setSSLParameters(sslParams);
-                }
+                configureSslParameters(sslEngine);
 
                 sslEngine.setUseClientMode(false);
                 if (enabledCipherSuites != null) {
@@ -135,7 +136,7 @@ public class NIOSSLTransport extends NIOTransport {
                 }
 
                 if (enabledProtocols != null) {
-                    sslEngine.setEnabledProtocols(enabledProtocols);
+                    sslEngine.setEnabledProtocols(protocolsToEnable());
                 }
 
                 if (wantClientAuth) {
@@ -538,9 +539,26 @@ public class NIOSSLTransport extends NIOTransport {
                         return;
                 }
             }
+        } catch (SSLException e) {
+            sendPendingAlert();
+            throw e;
         } finally {
             if (key!=null) try {key.cancel();} catch (Exception ignore) {}
             if (selector!=null) try {selector.close();} catch (Exception ignore) {}
+        }
+    }
+
+    // the engine has the alert for a refused handshake ready, without it the peer sees only a closed connection
+    private void sendPendingAlert() {
+        try {
+            if (sslEngine.getHandshakeStatus() == HandshakeStatus.NEED_WRAP) {
+                ByteBuffer alert = ByteBuffer.allocate(sslEngine.getSession().getPacketBufferSize());
+                sslEngine.wrap(ByteBuffer.allocate(0), alert);
+                alert.flip();
+                // one attempt, the connection is closed next either way
+                channel.write(alert);
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -639,5 +657,66 @@ public class NIOSSLTransport extends NIOTransport {
 
     public void setVerifyHostName(boolean verifyHostName) {
         this.verifyHostName = verifyHostName;
+    }
+
+    public String[] getNamedGroups() {
+        return namedGroups;
+    }
+
+    /**
+     * TLS named groups (key exchange algorithms) to offer, in preference order,
+     * for example {@code X25519MLKEM768,x25519}. A list of only post-quantum groups
+     * limits the connection to TLS 1.3. Not available on Java 17.
+     *
+     * <p>Inside a composite URI such as {@code failover:(...)} or {@code static:(...)}
+     * a comma separates the URIs, so write the list as {@code X25519MLKEM768%2Cx25519}
+     * or, for failover, set it once with {@code nested.namedGroups}.
+     */
+    public void setNamedGroups(String[] namedGroups) {
+        this.namedGroups = namedGroups;
+    }
+
+    public String[] getSignatureSchemes() {
+        return signatureSchemes;
+    }
+
+    /** TLS signature schemes to offer, in preference order. Not available on Java 17. */
+    public void setSignatureSchemes(String[] signatureSchemes) {
+        this.signatureSchemes = signatureSchemes;
+    }
+
+    public boolean isRequirePostQuantumKeyExchange() {
+        return requirePostQuantumKeyExchange;
+    }
+
+    /**
+     * Offer only the post-quantum hybrid key exchange groups of TLS 1.3, so a
+     * peer without them is refused. Needs a JDK whose TLS has these groups,
+     * Java 25.0.5 and later today.
+     */
+    public void setRequirePostQuantumKeyExchange(boolean requirePostQuantumKeyExchange) {
+        this.requirePostQuantumKeyExchange = requirePostQuantumKeyExchange;
+    }
+
+    // enabledProtocols replaces what configureSslParameters set, so the limit to TLSv1.3 is applied to it too
+    protected String[] protocolsToEnable() {
+        return SslParameterSupport.protocols(enabledProtocols, namedGroups, requirePostQuantumKeyExchange);
+    }
+
+    /**
+     * Hostname verification, named groups and signature schemes in one pass over the
+     * engine's own parameters. Called before the client mode and client authentication
+     * flags are set, since setSSLParameters copies those flags too.
+     */
+    protected void configureSslParameters(SSLEngine engine) {
+        if (!verifyHostName && !SslParameterSupport.isRequested(namedGroups, signatureSchemes, requirePostQuantumKeyExchange)) {
+            return;
+        }
+        SSLParameters sslParams = engine.getSSLParameters();
+        if (verifyHostName) {
+            sslParams.setEndpointIdentificationAlgorithm("HTTPS");
+        }
+        SslParameterSupport.apply(sslParams, namedGroups, signatureSchemes, requirePostQuantumKeyExchange);
+        engine.setSSLParameters(sslParams);
     }
 }
