@@ -516,7 +516,16 @@ public class ProtocolConverter {
         tx.setTransactionId(activemqTx);
         tx.setType(TransactionInfo.BEGIN);
 
-        sendToActiveMQ(tx, createResponseHandler(command));
+        ResponseHandler receiptHandler = createResponseHandler(command);
+        // Even without a receipt, we need the broker reply to discard a rejected ID.
+        sendToActiveMQ(tx, (converter, response) -> {
+            if (response.isException()) {
+                transactions.remove(stompTx, activemqTx);
+                handleException(((ExceptionResponse) response).getException(), command);
+            } else if (receiptHandler != null) {
+                receiptHandler.onResponse(converter, response);
+            }
+        });
     }
 
     protected void onStompCommit(StompFrame command) throws ProtocolException {

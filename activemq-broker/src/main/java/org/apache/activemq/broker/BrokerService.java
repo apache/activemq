@@ -42,6 +42,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
+import jakarta.jms.ResourceAllocationException;
 import javax.management.InstanceNotFoundException;
 import javax.management.MalformedObjectNameException;
 import javax.management.ObjectName;
@@ -271,8 +272,8 @@ public class BrokerService implements Service {
     private final List<Runnable> preShutdownHooks = new CopyOnWriteArrayList<>();
 
     private int maxUncommittedCount = DEFAULT_MAX_UNCOMMITTED_COUNT;
-    private int maxOpenTransactionsPerConnection = 0;
-    private int maxOpenTransactions = 0;
+    private volatile int maxOpenTransactionsPerConnection;
+    private volatile int maxOpenTransactions;
     private final AtomicInteger openTransactionCount = new AtomicInteger();
     private int maxInflatedDataSize = OpenWireFormat.DEFAULT_MAX_INFLATED_DATA_SIZE;
 
@@ -889,6 +890,8 @@ public class BrokerService implements Service {
             // Clear SelectorParser cache to free memory
             SelectorParser.clearCache();
         } finally {
+            // Recovery counts any prepared XA transactions again on restart.
+            openTransactionCount.set(0);
             started.set(false);
             stopped.set(true);
             stoppedLatch.countDown();
@@ -3450,11 +3453,8 @@ public class BrokerService implements Service {
     }
 
     /**
-     * Sets the maximum number of transactions the broker may hold open at once
-     * across all connections. This is the broker-wide counterpart to
-     * {@link #setMaxOpenTransactionsPerConnection(int)}: once the broker is
-     * holding this many open transactions, a begin on any connection is
-     * rejected until a transaction is finished.
+     * Sets the broker-wide limit, including prepared XA transactions that
+     * remain open after their original connection closes.
      * <p>
      * The value is read on each begin, so it may be changed at runtime. A value
      * of 0 (the default) disables the limit.
@@ -3464,30 +3464,32 @@ public class BrokerService implements Service {
     }
 
     /**
-     * @return the number of transactions currently open across all connections.
+     * @return the number of open broker transactions, including prepared XA transactions
      */
     public int getCurrentOpenTransactionCount() {
         return openTransactionCount.get();
     }
 
-    /**
-     * Records that a connection has opened a transaction. Called from the
-     * transport layer as transactions begin.
-     */
-    public void incrementOpenTransactionCount() {
-        openTransactionCount.incrementAndGet();
+    void reserveOpenTransaction(boolean recovering) throws ResourceAllocationException {
+        // Prepared transactions must be recovered even if the limit was lowered.
+        int limit = recovering ? 0 : maxOpenTransactions;
+        if (limit <= 0) {
+            openTransactionCount.incrementAndGet();
+            return;
+        }
+        // Two connections must not both claim the last slot.
+        int current;
+        do {
+            current = openTransactionCount.get();
+            if (current >= limit) {
+                throw new ResourceAllocationException("The broker has reached the maximum number of open transactions ("
+                        + limit + ").");
+            }
+        } while (!openTransactionCount.compareAndSet(current, current + 1));
     }
 
-    /**
-     * Records that a connection has finished or released open transactions.
-     *
-     * @param count the number of transactions released; ignored when not
-     * positive.
-     */
-    public void decrementOpenTransactionCount(int count) {
-        if (count > 0) {
-            openTransactionCount.addAndGet(-count);
-        }
+    public void releaseOpenTransaction() {
+        openTransactionCount.decrementAndGet();
     }
 
     public int getMaxInflatedDataSize() {

@@ -471,49 +471,20 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
         }
         // Avoid replaying dup commands
         if (cs.getTransactionState(info.getTransactionId()) == null) {
-            verifyOpenTransactionLimits(cs);
+            int limit = brokerService.getMaxOpenTransactionsPerConnection();
+            if (limit > 0 && cs.getTransactionStates().size() >= limit) {
+                throw new ResourceAllocationException("The connection has reached the maximum number of open transactions ("
+                        + limit + ").");
+            }
             cs.addTransactionState(info.getTransactionId());
-            brokerService.incrementOpenTransactionCount();
             try {
                 broker.beginTransaction(context, info.getTransactionId());
             } catch (Exception e) {
-                // Begin failed, so undo the bookkeeping for it.
-                if (cs.removeTransactionState(info.getTransactionId()) != null) {
-                    brokerService.decrementOpenTransactionCount(1);
-                }
+                cs.removeTransactionState(info.getTransactionId());
                 throw e;
             }
         }
         return null;
-    }
-
-    /**
-     * Enforces the configured per-connection and broker-wide open transaction
-     * limits before a new transaction is opened. Both limits are read fresh so
-     * they can be adjusted at runtime, and a value of 0 disables that limit.
-     */
-    private void verifyOpenTransactionLimits(TransportConnectionState cs) throws ResourceAllocationException {
-        int perConnectionLimit = brokerService.getMaxOpenTransactionsPerConnection();
-        if (perConnectionLimit > 0 && cs.getTransactionStates().size() >= perConnectionLimit) {
-            throw new ResourceAllocationException("The connection has reached the maximum number of open transactions ("
-                    + perConnectionLimit + ").");
-        }
-        int brokerLimit = brokerService.getMaxOpenTransactions();
-        if (brokerLimit > 0 && brokerService.getCurrentOpenTransactionCount() >= brokerLimit) {
-            throw new ResourceAllocationException("The broker has reached the maximum number of open transactions ("
-                    + brokerLimit + ").");
-        }
-    }
-
-    /**
-     * Removes the transaction state for the given id and keeps the broker-wide
-     * open transaction count in step, decrementing only when a state was
-     * actually present so the count cannot drift.
-     */
-    private void releaseTransactionState(TransportConnectionState cs, TransactionId transactionId) {
-        if (cs.removeTransactionState(transactionId) != null) {
-            brokerService.decrementOpenTransactionCount(1);
-        }
     }
 
     @Override
@@ -572,7 +543,7 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
             transactionState.setPreparedResult(result);
             if (result == XAResource.XA_RDONLY) {
                 // we are done, no further rollback or commit from TM
-                releaseTransactionState(cs, info.getTransactionId());
+                cs.removeTransactionState(info.getTransactionId());
             }
             IntegerResponse response = new IntegerResponse(result);
             return response;
@@ -584,19 +555,25 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
 
     @Override
     public Response processCommitTransactionOnePhase(TransactionInfo info) throws Exception {
-        TransportConnectionState cs = lookupConnectionState(info.getConnectionId());
-        context = cs.getContext();
-        releaseTransactionState(cs, info.getTransactionId());
-        broker.commitTransaction(context, info.getTransactionId(), true);
-        return null;
+        return processCommitTransaction(info, true);
     }
 
     @Override
     public Response processCommitTransactionTwoPhase(TransactionInfo info) throws Exception {
+        return processCommitTransaction(info, false);
+    }
+
+    private Response processCommitTransaction(TransactionInfo info, boolean onePhase) throws Exception {
         TransportConnectionState cs = lookupConnectionState(info.getConnectionId());
         context = cs.getContext();
-        releaseTransactionState(cs, info.getTransactionId());
-        broker.commitTransaction(context, info.getTransactionId(), false);
+        try {
+            broker.commitTransaction(context, info.getTransactionId(), onePhase);
+        } finally {
+            // Keep failed local commits counted until rollback removes the broker transaction.
+            if (info.getTransactionId().isXATransaction() || !context.getTransactions().containsKey(info.getTransactionId())) {
+                cs.removeTransactionState(info.getTransactionId());
+            }
+        }
         return null;
     }
 
@@ -604,7 +581,7 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
     public Response processRollbackTransaction(TransactionInfo info) throws Exception {
         TransportConnectionState cs = lookupConnectionState(info.getConnectionId());
         context = cs.getContext();
-        releaseTransactionState(cs, info.getTransactionId());
+        cs.removeTransactionState(info.getTransactionId());
         broker.rollbackTransaction(context, info.getTransactionId());
         return null;
     }
@@ -965,10 +942,6 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
             } catch (Throwable e) {
                 SERVICELOG.warn("Failed to remove connection {}", cs.getInfo(), e);
             }
-            // Release any transactions still open on this connection from the
-            // broker-wide count; broker.removeConnection has already rolled
-            // them back.
-            brokerService.decrementOpenTransactionCount(cs.getTransactionStates().size());
             TransportConnectionState state = unregisterConnectionState(id);
             if (state != null) {
                 synchronized (brokerConnectionStates) {
