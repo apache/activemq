@@ -208,6 +208,13 @@ public class SimpleCachedLDAPAuthorizationMap implements AuthorizationMap {
 
             }
         } catch (NamingException e) {
+            if (eventContext != null) {
+                eventContext.close();
+            }
+            if (context != null) {
+                context.close();
+            }
+            eventContext = null;
             context = null;
             throw e;
         }
