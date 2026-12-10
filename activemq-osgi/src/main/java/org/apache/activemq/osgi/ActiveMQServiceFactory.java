@@ -20,6 +20,7 @@ import java.util.Collections;
 import java.util.Dictionary;
 import java.util.Enumeration;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
@@ -183,7 +184,7 @@ public class ActiveMQServiceFactory implements ManagedServiceFactory {
 	}
 
     synchronized public void destroy() {
-        Set<String> tmpBrokersSet = brokers.keySet();
+        Set<String> tmpBrokersSet = new HashSet<>(brokers.keySet());
         for (String broker : tmpBrokersSet) {
             deleted(broker);
         }
