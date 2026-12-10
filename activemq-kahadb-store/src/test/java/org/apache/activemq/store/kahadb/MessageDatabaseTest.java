@@ -19,6 +19,13 @@ package org.apache.activemq.store.kahadb;
 
 import org.apache.activemq.ActiveMQMessageAuditNoSync;
 import org.apache.activemq.broker.BrokerService;
+import org.apache.activemq.command.ActiveMQMessage;
+import org.apache.activemq.command.ActiveMQTopic;
+import org.apache.activemq.command.MessageAck;
+import org.apache.activemq.command.MessageId;
+import org.apache.activemq.command.ProducerId;
+import org.apache.activemq.command.SubscriptionInfo;
+import org.apache.activemq.store.TopicMessageStore;
 import org.apache.activemq.store.kahadb.disk.journal.Journal;
 import org.apache.activemq.util.ByteSequence;
 import org.junit.Rule;
@@ -112,6 +119,57 @@ public class MessageDatabaseTest {
         try {
             kaha.start();
             assertTrue("Value from journal recovered ok", kaha.getMetadata().producerSequenceIdTracker.isDuplicate(messsageId));
+        } finally {
+            kaha.stop();
+        }
+    }
+
+    @Test
+    public void testRestartPreservesNextSequenceAfterUnmatchedAcks() throws Exception {
+        KahaDBStore kaha = new KahaDBStore();
+        kaha.setDirectory(temporaryFolder.newFolder());
+        ActiveMQTopic topic = new ActiveMQTopic("restart.sequence");
+        ProducerId producerId = new ProducerId("restart:1:1");
+        ActiveMQMessage next = new ActiveMQMessage();
+        next.setDestination(topic);
+        next.setPersistent(true);
+        next.setMessageId(new MessageId(producerId, 4));
+
+        kaha.start();
+        try {
+            TopicMessageStore topicStore = kaha.createTopicMessageStore(topic);
+            topicStore.start();
+            SubscriptionInfo subscription = new SubscriptionInfo("client", "sub");
+            subscription.setDestination(topic);
+            topicStore.addSubscription(subscription, false);
+
+            MessageAck unmatched = new MessageAck();
+            unmatched.setDestination(topic);
+            unmatched.setAckType(MessageAck.UNMATCHED_ACK_TYPE);
+            unmatched.setMessageCount(1);
+            for (int i = 1; i <= 3; i++) {
+                ActiveMQMessage message = new ActiveMQMessage();
+                message.setDestination(topic);
+                message.setPersistent(true);
+                message.setMessageId(new MessageId(producerId, i));
+                topicStore.addMessage(null, message);
+                if (i > 1) {
+                    unmatched.setLastMessageId(message.getMessageId());
+                    topicStore.acknowledge(null, "client", "sub", message.getMessageId(), unmatched);
+                }
+            }
+        } finally {
+            kaha.stop();
+        }
+
+        kaha.start();
+        try {
+            TopicMessageStore topicStore = kaha.createTopicMessageStore(topic);
+            topicStore.start();
+            assertEquals(1, topicStore.getMessageCount("client", "sub"));
+            topicStore.addMessage(null, next);
+            assertEquals(3L, next.getMessageId().getFutureOrSequenceLong());
+            assertEquals(2, topicStore.getMessageCount("client", "sub"));
         } finally {
             kaha.stop();
         }

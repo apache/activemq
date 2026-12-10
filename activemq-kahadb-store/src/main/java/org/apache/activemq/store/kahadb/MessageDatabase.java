@@ -2734,15 +2734,14 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
                     }
                 }
             } else {
-                // update based on ackPositions for unmatched, last entry is always the next
+                // Pending ack ranges are sorted; the tail holds the next sequence even after unmatched acks.
                 Iterator<Entry<String, SequenceSet>> subscriptions = rc.ackPositions.iterator(tx);
                 while (subscriptions.hasNext()) {
                     Entry<String, SequenceSet> subscription = subscriptions.next();
                     SequenceSet pendingAcks = subscription.getValue();
                     if (pendingAcks != null && !pendingAcks.isEmpty()) {
-                        for (Long sequenceId : pendingAcks) {
-                            rc.orderIndex.nextMessageId = Math.max(rc.orderIndex.nextMessageId, sequenceId);
-                        }
+                        rc.orderIndex.nextMessageId =
+                                Math.max(rc.orderIndex.nextMessageId, pendingAcks.getTail().getLast());
                     }
                 }
             }
