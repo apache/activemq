@@ -19,10 +19,13 @@ package org.apache.activemq.store.kahadb.disk.index;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.UnaryOperator;
 
 import org.apache.activemq.store.kahadb.disk.index.ListNode.ListIterator;
 import org.apache.activemq.store.kahadb.disk.page.Page;
@@ -205,6 +208,37 @@ public class ListIndex<Key,Value> implements Index<Key,Value> {
         flushCache();
 
         return add(tx, key, value);
+    }
+
+    /**
+     * Update the given keys in a list with unique keys, storing changes by node.
+     * The updater receives null for missing keys, which are appended.
+     */
+    synchronized public void updateAll(Transaction tx, Set<Key> keys, UnaryOperator<Value> update) throws IOException {
+        assertLoaded();
+        int updated = 0;
+        long pageId = getHeadPageId();
+        while (pageId != NOT_SET && updated < keys.size()) {
+            ListNode<Key, Value> node = loadNode(tx, pageId);
+            // The update can split the node; the new entries are already updated.
+            pageId = node.getNext();
+            updated += node.updateValues(tx, keys, update);
+        }
+
+        if (updated == keys.size()) {
+            return;
+        }
+
+        // New keys are uncommon. Avoid copying the key set on the steady-state path.
+        Set<Key> missing = new LinkedHashSet<>(keys);
+        if (updated != 0) {
+            for (Iterator<Entry<Key, Value>> it = iterator(tx); it.hasNext();) {
+                missing.remove(it.next().getKey());
+            }
+        }
+        for (Key key : missing) {
+            add(tx, key, update.apply(null));
+        }
     }
 
     synchronized public Value add(Transaction tx, Key key, Value value) throws IOException {
