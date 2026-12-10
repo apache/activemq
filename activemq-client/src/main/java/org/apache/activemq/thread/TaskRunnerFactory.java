@@ -48,6 +48,9 @@ public class TaskRunnerFactory implements Executor {
 
     private static final Logger LOG = LoggerFactory.getLogger(TaskRunnerFactory.class);
     private final AtomicReference<ExecutorService> executorRef = new AtomicReference<>();
+    // Select persistent runners by executor identity, not by the virtual-thread flag.
+    // An injected pool may be bounded: a persistent runner holds its worker even when idle.
+    private volatile ExecutorService virtualThreadExecutor;
     private int maxIterationsPerRun;
     private String name;
     private int priority;
@@ -58,10 +61,14 @@ public class TaskRunnerFactory implements Executor {
     private final AtomicBoolean initDone = new AtomicBoolean(false);
     private int maxThreadPoolSize = getDefaultMaximumPoolSize();
     private RejectedExecutionHandler rejectedTaskHandler = null;
+    /** system property that turns on virtual thread task runners for every factory that is not told otherwise */
+    public static final String USE_VIRTUAL_THREAD_TASK_RUNNER_PROPERTY = "org.apache.activemq.UseVirtualThreadTaskRunner";
+
     private ClassLoader threadClassLoader;
 
     // [AMQ-9394] Virtual Thread support
-    private boolean virtualThreadTaskRunner = false;
+    // null follows the system property, true or false is an explicit choice
+    private Boolean virtualThreadTaskRunner;
 
     public TaskRunnerFactory() {
         this("ActiveMQ Task");
@@ -94,7 +101,8 @@ public class TaskRunnerFactory implements Executor {
         this.maxIterationsPerRun = maxIterationsPerRun;
         this.dedicatedTaskRunner = dedicatedTaskRunner;
         this.maxThreadPoolSize = maxThreadPoolSize;
-        this.virtualThreadTaskRunner = virtualThreadTaskRunner;
+        // false leaves the system property default in place, as it always has
+        this.virtualThreadTaskRunner = virtualThreadTaskRunner ? Boolean.TRUE : null;
     }
 
     public void init() {
@@ -106,8 +114,11 @@ public class TaskRunnerFactory implements Executor {
             synchronized(this) {
                 //need to recheck if initDone is true under the lock
                 if (!initDone.get()) {
-                    if (virtualThreadTaskRunner || "true".equalsIgnoreCase(System.getProperty("org.apache.activemq.UseVirtualThreadTaskRunner")) ) {
-                        executorRef.compareAndSet(null, createVirtualThreadExecutor());
+                    if (isVirtualThreadTaskRunner()) {
+                        if (executorRef.get() == null) {
+                            virtualThreadExecutor = createVirtualThreadExecutor();
+                            executorRef.set(virtualThreadExecutor);
+                        }
                     } else if (dedicatedTaskRunner || "true".equalsIgnoreCase(System.getProperty("org.apache.activemq.UseDedicatedTaskRunner"))) {
                         executorRef.set(null);
                     } else {
@@ -164,6 +175,7 @@ public class TaskRunnerFactory implements Executor {
         //but then getting null from executorRef
         synchronized(this) {
             executorRef.set(null);
+            virtualThreadExecutor = null;
             initDone.set(false);
         }
     }
@@ -172,7 +184,7 @@ public class TaskRunnerFactory implements Executor {
         init();
         ExecutorService executor = executorRef.get();
         if (executor != null) {
-            if(isVirtualThreadTaskRunner()) {
+            if (executor == virtualThreadExecutor) {
                 return createVirtualThreadTaskRunner(executor, task, maxIterationsPerRun);
             } else {
                 return new PooledTaskRunner(executor, task, maxIterationsPerRun);
@@ -239,11 +251,14 @@ public class TaskRunnerFactory implements Executor {
         return rc;
     }
 
+    // The JDK 21 classes ship in this artifact under META-INF/versions/21, so they are
+    // loaded through this class's own loader. threadClassLoader is the context loader
+    // for spawned threads and is unset on the client, where it would mean the bootstrap loader.
     protected ExecutorService createVirtualThreadExecutor() {
         assertJDK21VirtualThreadSupport();
 
         try {
-            Class<?> virtualThreadExecutorClass = Class.forName("org.apache.activemq.thread.VirtualThreadExecutor", false, threadClassLoader);
+            Class<?> virtualThreadExecutorClass = Class.forName("org.apache.activemq.thread.VirtualThreadExecutor", false, TaskRunnerFactory.class.getClassLoader());
             Method method = virtualThreadExecutorClass.getMethod("createVirtualThreadExecutorService", String.class, AtomicLong.class, Logger.class);
             Object result = method.invoke(null, name, id, LOG);
             if(!ExecutorService.class.isAssignableFrom(result.getClass())) {
@@ -261,7 +276,7 @@ public class TaskRunnerFactory implements Executor {
         assertJDK21VirtualThreadSupport();
 
         try {
-            Class<?> virtualThreadTaskRunnerClass = Class.forName("org.apache.activemq.thread.VirtualThreadTaskRunner", false, threadClassLoader);
+            Class<?> virtualThreadTaskRunnerClass = Class.forName("org.apache.activemq.thread.VirtualThreadTaskRunner", false, TaskRunnerFactory.class.getClassLoader());
             Constructor<?> constructor = virtualThreadTaskRunnerClass.getConstructor(Executor.class, Task.class, Integer.TYPE);
             Object result = constructor.newInstance(executor, task, maxIterations);
             if(!TaskRunner.class.isAssignableFrom(result.getClass())) {
@@ -272,6 +287,11 @@ public class TaskRunnerFactory implements Executor {
             LOG.error("VirtualThreadTaskRunner class failed to load", e);
             throw new IllegalStateException(e);
         }
+    }
+
+    /** the process wide default from {@link #USE_VIRTUAL_THREAD_TASK_RUNNER_PROPERTY} */
+    public static boolean isVirtualThreadTaskRunnerDefault() {
+        return "true".equalsIgnoreCase(System.getProperty(USE_VIRTUAL_THREAD_TASK_RUNNER_PROPERTY));
     }
 
     private void assertJDK21VirtualThreadSupport() {
@@ -287,7 +307,12 @@ public class TaskRunnerFactory implements Executor {
     }
 
     public void setExecutor(ExecutorService executor) {
-        this.executorRef.set(executor);
+        synchronized (this) {
+            if (executor != virtualThreadExecutor) {
+                virtualThreadExecutor = null;
+            }
+            this.executorRef.set(executor);
+        }
     }
 
     public int getMaxIterationsPerRun() {
@@ -330,11 +355,33 @@ public class TaskRunnerFactory implements Executor {
         this.dedicatedTaskRunner = dedicatedTaskRunner;
     }
 
+    /**
+     * The effective setting: the explicit choice if there is one, otherwise the
+     * {@link #USE_VIRTUAL_THREAD_TASK_RUNNER_PROPERTY} system property.
+     */
     public boolean isVirtualThreadTaskRunner() {
+        return virtualThreadTaskRunner != null ? virtualThreadTaskRunner : isVirtualThreadTaskRunnerDefault();
+    }
+
+    /**
+     * True turns virtual threads on. False leaves the system property default in
+     * place, so existing configurations keep it; use
+     * {@link #setVirtualThreadTaskRunnerOverride(Boolean)} to turn them off.
+     */
+    public void setVirtualThreadTaskRunner(boolean virtualThreadTaskRunner) {
+        this.virtualThreadTaskRunner = virtualThreadTaskRunner ? Boolean.TRUE : null;
+    }
+
+    /** the explicit choice, null when the system property decides */
+    public Boolean getVirtualThreadTaskRunnerOverride() {
         return virtualThreadTaskRunner;
     }
 
-    public void setVirtualThreadTaskRunner(boolean virtualThreadTaskRunner) {
+    /**
+     * An explicit choice that wins over the system property in either direction,
+     * or null to follow it. Takes effect only before the factory is initialized.
+     */
+    public void setVirtualThreadTaskRunnerOverride(Boolean virtualThreadTaskRunner) {
         this.virtualThreadTaskRunner = virtualThreadTaskRunner;
     }
 
