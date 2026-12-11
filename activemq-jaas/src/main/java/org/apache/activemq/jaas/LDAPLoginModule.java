@@ -129,9 +129,9 @@ public class LDAPLoginModule implements LoginModule {
         else
         	password="";
 
-        // authenticate will throw LoginException
-        // in case of failed authentication
-        authenticate(username, password);
+        if (!authenticate(username, password)) {
+            throw new FailedLoginException("LDAP authentication failed");
+        }
 
         user = new UserPrincipal(username);
         succeeded = true;
@@ -197,6 +197,9 @@ public class LDAPLoginModule implements LoginModule {
     }
 
     protected boolean authenticate(String username, String password) throws LoginException {
+        if (!isLoginPropertySet(USER_SEARCH_MATCHING)) {
+            throw new FailedLoginException("LDAP login requires userSearchMatching");
+        }
 
         MessageFormat userSearchMatchingFormat;
         boolean userSearchSubtreeBool;
@@ -211,9 +214,6 @@ public class LDAPLoginModule implements LoginModule {
             ex.initCause(ne);
             throw ex;
         }
-
-        if (!isLoginPropertySet(USER_SEARCH_MATCHING))
-        	return false;
 
         userSearchMatchingFormat = new MessageFormat(getLDAPPropertyValue(USER_SEARCH_MATCHING));
         userSearchSubtreeBool = Boolean.valueOf(getLDAPPropertyValue(USER_SEARCH_SUBTREE));
