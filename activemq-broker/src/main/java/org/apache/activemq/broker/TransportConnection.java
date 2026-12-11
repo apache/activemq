@@ -417,18 +417,28 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
                 Message messageSend = (Message) command;
                 ProducerId producerId = messageSend.getProducerId();
                 ProducerBrokerExchange producerExchange = getProducerBrokerExchange(producerId);
-                transaction = producerExchange.getConnectionContext().getTransactions().get(messageSend.getTransactionId());
+                transaction = findTransaction(producerExchange.getConnectionContext(), messageSend.getTransactionId());
             } else if (command instanceof  MessageAck) {
                 MessageAck messageAck = (MessageAck) command;
                 ConsumerBrokerExchange consumerExchange = getConsumerBrokerExchange(messageAck.getConsumerId());
                 if (consumerExchange != null) {
-                    transaction = consumerExchange.getConnectionContext().getTransactions().get(messageAck.getTransactionId());
+                    transaction = findTransaction(consumerExchange.getConnectionContext(), messageAck.getTransactionId());
                 }
             }
         } catch(Exception ignored){
             LOG.trace("failed to find active transaction for command: {}", command, ignored);
         }
         return transaction;
+    }
+
+    private Transaction findTransaction(ConnectionContext connectionContext, TransactionId transactionId) throws Exception {
+        if (transactionId != null && transactionId.isXATransaction()) {
+            // XA branches are held by the TransactionBroker, not in the connection's
+            // map of local transactions.
+            TransactionBroker transactionBroker = (TransactionBroker) broker.getAdaptor(TransactionBroker.class);
+            return transactionBroker != null ? transactionBroker.getTransaction(connectionContext, transactionId, false) : null;
+        }
+        return connectionContext.getTransactions().get(transactionId);
     }
 
     private boolean isInTransaction(Command command) {
