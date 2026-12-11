@@ -86,6 +86,7 @@ import org.apache.activemq.store.kahadb.disk.util.SequenceSet;
 import org.apache.activemq.store.kahadb.scheduler.JobSchedulerStoreImpl;
 import org.apache.activemq.usage.SystemUsage;
 import org.apache.activemq.util.IOExceptionSupport;
+import org.apache.activemq.util.MarshallingSupport;
 import org.apache.activemq.util.ServiceStopper;
 import org.apache.activemq.util.SubscriptionKey;
 import org.apache.activemq.util.ThreadPoolUtils;
@@ -1405,7 +1406,8 @@ public class KahaDBStore extends MessageDatabase implements PersistenceAdapter, 
 
     String subscriptionKey(String clientId, String subscriptionName) {
         String key = clientId + ":" + subscriptionName;
-        if (key.length() > MAX_SUBSCRIPTION_KEY_LENGTH) {
+        if (key.length() > MAX_SUBSCRIPTION_KEY_LENGTH
+                || MarshallingSupport.countUTFBytes(key) > MAX_SUBSCRIPTION_KEY_LENGTH) {
             throw new IllegalArgumentException("Subscription key exceeds max length " + MAX_SUBSCRIPTION_KEY_LENGTH);
         }
         return key;
