@@ -78,6 +78,19 @@ public class WireFormatNegotiator extends TransportFilter {
     public void sendWireFormat() throws IOException {
         try {
             WireFormatInfo info = wireFormat.getPreferedWireFormatInfo();
+            int receiveDepth = wireFormat.getMaxThrowableCauseDepth();
+            if (info.getMaxThrowableCauseDepth() != receiveDepth) {
+                // A copy of the wire format can share its preferred info with the original.
+                // Build a fresh advertisement rather than mutating shared or cached properties.
+                WireFormatInfo advertisement = new WireFormatInfo();
+                advertisement.setVersion(info.getVersion());
+                advertisement.setMagic(info.getMagic());
+                for (var property : info.getProperties().entrySet()) {
+                    advertisement.setProperty(property.getKey(), property.getValue());
+                }
+                advertisement.setMaxThrowableCauseDepth(receiveDepth);
+                info = advertisement;
+            }
             if (LOG.isDebugEnabled()) {
                 LOG.debug("Sending: " + info);
             }
