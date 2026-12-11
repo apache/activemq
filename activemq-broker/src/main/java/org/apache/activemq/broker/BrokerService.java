@@ -89,6 +89,7 @@ import org.apache.activemq.command.ActiveMQQueue;
 import org.apache.activemq.command.BrokerId;
 import org.apache.activemq.command.ProducerInfo;
 import org.apache.activemq.filter.DestinationFilter;
+import org.apache.activemq.management.CountStatisticImpl;
 import org.apache.activemq.network.DiscoveryNetworkConnector;
 import org.apache.activemq.network.NetworkConnector;
 import org.apache.activemq.network.jms.JmsConnector;
@@ -139,6 +140,16 @@ public class BrokerService implements Service {
     public static final long DEFAULT_START_TIMEOUT = 600000L;
     public static final int MAX_SCHEDULER_REPEAT_ALLOWED = 1000;
     public static final int DEFAULT_MAX_UNCOMMITTED_COUNT = 0;
+    /**
+     * JMS error code carried by the ResourceAllocationException that refuses a
+     * begin because an open transaction limit was reached.
+     */
+    public static final String OPEN_TRANSACTION_LIMIT_ERROR_CODE = "OPEN_TRANSACTION_LIMIT";
+    /**
+     * Value of maxOpenLocalTransactionsPerConnection and maxOpenTransactions that
+     * disables the check. It is the default for both.
+     */
+    public static final int OPEN_TRANSACTION_LIMIT_DISABLED = -1;
     
     private static final Logger LOG = LoggerFactory.getLogger(BrokerService.class);
 
@@ -272,9 +283,13 @@ public class BrokerService implements Service {
     private final List<Runnable> preShutdownHooks = new CopyOnWriteArrayList<>();
 
     private int maxUncommittedCount = DEFAULT_MAX_UNCOMMITTED_COUNT;
-    private volatile int maxOpenTransactionsPerConnection;
-    private volatile int maxOpenTransactions;
+    private volatile int maxOpenLocalTransactionsPerConnection = OPEN_TRANSACTION_LIMIT_DISABLED;
+    private volatile int maxOpenTransactions = OPEN_TRANSACTION_LIMIT_DISABLED;
     private final AtomicInteger openTransactionCount = new AtomicInteger();
+    // Broker-wide total; each connector's count is its child and each connection's
+    // count is the connector's child, so a refusal counted on a connection rolls up.
+    private final CountStatisticImpl openTransactionLimitExceeded = new CountStatisticImpl("openTransactionLimitExceeded",
+            "The number of transaction begins refused because an open transaction limit was reached");
     private int maxInflatedDataSize = OpenWireFormat.DEFAULT_MAX_INFLATED_DATA_SIZE;
 
     static {
@@ -2468,6 +2483,7 @@ public class BrokerService implements Service {
         destinationFactory.setRegionBroker(regionBroker);
         regionBroker.setKeepDurableSubsActive(keepDurableSubsActive);
         regionBroker.getDestinationStatistics().setEnabled(enableStatistics);
+        openTransactionLimitExceeded.setEnabled(enableStatistics);
         regionBroker.setAllowTempAutoCreationOnSend(isAllowTempAutoCreationOnSend());
         if (brokerId != null) {
             regionBroker.setBrokerId(brokerId);
@@ -2817,6 +2833,7 @@ public class BrokerService implements Service {
             connector = registerConnectorMBean(connector);
         }
         connector.getStatistics().setEnabled(enableStatistics);
+        connector.getStatistics().getOpenTransactionLimitExceeded().setParent(openTransactionLimitExceeded);
         if(connector.isAutoStart()) {
             connector.start();
         }
@@ -3421,46 +3438,73 @@ public class BrokerService implements Service {
     }
 
     /**
-     * @return the maximum number of transactions a single connection may hold
-     * open at once, or 0 (the default) for no limit.
+     * @return the maximum number of local transactions a single connection may
+     * hold open at once, 0 if connections may not open local transactions, or
+     * -1 (the default) if the check is disabled.
      */
-    public int getMaxOpenTransactionsPerConnection() {
-        return maxOpenTransactionsPerConnection;
+    public int getMaxOpenLocalTransactionsPerConnection() {
+        return maxOpenLocalTransactionsPerConnection;
     }
 
     /**
-     * Sets the maximum number of transactions a single connection may hold open
-     * at once. A transaction is opened by a BEGIN and stays open until its
+     * Sets the maximum number of local transactions a single connection may hold
+     * open at once. A transaction is opened by a BEGIN and stays open until its
      * COMMIT, ROLLBACK or the connection closing, so a connection that keeps
      * beginning transactions without finishing them accumulates connection
-     * state without bound. Once the limit is reached further begins on that
-     * connection are rejected until a transaction is finished.
+     * state without bound. Once the limit is reached further local begins on
+     * that connection are rejected until a transaction is finished.
+     * <p>
+     * XA transactions are not counted here: a branch can be joined from
+     * several connections and finished from any of them, and a prepared one
+     * outlives its connection. They count toward {@link #setMaxOpenTransactions(int)}
+     * only.
      * <p>
      * The value is read on each begin, so it may be changed at runtime. A value
-     * of 0 (the default) disables the limit; the recommended value is 10000.
-     * The default is expected to become 10000 in 7.0.
+     * of 0 refuses every local begin; -1 (the default) disables the check. The
+     * recommended starting value is 1000. Operators need to adjust it to their
+     * environment: it must stay above the number of local transactions a
+     * legitimate client holds open at once on one connection, for example a
+     * pooled connection shared by many transacted sessions.
+     * The default is expected to become 1000 in 7.0.
+     *
+     * @throws IllegalArgumentException if the value is less than -1
      */
-    public void setMaxOpenTransactionsPerConnection(int maxOpenTransactionsPerConnection) {
-        this.maxOpenTransactionsPerConnection = maxOpenTransactionsPerConnection;
+    public void setMaxOpenLocalTransactionsPerConnection(int maxOpenLocalTransactionsPerConnection) {
+        this.maxOpenLocalTransactionsPerConnection = checkOpenTransactionLimit("maxOpenLocalTransactionsPerConnection",
+                maxOpenLocalTransactionsPerConnection);
     }
 
     /**
      * @return the maximum number of transactions the broker may hold open at
-     * once across all connections, or 0 (the default) for no limit.
+     * once across all connections, 0 if clients may not open transactions, or
+     * -1 (the default) if the check is disabled.
      */
     public int getMaxOpenTransactions() {
         return maxOpenTransactions;
     }
 
     /**
-     * Sets the broker-wide limit, including prepared XA transactions that
-     * remain open after their original connection closes.
+     * Sets the broker-wide limit on open transactions, local and XA, including
+     * prepared XA transactions that remain open after their original connection
+     * closes. It is the only limit on XA transactions.
      * <p>
      * The value is read on each begin, so it may be changed at runtime. A value
-     * of 0 (the default) disables the limit.
+     * of 0 refuses every begin a client makes; -1 (the default) disables the
+     * check. Transactions the broker starts itself are counted but never
+     * refused, even at 0.
+     *
+     * @throws IllegalArgumentException if the value is less than -1
      */
     public void setMaxOpenTransactions(int maxOpenTransactions) {
-        this.maxOpenTransactions = maxOpenTransactions;
+        this.maxOpenTransactions = checkOpenTransactionLimit("maxOpenTransactions", maxOpenTransactions);
+    }
+
+    private static int checkOpenTransactionLimit(String name, int value) {
+        if (value < OPEN_TRANSACTION_LIMIT_DISABLED) {
+            throw new IllegalArgumentException(name + " must be -1 (disabled), 0 (no transactions) or a positive limit, but was "
+                    + value);
+        }
+        return value;
     }
 
     /**
@@ -3470,10 +3514,11 @@ public class BrokerService implements Service {
         return openTransactionCount.get();
     }
 
-    void reserveOpenTransaction(boolean recovering) throws ResourceAllocationException {
-        // Prepared transactions must be recovered even if the limit was lowered.
-        int limit = recovering ? 0 : maxOpenTransactions;
-        if (limit <= 0) {
+    void reserveOpenTransaction(boolean excludedFromLimit) throws ResourceAllocationException {
+        // Recovered prepared transactions and transactions the broker starts for its
+        // own work are counted but never refused, even if the limit was lowered.
+        int limit = maxOpenTransactions;
+        if (excludedFromLimit || limit == OPEN_TRANSACTION_LIMIT_DISABLED) {
             openTransactionCount.incrementAndGet();
             return;
         }
@@ -3482,14 +3527,60 @@ public class BrokerService implements Service {
         do {
             current = openTransactionCount.get();
             if (current >= limit) {
-                throw new ResourceAllocationException("The broker has reached the maximum number of open transactions ("
+                throw newOpenTransactionLimitException("The broker has reached the maximum number of open transactions ("
                         + limit + ").");
             }
         } while (!openTransactionCount.compareAndSet(current, current + 1));
     }
 
     public void releaseOpenTransaction() {
-        openTransactionCount.decrementAndGet();
+        if (stopping.get()) {
+            // stop() resets the count to 0, and connections that close after that
+            // still release their transactions, so do not go below zero then.
+            openTransactionCount.updateAndGet(count -> count > 0 ? count - 1 : 0);
+        } else {
+            openTransactionCount.decrementAndGet();
+        }
+    }
+
+    /**
+     * Creates the exception that refuses a begin because an open transaction limit
+     * was reached. The refusal is counted by the connection that made the begin.
+     */
+    ResourceAllocationException newOpenTransactionLimitException(String reason) {
+        return new ResourceAllocationException(reason, OPEN_TRANSACTION_LIMIT_ERROR_CODE);
+    }
+
+    /**
+     * @return true if the error refused a begin because an open transaction limit
+     * was reached. A client can repeat such a begin at will, so callers log it at
+     * debug rather than warning on every attempt.
+     */
+    public static boolean isOpenTransactionLimitExceeded(Throwable error) {
+        return error instanceof ResourceAllocationException refusal
+                && OPEN_TRANSACTION_LIMIT_ERROR_CODE.equals(refusal.getErrorCode());
+    }
+
+    /**
+     * @return the number of begins refused because the per-connection or the
+     * broker-wide open transaction limit was reached, summed over all connectors.
+     * Like the other broker statistics it is only counted while statistics are
+     * enabled (see {@link #setEnableStatistics(boolean)}).
+     */
+    public long getOpenTransactionLimitExceededCount() {
+        return openTransactionLimitExceeded.getCount();
+    }
+
+    public void resetOpenTransactionLimitExceededCount() {
+        openTransactionLimitExceeded.reset();
+    }
+
+    /**
+     * Enables or disables counting of refused begins at the broker level, as JMX
+     * enable/disableStatistics does for the broker's destination statistics.
+     */
+    public void setOpenTransactionLimitExceededStatisticEnabled(boolean enabled) {
+        openTransactionLimitExceeded.setEnabled(enabled);
     }
 
     public int getMaxInflatedDataSize() {

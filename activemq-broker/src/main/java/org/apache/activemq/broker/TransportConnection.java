@@ -34,8 +34,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
-import jakarta.jms.ResourceAllocationException;
-
+import javax.transaction.xa.XAException;
 import javax.transaction.xa.XAResource;
 
 import org.apache.activemq.advisory.AdvisorySupport;
@@ -136,6 +135,9 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
     // Used to do async dispatch.. this should perhaps be pushed down into the
     // transport layer..
     private boolean inServiceException;
+    // Set once a begin on this connection is refused by an open transaction limit;
+    // until then commands skip the refused transaction lookup.
+    private volatile boolean beginRefused;
     private final ConnectionStatistics statistics = new ConnectionStatistics();
     private boolean manageable;
     private boolean slow;
@@ -314,7 +316,11 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
         } else if (!stopping.get() && !inServiceException) {
             inServiceException = true;
             try {
-                if (SERVICELOG.isDebugEnabled()) {
+                if (BrokerService.isOpenTransactionLimitExceeded(e)) {
+                    // Counted by the broker; a client can repeat a refused begin at will,
+                    // so do not warn on every attempt.
+                    SERVICELOG.debug("Async error occurred: {}", e.getMessage());
+                } else if (SERVICELOG.isDebugEnabled()) {
                     SERVICELOG.debug("Async error occurred: {}", e.getMessage(), e);
                 } else {
                     SERVICELOG.warn("Async error occurred: {}", e.getMessage());
@@ -469,22 +475,65 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
         if (cs == null) {
             throw new NullPointerException("Context is null");
         }
-        // Avoid replaying dup commands
-        if (cs.getTransactionState(info.getTransactionId()) == null) {
-            int limit = brokerService.getMaxOpenTransactionsPerConnection();
-            if (limit > 0 && cs.getTransactionStates().size() >= limit) {
-                throw new ResourceAllocationException("The connection has reached the maximum number of open transactions ("
-                        + limit + ").");
-            }
-            cs.addTransactionState(info.getTransactionId());
+        // Only local transactions are limited per connection; XA transactions
+        // count toward the broker-wide limit only.
+        int limit = brokerService.getMaxOpenLocalTransactionsPerConnection();
+        TransportConnectionState.TransactionStateAdd added = cs.addTransactionStateWithinLimit(info.getTransactionId(), limit);
+        if (added == TransportConnectionState.TransactionStateAdd.LIMIT_REACHED) {
+            throw refuseBegin(cs, info.getTransactionId(), brokerService.newOpenTransactionLimitException(
+                    "The connection has reached the maximum number of open local transactions (" + limit + ")."));
+        }
+        // A replayed BEGIN is already open.
+        if (added == TransportConnectionState.TransactionStateAdd.ADDED) {
             try {
                 broker.beginTransaction(context, info.getTransactionId());
             } catch (Exception e) {
                 cs.removeTransactionState(info.getTransactionId());
+                if (BrokerService.isOpenTransactionLimitExceeded(e)) {
+                    // refused by the broker-wide limit
+                    throw refuseBegin(cs, info.getTransactionId(), e);
+                }
                 throw e;
+            }
+            if (beginRefused) {
+                cs.removeRefusedTransaction(info.getTransactionId());
             }
         }
         return null;
+    }
+
+    private Exception refuseBegin(TransportConnectionState cs, TransactionId transactionId, Exception refusal) {
+        statistics.getOpenTransactionLimitExceeded().increment();
+        cs.addRefusedTransaction(transactionId, refusal.getMessage());
+        beginRefused = true;
+        return refusal;
+    }
+
+    /**
+     * @return the error for a command in a transaction whose begin was refused by
+     * an open transaction limit, so the client learns why rather than being told
+     * the transaction has not been started. The refusal was counted at the begin.
+     */
+    private Exception refusedTransactionError(TransactionId transactionId, String reason) {
+        if (transactionId.isXATransaction()) {
+            // The branch never started, so report it as rolled back.
+            XAException error = Transaction.newXAException(reason, XAException.XA_RBOTHER);
+            error.initCause(brokerService.newOpenTransactionLimitException(reason));
+            return error;
+        }
+        return brokerService.newOpenTransactionLimitException(reason);
+    }
+
+    /**
+     * Refuses a send or acknowledgement in a transaction whose begin was refused.
+     * These are one way, so the error goes to the client's exception listener;
+     * it is the limit error, which is logged at debug, for XA transactions too.
+     */
+    private void rejectIfBeginRefused(TransportConnectionState cs, TransactionId transactionId) throws Exception {
+        String reason = cs.getRefusedTransaction(transactionId);
+        if (reason != null) {
+            throw brokerService.newOpenTransactionLimitException(reason);
+        }
     }
 
     @Override
@@ -533,6 +582,11 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
         }
         TransactionState transactionState = cs.getTransactionState(info.getTransactionId());
         if (transactionState == null) {
+            String reason = beginRefused ? cs.getRefusedTransaction(info.getTransactionId()) : null;
+            if (reason != null) {
+                // Kept for the rollback the transaction manager sends next.
+                throw refusedTransactionError(info.getTransactionId(), reason);
+            }
             throw new IllegalStateException("Cannot prepare a transaction that had not been started or previously returned XA_RDONLY: "
                     + info.getTransactionId());
         }
@@ -565,12 +619,24 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
 
     private Response processCommitTransaction(TransactionInfo info, boolean onePhase) throws Exception {
         TransportConnectionState cs = lookupConnectionState(info.getConnectionId());
-        context = cs.getContext();
+        // Read the context through a local: on the HTTP tunnel commands for one
+        // connection can run at the same time, and each replaces or clears the
+        // shared context field, which the finally block below would then read.
+        ConnectionContext connectionContext = cs.getContext();
+        context = connectionContext;
+        if (beginRefused) {
+            // The client drops the transaction after a failed commit, so forget it.
+            String reason = cs.removeRefusedTransaction(info.getTransactionId());
+            if (reason != null) {
+                throw refusedTransactionError(info.getTransactionId(), reason);
+            }
+        }
         try {
-            broker.commitTransaction(context, info.getTransactionId(), onePhase);
+            broker.commitTransaction(connectionContext, info.getTransactionId(), onePhase);
         } finally {
             // Keep failed local commits counted until rollback removes the broker transaction.
-            if (info.getTransactionId().isXATransaction() || !context.getTransactions().containsKey(info.getTransactionId())) {
+            if (info.getTransactionId().isXATransaction()
+                    || !connectionContext.getTransactions().containsKey(info.getTransactionId())) {
                 cs.removeTransactionState(info.getTransactionId());
             }
         }
@@ -581,6 +647,10 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
     public Response processRollbackTransaction(TransactionInfo info) throws Exception {
         TransportConnectionState cs = lookupConnectionState(info.getConnectionId());
         context = cs.getContext();
+        if (beginRefused && cs.removeRefusedTransaction(info.getTransactionId()) != null) {
+            // The begin was refused, so there is nothing to roll back.
+            return null;
+        }
         cs.removeTransactionState(info.getTransactionId());
         broker.rollbackTransaction(context, info.getTransactionId());
         return null;
@@ -605,6 +675,9 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
     @Override
     public Response processMessage(Message messageSend) throws Exception {
         ProducerId producerId = messageSend.getProducerId();
+        if (beginRefused && messageSend.getTransactionId() != null) {
+            rejectIfBeginRefused(lookupConnectionState(producerId), messageSend.getTransactionId());
+        }
         ProducerBrokerExchange producerExchange = getProducerBrokerExchange(producerId);
         if (producerExchange.canDispatch(messageSend)) {
             broker.send(producerExchange, messageSend);
@@ -614,6 +687,9 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
 
     @Override
     public Response processMessageAck(MessageAck ack) throws Exception {
+        if (beginRefused && ack.isInTransaction()) {
+            rejectIfBeginRefused(lookupConnectionState(ack.getConsumerId()), ack.getTransactionId());
+        }
         ConsumerBrokerExchange consumerExchange = getConsumerBrokerExchange(ack.getConsumerId());
         if (consumerExchange != null) {
             broker.acknowledge(consumerExchange, ack);

@@ -23,6 +23,8 @@ import java.io.IOException;
 import java.util.HashSet;
 import java.util.Set;
 
+import jakarta.jms.ResourceAllocationException;
+
 import org.apache.activemq.command.ActiveMQDestination;
 import org.apache.activemq.command.ConnectionId;
 import org.apache.activemq.command.ExceptionResponse;
@@ -39,6 +41,7 @@ import org.apache.qpid.proton.amqp.messaging.Rejected;
 import org.apache.qpid.proton.amqp.transaction.Declare;
 import org.apache.qpid.proton.amqp.transaction.Declared;
 import org.apache.qpid.proton.amqp.transaction.Discharge;
+import org.apache.qpid.proton.amqp.transport.AmqpError;
 import org.apache.qpid.proton.amqp.transport.ErrorCondition;
 import org.apache.qpid.proton.engine.Delivery;
 import org.apache.qpid.proton.engine.Receiver;
@@ -105,8 +108,10 @@ public class AmqpTransactionCoordinator extends AmqpAbstractReceiver {
                         // believe it holds a transaction the broker never
                         // started, and do not register it on this connection.
                         ExceptionResponse er = (ExceptionResponse) response;
+                        Symbol condition = er.getException() instanceof ResourceAllocationException
+                                ? AmqpError.RESOURCE_LIMIT_EXCEEDED : Symbol.valueOf("failed");
                         Rejected rejected = new Rejected();
-                        rejected.setError(new ErrorCondition(Symbol.valueOf("failed"), er.getException().getMessage()));
+                        rejected.setError(new ErrorCondition(condition, er.getException().getMessage()));
                         delivery.disposition(rejected);
                     } else {
                         session.getConnection().registerTransaction(txId, AmqpTransactionCoordinator.this);

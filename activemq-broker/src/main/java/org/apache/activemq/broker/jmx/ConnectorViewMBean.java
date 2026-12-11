@@ -54,6 +54,13 @@ public interface ConnectorViewMBean extends Service {
     @MBeanInfo("Statistics gathering enabled")
     boolean isStatisticsEnabled();
 
+    /**
+     * @return the number of transaction begins on this connector's connections refused
+     * because an open transaction limit was reached
+     */
+    @MBeanInfo("The number of transaction begins on this connector's connections refused because an open transaction limit was reached")
+    long getOpenTransactionLimitExceededCount();
+
     @MBeanInfo("Connections are protected by SSL/TLS")
     boolean isSsl();
 

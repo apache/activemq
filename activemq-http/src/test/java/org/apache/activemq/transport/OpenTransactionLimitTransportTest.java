@@ -16,6 +16,8 @@
  */
 package org.apache.activemq.transport;
 
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -108,7 +110,7 @@ public class OpenTransactionLimitTransportTest extends WSTransportTestSupport {
 
     @Test(timeout = 60000)
     public void testStompOverWebSocketEnforcesPerConnectionLimit() throws Exception {
-        broker.setMaxOpenTransactionsPerConnection(5);
+        broker.setMaxOpenLocalTransactionsPerConnection(5);
 
         for (int i = 1; i <= 5; i++) {
             beginOverWebSocket("tx-" + i);
@@ -124,7 +126,7 @@ public class OpenTransactionLimitTransportTest extends WSTransportTestSupport {
 
     @Test(timeout = 60000)
     public void testOpenWireOverHttpEnforcesPerConnectionLimit() throws Exception {
-        broker.setMaxOpenTransactionsPerConnection(5);
+        broker.setMaxOpenLocalTransactionsPerConnection(5);
 
         ActiveMQConnection connection =
                 (ActiveMQConnection) new ActiveMQConnectionFactory(httpUri.value).createConnection();
@@ -151,6 +153,11 @@ public class OpenTransactionLimitTransportTest extends WSTransportTestSupport {
                 refused = true;
             }
             assertTrue("the over-limit transaction should be refused", refused);
+
+            // Only the refused transaction is lost: the connection and the
+            // transactions it already holds stay open.
+            assertFalse("the refusal should not fail the connection", connection.isTransportFailed());
+            assertEquals(5, broker.getCurrentOpenTransactionCount());
         } finally {
             connection.close();
         }

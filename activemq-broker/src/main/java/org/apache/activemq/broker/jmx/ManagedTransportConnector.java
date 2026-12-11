@@ -51,8 +51,12 @@ public class ManagedTransportConnector extends TransportConnector {
     protected Connection createConnection(Transport transport) throws IOException {
         // prefer to use task runner from broker service as stop task runner, as we can then
         // tie it to the lifecycle of the broker service
-        return new ManagedTransportConnection(this, transport, getBroker(), isDisableAsyncDispatch() ? null : getTaskRunnerFactory(),
-                getBrokerService().getTaskRunnerFactory(), managementContext, connectorName);
+        ManagedTransportConnection connection = new ManagedTransportConnection(this, transport, getBroker(),
+                isDisableAsyncDispatch() ? null : getTaskRunnerFactory(), getBrokerService().getTaskRunnerFactory(),
+                managementContext, connectorName);
+        // As TransportConnector.createConnection does: a connection's statistics follow the connector's.
+        connection.getStatistics().setEnabled(getStatistics().isEnabled());
+        return connection;
     }
 
     protected static synchronized long getNextConnectionId() {
