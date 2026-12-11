@@ -19,6 +19,7 @@ package org.apache.activemq.transport.tcp;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -26,7 +27,10 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.activemq.CombinationTestSupport;
 import org.apache.activemq.command.CommandTypes;
+import org.apache.activemq.command.ConnectionError;
+import org.apache.activemq.command.ConnectionId;
 import org.apache.activemq.command.WireFormatInfo;
+import org.apache.activemq.openwire.OpenWireFormat;
 import org.apache.activemq.transport.Transport;
 import org.apache.activemq.transport.TransportAcceptListener;
 import org.apache.activemq.transport.TransportFactory;
@@ -45,6 +49,7 @@ public class WireformatNegociationTest extends CombinationTestSupport {
     private final AtomicReference<WireFormatInfo> clientWF = new AtomicReference<WireFormatInfo>();
     private final AtomicReference<WireFormatInfo> serverWF = new AtomicReference<WireFormatInfo>();
     private final AtomicReference<Exception> asyncError = new AtomicReference<Exception>();
+    private final CompletableFuture<ConnectionError> clientConnectionError = new CompletableFuture<>();
     private final AtomicBoolean ignoreAsycError = new AtomicBoolean();
 
     private final CountDownLatch negociationCounter = new CountDownLatch(2);
@@ -58,12 +63,21 @@ public class WireformatNegociationTest extends CombinationTestSupport {
      * @throws URISyntaxException
      */
     private void startClient(String uri) throws Exception, URISyntaxException {
+        startClient(uri, null);
+    }
+
+    private void startClient(String uri, Integer receiveDepth) throws Exception {
         clientTransport = TransportFactory.connect(new URI(uri));
+        if (receiveDepth != null) {
+            ((OpenWireFormat) clientTransport.getWireFormat()).setMaxThrowableCauseDepth(receiveDepth);
+        }
         clientTransport.setTransportListener(new TransportListener() {
             public void onCommand(Object command) {
                 if (command instanceof WireFormatInfo) {
                     clientWF.set((WireFormatInfo)command);
                     negociationCounter.countDown();
+                } else if (command instanceof ConnectionError) {
+                    clientConnectionError.complete((ConnectionError) command);
                 }
             }
 
@@ -71,6 +85,7 @@ public class WireformatNegociationTest extends CombinationTestSupport {
                 if (!ignoreAsycError.get()) {
                     LOG.info("Client transport error: ", error);
                     asyncError.set(error);
+                    clientConnectionError.completeExceptionally(error);
                     negociationCounter.countDown();
                 }
             }
@@ -231,6 +246,25 @@ public class WireformatNegociationTest extends CombinationTestSupport {
 
         assertNotNull(serverWF.get());
         assertEquals(1048576, serverWF.get().getMaxFrameSize());
+    }
+
+    public void testDirectReceiveLimitAdvertisedAndHonoredOverTcp() throws Exception {
+        startServer("tcp://localhost:0");
+        startClient(server.getConnectURI().toString(), 2);
+
+        assertTrue("Connect timeout", negociationCounter.await(10, TimeUnit.SECONDS));
+        assertNull("Async error: " + asyncError, asyncError.get());
+
+        ConnectionError command = new ConnectionError();
+        command.setConnectionId(new ConnectionId("depth-test"));
+        command.setException(new IOException("root", new IOException("cause", new IOException("omitted"))));
+        serverTransport.oneway(command);
+
+        ConnectionError decoded = clientConnectionError.get(10, TimeUnit.SECONDS);
+        assertEquals(command.getConnectionId(), decoded.getConnectionId());
+        assertEquals("root", decoded.getException().getMessage());
+        assertEquals("cause", decoded.getException().getCause().getMessage());
+        assertNull(decoded.getException().getCause().getCause());
     }
 
 

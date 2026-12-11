@@ -237,6 +237,15 @@ public class WireFormatInfo implements Command, MarshallAware {
         setProperty("StackTraceEnabled", stackTraceEnabled ? Boolean.TRUE : Boolean.FALSE);
     }
 
+    public int getMaxThrowableCauseDepth() throws IOException {
+        Object value = getProperty("MaxThrowableCauseDepth");
+        return value instanceof Integer ? (Integer) value : 0;
+    }
+
+    public void setMaxThrowableCauseDepth(int maxThrowableCauseDepth) throws IOException {
+        setProperty("MaxThrowableCauseDepth", maxThrowableCauseDepth);
+    }
+
     /**
      * @throws IOException
      */
