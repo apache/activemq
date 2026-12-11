@@ -203,6 +203,11 @@
             <forkCount>1</forkCount>
             <!-- HTTP/WS/SSL tests are inherently slower: tests have legitimate Thread.sleep() calls up to 35s -->
             <forkedProcessTimeoutInSeconds>600</forkedProcessTimeoutInSeconds>
+            <!-- The HTTP tunnel marshals commands with XStream, which needs java.lang
+                 and java.util opened to marshal the exception in an asynchronous
+                 ConnectionError. bin/activemq opens both; without them the tunnel
+                 fails the connection. -->
+            <argLine>-enableassertions ${surefire.argLine} ${maven.surefire.allow.securitymanager} --add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/java.util=ALL-UNNAMED</argLine>
         </configuration>
       </plugin>
     </plugins>

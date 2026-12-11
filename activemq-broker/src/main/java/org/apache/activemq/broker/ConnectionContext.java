@@ -44,6 +44,7 @@ public class ConnectionContext {
     private Connector connector;
     private Broker broker;
     private boolean inRecoveryMode;
+    private boolean internalTransaction;
     private Transaction transaction;
     private ConcurrentMap<TransactionId, Transaction> transactions;
     private SecurityContext securityContext;
@@ -96,6 +97,7 @@ public class ConnectionContext {
         rc.connector = this.connector;
         rc.broker = this.broker;
         rc.inRecoveryMode = this.inRecoveryMode;
+        rc.internalTransaction = this.internalTransaction;
         rc.transaction = this.transaction;
         rc.transactions = this.transactions;
         rc.securityContext = this.securityContext;
@@ -206,6 +208,25 @@ public class ConnectionContext {
 
     public void setInRecoveryMode(boolean inRecoveryMode) {
         this.inRecoveryMode = inRecoveryMode;
+    }
+
+    /**
+     * @return true if transactions begun with this context are started by the
+     * broker for its own work rather than by a client.
+     */
+    public boolean isInternalTransaction() {
+        return internalTransaction;
+    }
+
+    /**
+     * Marks transactions begun with this context as started by the broker for its
+     * own work, such as a virtual topic fan-out, rather than by a client. They are
+     * counted as open transactions but are not refused by the open transaction
+     * limits. Set it on a copy of a shared context so that client transactions
+     * begun on the original context are not affected.
+     */
+    public void setInternalTransaction(boolean internalTransaction) {
+        this.internalTransaction = internalTransaction;
     }
 
     public ConcurrentMap<TransactionId, Transaction> getTransactions() {

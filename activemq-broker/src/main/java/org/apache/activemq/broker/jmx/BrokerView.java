@@ -293,16 +293,19 @@ public class BrokerView implements BrokerViewMBean {
     @Override
     public void resetStatistics() {
         safeGetBroker().getDestinationStatistics().reset();
+        brokerService.resetOpenTransactionLimitExceededCount();
     }
 
     @Override
     public void enableStatistics() {
         safeGetBroker().getDestinationStatistics().setEnabled(true);
+        brokerService.setOpenTransactionLimitExceededStatisticEnabled(true);
     }
 
     @Override
     public void disableStatistics() {
         safeGetBroker().getDestinationStatistics().setEnabled(false);
+        brokerService.setOpenTransactionLimitExceededStatisticEnabled(false);
     }
 
     @Override
@@ -716,13 +719,13 @@ public class BrokerView implements BrokerViewMBean {
     }
 
     @Override
-    public int getMaxOpenTransactionsPerConnection() {
-        return brokerService.getMaxOpenTransactionsPerConnection();
+    public int getMaxOpenLocalTransactionsPerConnection() {
+        return brokerService.getMaxOpenLocalTransactionsPerConnection();
     }
 
     @Override
-    public void setMaxOpenTransactionsPerConnection(int maxOpenTransactionsPerConnection) {
-        brokerService.setMaxOpenTransactionsPerConnection(maxOpenTransactionsPerConnection);
+    public void setMaxOpenLocalTransactionsPerConnection(int maxOpenLocalTransactionsPerConnection) {
+        brokerService.setMaxOpenLocalTransactionsPerConnection(maxOpenLocalTransactionsPerConnection);
     }
 
     @Override
@@ -738,6 +741,11 @@ public class BrokerView implements BrokerViewMBean {
     @Override
     public int getCurrentOpenTransactionCount() {
         return brokerService.getCurrentOpenTransactionCount();
+    }
+
+    @Override
+    public long getOpenTransactionLimitExceededCount() {
+        return brokerService.getOpenTransactionLimitExceededCount();
     }
 
 }
