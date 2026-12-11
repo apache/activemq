@@ -185,6 +185,85 @@ public class OpenWireValidationTest {
         assertFalse(initialized.get());
     }
 
+    @Test
+    public void testThrowableCauseDepthOnReceive() throws Exception {
+        for (boolean tightEncoding : new boolean[] {false, true}) {
+            OpenWireFormat sender = createThrowableWireFormat(tightEncoding, 32, null);
+            OpenWireFormat receiver = createThrowableWireFormat(tightEncoding, 2, 64);
+
+            ConnectionError command = createConnectionError(2);
+            assertConnectionError(command, (ConnectionError) receiver.unmarshal(sender.marshal(command)), 2);
+
+            ByteSequence overLimit = sender.marshal(createConnectionError(3));
+            IOException error = assertThrows(IOException.class, () -> receiver.unmarshal(overLimit));
+            assertTrue(error.getMessage().contains("Throwable cause chain exceeds maximum depth 2"));
+        }
+    }
+
+    @Test
+    public void testThrowableCauseDepthOnSend() throws Exception {
+        for (boolean tightEncoding : new boolean[] {false, true}) {
+            OpenWireFormat receiver = createThrowableWireFormat(tightEncoding, 64, null);
+            ConnectionError command = createConnectionError(33);
+
+            for (Object peerLimit : new Object[] {1, 2, 64, null, 0, -1, 129, "2"}) {
+                OpenWireFormat sender = createThrowableWireFormat(tightEncoding, 64, peerLimit);
+                int expectedDepth = peerLimit instanceof Integer limit && limit > 0 && limit < 32 ? limit : 32;
+                ConnectionError decoded = (ConnectionError) receiver.unmarshal(sender.marshal(command));
+                assertConnectionError(command, decoded, expectedDepth);
+            }
+        }
+    }
+
+    private OpenWireFormat createThrowableWireFormat(boolean tightEncoding, int receiveLimit, Object peerLimit)
+        throws IOException {
+        OpenWireFormatFactory factory = new OpenWireFormatFactory();
+        factory.setVersion(version);
+        factory.setTightEncodingEnabled(tightEncoding);
+        factory.setCacheEnabled(false);
+        factory.setMaxThrowableCauseDepth(receiveLimit);
+        OpenWireFormat format = (OpenWireFormat) factory.createWireFormat();
+
+        WireFormatInfo peer = new WireFormatInfo();
+        peer.setVersion(version);
+        peer.setStackTraceEnabled(true);
+        peer.setTightEncodingEnabled(tightEncoding);
+        if (peerLimit != null) {
+            peer.setProperty("MaxThrowableCauseDepth", peerLimit);
+        }
+        format.renegotiateWireFormat(peer);
+        return format;
+    }
+
+    private static ConnectionError createConnectionError(int depth) {
+        Throwable cause = null;
+        for (int level = depth; level > 0; level--) {
+            cause = new IOException("cause " + level, cause);
+            cause.setStackTrace(new StackTraceElement[] {
+                new StackTraceElement("TestService", "run", "TestService.java", level)
+            });
+        }
+        ConnectionError command = new ConnectionError();
+        command.setException(cause);
+        command.setConnectionId(new ConnectionId("connection-id"));
+        return command;
+    }
+
+    private static void assertConnectionError(ConnectionError expected, ConnectionError actual, int depth) {
+        // ConnectionId follows the throwable on the wire, so it also checks stream alignment.
+        assertEquals(expected.getConnectionId(), actual.getConnectionId());
+        Throwable expectedCause = expected.getException();
+        Throwable actualCause = actual.getException();
+        for (int level = 1; level <= depth; level++) {
+            assertNotNull("Missing throwable at depth " + level, actualCause);
+            assertEquals(expectedCause.getMessage(), actualCause.getMessage());
+            assertArrayEquals(expectedCause.getStackTrace(), actualCause.getStackTrace());
+            expectedCause = expectedCause.getCause();
+            actualCause = actualCause.getCause();
+        }
+        assertNull("Unexpected throwable after depth " + depth, actualCause);
+    }
+
     private OpenWireFormat setupWireFormat(boolean tightEncoding) throws Exception {
         // Create a format
         OpenWireFormat format = new OpenWireFormat();
