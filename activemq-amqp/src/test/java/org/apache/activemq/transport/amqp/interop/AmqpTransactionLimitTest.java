@@ -18,7 +18,10 @@ package org.apache.activemq.transport.amqp.interop;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+
+import jakarta.jms.ResourceAllocationException;
 
 import org.apache.activemq.transport.amqp.ParallelTest;
 import org.apache.activemq.transport.amqp.client.AmqpClient;
@@ -39,7 +42,7 @@ public class AmqpTransactionLimitTest extends AmqpClientTestSupport {
 
     @Test(timeout = 60000)
     public void testCoordinatorRejectsDeclareBeyondPerConnectionLimit() throws Exception {
-        brokerService.setMaxOpenTransactionsPerConnection(2);
+        brokerService.setMaxOpenLocalTransactionsPerConnection(2);
 
         AmqpClient client = createAmqpClient();
         AmqpConnection connection = trackConnection(client.connect());
@@ -57,8 +60,12 @@ public class AmqpTransactionLimitTest extends AmqpClientTestSupport {
             third.begin();
             fail("Expected the coordinator to reject a Declare beyond the limit");
         } catch (Exception expected) {
+            // amqp:resource-limit-exceeded maps to ResourceAllocationException on the client
+            assertTrue("Declare should be rejected with amqp:resource-limit-exceeded",
+                    hasCause(expected, ResourceAllocationException.class));
         }
         assertFalse(third.isInTransaction());
+        assertEquals(1, brokerService.getOpenTransactionLimitExceededCount());
 
         // A rejected Declare must leave nothing registered or counted, so
         // finishing one transaction makes room for exactly one more.
@@ -71,5 +78,14 @@ public class AmqpTransactionLimitTest extends AmqpClientTestSupport {
         assertEquals(2, brokerService.getCurrentOpenTransactionCount());
 
         connection.close();
+    }
+
+    private static boolean hasCause(Throwable error, Class<? extends Throwable> type) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (type.isInstance(cause)) {
+                return true;
+            }
+        }
+        return false;
     }
 }

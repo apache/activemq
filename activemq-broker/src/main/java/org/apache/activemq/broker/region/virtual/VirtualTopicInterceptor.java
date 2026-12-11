@@ -149,7 +149,12 @@ public class VirtualTopicInterceptor extends BaseVirtualDestinationFilter {
         LocalTransactionId result = null;
         if (transactedSend && numDestinations > 1 && message.isPersistent() && message.getTransactionId() == null) {
             result = new LocalTransactionId(new ConnectionId(message.getMessageId().getProducerId().toString()), message.getMessageId().getProducerSequenceId());
-            connectionContext.getBroker().beginTransaction(connectionContext, result);
+            // Begin on a copy marked internal: the copy shares the transaction map, so the
+            // lookups and commit below are unchanged, and the producer's shared context is
+            // left untouched for any client transaction begun on it at the same time.
+            ConnectionContext fanOutContext = connectionContext.copy();
+            fanOutContext.setInternalTransaction(true);
+            connectionContext.getBroker().beginTransaction(fanOutContext, result);
             connectionContext.setTransaction(connectionContext.getTransactions().get(result));
             message.setTransactionId(result);
         }

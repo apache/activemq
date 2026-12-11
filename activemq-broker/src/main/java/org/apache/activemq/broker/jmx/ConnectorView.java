@@ -87,6 +87,11 @@ public class ConnectorView implements ConnectorViewMBean {
     }
 
     @Override
+    public long getOpenTransactionLimitExceededCount() {
+        return connector.getStatistics().getOpenTransactionLimitExceeded().getCount();
+    }
+
+    @Override
     public boolean isSsl() {
         return connector.isSsl();
     }
