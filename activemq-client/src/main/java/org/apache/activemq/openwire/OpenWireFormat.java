@@ -44,6 +44,8 @@ public final class OpenWireFormat implements WireFormat {
     public static final int DEFAULT_LEGACY_VERSION = CommandTypes.PROTOCOL_LEGACY_STORE_VERSION;
     public static final long DEFAULT_MAX_FRAME_SIZE = Long.MAX_VALUE;
     public static final int DEFAULT_MAX_INFLATED_DATA_SIZE = 1024 * 1024 * 100;
+    public static final int DEFAULT_MAX_THROWABLE_CAUSE_DEPTH = 32;
+    private static final int MAX_THROWABLE_CAUSE_DEPTH = 128;
 
     static final byte NULL_TYPE = CommandTypes.NULL;
     private static final int MARSHAL_CACHE_SIZE = Short.MAX_VALUE / 2;
@@ -52,6 +54,8 @@ public final class OpenWireFormat implements WireFormat {
     private DataStreamMarshaller[] dataMarshallers;
     private int version;
     private boolean stackTraceEnabled;
+    private int maxThrowableCauseDepth = DEFAULT_MAX_THROWABLE_CAUSE_DEPTH;
+    private volatile int outboundThrowableCauseDepth = DEFAULT_MAX_THROWABLE_CAUSE_DEPTH;
     private boolean tcpNoDelayEnabled;
     private boolean cacheEnabled;
     private boolean tightEncodingEnabled;
@@ -92,12 +96,15 @@ public final class OpenWireFormat implements WireFormat {
                ^ (stackTraceEnabled ? 0x01000000 : 0x02000000)
                ^ (tightEncodingEnabled ? 0x00100000 : 0x00200000)
                ^ (sizePrefixDisabled ? 0x00010000 : 0x00020000)
-               ^ (maxFrameSizeEnabled ? 0x00010000 : 0x00020000);
+               ^ (maxFrameSizeEnabled ? 0x00010000 : 0x00020000)
+               ^ maxThrowableCauseDepth;
     }
 
     public OpenWireFormat copy() {
         OpenWireFormat answer = new OpenWireFormat(version);
         answer.stackTraceEnabled = stackTraceEnabled;
+        answer.maxThrowableCauseDepth = maxThrowableCauseDepth;
+        answer.outboundThrowableCauseDepth = outboundThrowableCauseDepth;
         answer.tcpNoDelayEnabled = tcpNoDelayEnabled;
         answer.cacheEnabled = cacheEnabled;
         answer.tightEncodingEnabled = tightEncodingEnabled;
@@ -116,14 +123,16 @@ public final class OpenWireFormat implements WireFormat {
         return o.stackTraceEnabled == stackTraceEnabled && o.cacheEnabled == cacheEnabled
                && o.version == version && o.tightEncodingEnabled == tightEncodingEnabled
                && o.sizePrefixDisabled == sizePrefixDisabled
-               && o.maxFrameSizeEnabled == maxFrameSizeEnabled;
+               && o.maxFrameSizeEnabled == maxFrameSizeEnabled
+               && o.maxThrowableCauseDepth == maxThrowableCauseDepth;
     }
 
 
     @Override
     public String toString() {
         return "OpenWireFormat{version=" + version + ", cacheEnabled=" + cacheEnabled + ", stackTraceEnabled=" + stackTraceEnabled + ", tightEncodingEnabled="
-               + tightEncodingEnabled + ", sizePrefixDisabled=" + sizePrefixDisabled +  ", maxFrameSize=" + maxFrameSize + ", maxFrameSizeEnabled=" + maxFrameSizeEnabled + "}";
+               + tightEncodingEnabled + ", sizePrefixDisabled=" + sizePrefixDisabled + ", maxFrameSize=" + maxFrameSize + ", maxFrameSizeEnabled=" + maxFrameSizeEnabled
+               + ", maxThrowableCauseDepth=" + maxThrowableCauseDepth + "}";
         // return "OpenWireFormat{id="+id+",
         // tightEncodingEnabled="+tightEncodingEnabled+"}";
     }
@@ -643,6 +652,35 @@ public final class OpenWireFormat implements WireFormat {
         this.maxFrameSizeEnabled = maxFrameSizeEnabled;
     }
 
+    public int getMaxThrowableCauseDepth() {
+        return maxThrowableCauseDepth;
+    }
+
+    /**
+     * Outbound truncation limit. Tight encoding records the cutoff in the first pass's
+     * presence bits, so the second pass does not need to read this setting again.
+     */
+    public int getOutboundThrowableCauseDepth() {
+        return outboundThrowableCauseDepth;
+    }
+
+    /**
+     * Set the maximum number of throwables in a received cause chain, including the root.
+     * Must be between 1 and {@value #MAX_THROWABLE_CAUSE_DEPTH}; the peer cannot change this limit.
+     * Set before the transport starts to advertise this limit to the peer during the handshake.
+     */
+    public void setMaxThrowableCauseDepth(int maxThrowableCauseDepth) {
+        this.maxThrowableCauseDepth = validateMaxThrowableCauseDepth(maxThrowableCauseDepth);
+    }
+
+    static int validateMaxThrowableCauseDepth(int depth) {
+        if (depth < 1 || depth > MAX_THROWABLE_CAUSE_DEPTH) {
+            throw new IllegalArgumentException("maxThrowableCauseDepth must be between 1 and "
+                + MAX_THROWABLE_CAUSE_DEPTH);
+        }
+        return depth;
+    }
+
     public void renegotiateWireFormat(WireFormatInfo info) throws IOException {
 
         if (preferedWireFormatInfo == null) {
@@ -658,6 +696,11 @@ public final class OpenWireFormat implements WireFormat {
 
         this.stackTraceEnabled = info.isStackTraceEnabled() && preferedWireFormatInfo.isStackTraceEnabled();
         info.setStackTraceEnabled(this.stackTraceEnabled);
+
+        // The peer's receive limit only affects what we send, never what we accept.
+        int peerCauseDepth = info.getMaxThrowableCauseDepth();
+        outboundThrowableCauseDepth = peerCauseDepth > 0 && peerCauseDepth <= MAX_THROWABLE_CAUSE_DEPTH
+            ? Math.min(DEFAULT_MAX_THROWABLE_CAUSE_DEPTH, peerCauseDepth) : DEFAULT_MAX_THROWABLE_CAUSE_DEPTH;
 
         this.tcpNoDelayEnabled = info.isTcpNoDelayEnabled() && preferedWireFormatInfo.isTcpNoDelayEnabled();
         info.setTcpNoDelayEnabled(this.tcpNoDelayEnabled);
