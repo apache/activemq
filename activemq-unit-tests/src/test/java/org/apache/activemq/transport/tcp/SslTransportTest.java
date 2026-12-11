@@ -17,7 +17,11 @@
 
 package org.apache.activemq.transport.tcp;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.security.cert.X509Certificate;
 
 import javax.management.remote.JMXPrincipal;
@@ -25,11 +29,17 @@ import javax.net.ssl.SSLSocket;
 
 import junit.framework.TestCase;
 import org.apache.activemq.command.ConnectionInfo;
+import org.apache.activemq.openwire.OpenWireFormat;
 import org.apache.activemq.transport.StubTransportListener;
+import org.apache.activemq.util.ByteSequence;
 import org.apache.activemq.wireformat.ObjectStreamWireFormat;
 
+import static org.junit.Assert.assertThrows;
+
 /**
- * Unit tests for the SslTransport class.
+ * Verifies SSL transport command context and startup failure handling. Injected
+ * handshake failures must propagate and close the socket before startup returns,
+ * leaving pending command bytes unread and the command listener untouched.
  */
 public class SslTransportTest extends TestCase {
 
@@ -92,5 +102,60 @@ public class SslTransportTest extends TestCase {
 
         assertEquals("Received certificate distinguished name did not match the one transmitted.", certDistinguishedName, receivedCert.getSubjectDN().getName());
 
+    }
+
+    public void testHandshakeErrorClosesSocketBeforeReadingCommands() throws Exception {
+        assertHandshakeFailureClosesSocket(new OutOfMemoryError("TLS handshake failed"));
+    }
+
+    public void testHandshakeExceptionClosesSocketBeforeReadingCommands() throws Exception {
+        assertHandshakeFailureClosesSocket(new IOException("TLS handshake failed"));
+    }
+
+    public void testHandshakeRuntimeExceptionClosesSocketBeforeReadingCommands() throws Exception {
+        assertHandshakeFailureClosesSocket(new IllegalStateException("TLS provider failed"));
+    }
+
+    private void assertHandshakeFailureClosesSocket(Throwable failure) throws Exception {
+        OpenWireFormat wireFormat = new OpenWireFormat();
+        ByteSequence command = wireFormat.marshal(new ConnectionInfo());
+        ByteArrayInputStream input = new ByteArrayInputStream(command.getData(), command.getOffset(), command.getLength());
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        SSLSocket socket = new StubSSLSocket(null) {
+            @Override
+            public InputStream getInputStream() {
+                return input;
+            }
+
+            @Override
+            public OutputStream getOutputStream() {
+                return output;
+            }
+
+            @Override
+            public void startHandshake() throws IOException {
+                if (failure instanceof Error) {
+                    throw (Error) failure;
+                }
+                if (failure instanceof RuntimeException) {
+                    throw (RuntimeException) failure;
+                }
+                throw (IOException) failure;
+            }
+        };
+        SslTransport transport = new SslTransport(wireFormat, socket);
+        transport.setVerifyHostName(false);
+        transport.setCloseAsync(false);
+        StubTransportListener listener = new StubTransportListener();
+        transport.setTransportListener(listener);
+        try {
+            assertSame(failure, assertThrows(failure.getClass(), transport::start));
+            assertTrue("Failed TLS socket must be closed before start returns", socket.isClosed());
+            assertFalse("Failed TLS transport must not be running", transport.isStarted());
+            assertEquals("Application commands must remain unread", command.getLength(), input.available());
+            assertTrue("No command may reach the listener after handshake failure", listener.getCommands().isEmpty());
+        } finally {
+            transport.stop();
+        }
     }
 }

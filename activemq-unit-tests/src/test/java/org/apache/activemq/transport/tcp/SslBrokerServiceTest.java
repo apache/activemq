@@ -24,6 +24,12 @@ import java.net.SocketException;
 import java.net.UnknownHostException;
 import java.security.KeyStore;
 
+import javax.jms.Connection;
+import javax.jms.MessageConsumer;
+import javax.jms.MessageProducer;
+import javax.jms.Queue;
+import javax.jms.Session;
+import javax.jms.TextMessage;
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -36,6 +42,7 @@ import javax.net.ssl.TrustManagerFactory;
 import junit.framework.Test;
 import junit.textui.TestRunner;
 
+import org.apache.activemq.ActiveMQSslConnectionFactory;
 import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.SslBrokerService;
 import org.apache.activemq.broker.SslContext;
@@ -45,6 +52,10 @@ import org.apache.activemq.transport.TransportFactory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+/**
+ * Verifies SSL connector configuration and message exchange, including messaging
+ * with TLS 1.2 and TLS 1.3 after a successful connection startup.
+ */
 public class SslBrokerServiceTest extends TransportBrokerTestSupport {
     private static final Logger LOG = LoggerFactory.getLogger(SslBrokerServiceTest.class);
 
@@ -99,6 +110,33 @@ public class SslBrokerServiceTest extends TransportBrokerTestSupport {
         SSLContext context = SSLContext.getInstance("TLS");
         context.init(getKeyManager(), getTrustManager(), null);
         makeSSLConnection(context, null, needClientAuthConnector);
+    }
+
+    public void testNeedClientAuthMessageExchangeTls12() throws Exception {
+        assertNeedClientAuthMessageExchange("TLSv1.2");
+    }
+
+    public void testNeedClientAuthMessageExchangeTls13() throws Exception {
+        assertNeedClientAuthMessageExchange("TLSv1.3");
+    }
+
+    private void assertNeedClientAuthMessageExchange(String protocol) throws Exception {
+        ActiveMQSslConnectionFactory factory = new ActiveMQSslConnectionFactory(
+                needClientAuthConnector.getPublishableConnectString() + "?socket.enabledProtocols=" + protocol);
+        factory.setKeyAndTrustManagers(getKeyManager(), getTrustManager(), null);
+        try (Connection connection = factory.createConnection()) {
+            connection.start();
+            try (Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE)) {
+                Queue queue = session.createQueue("tls.handshake.messages");
+                try (MessageConsumer consumer = session.createConsumer(queue);
+                     MessageProducer producer = session.createProducer(queue)) {
+                    producer.send(session.createTextMessage("TLS message"));
+                    TextMessage received = (TextMessage) consumer.receive(5000);
+                    assertNotNull("TLS clients must receive messages", received);
+                    assertEquals("TLS message", received.getText());
+                }
+            }
+        }
     }
     
     public void testCipherSuitesDisabled() throws Exception {
