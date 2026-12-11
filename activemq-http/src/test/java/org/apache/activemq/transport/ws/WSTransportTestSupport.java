@@ -26,6 +26,7 @@ import javax.management.ObjectName;
 import javax.net.ServerSocketFactory;
 
 import org.apache.activemq.broker.BrokerService;
+import org.apache.activemq.broker.TransportConnector;
 import org.apache.activemq.broker.jmx.BrokerViewMBean;
 import org.apache.activemq.broker.jmx.QueueViewMBean;
 import org.apache.activemq.broker.jmx.TopicViewMBean;
@@ -101,7 +102,7 @@ public class WSTransportTestSupport {
         context.afterPropertiesSet();
         broker.setSslContext(context);
 
-        wsConnectUri = broker.addConnector(getWSConnectorURI()).getPublishableConnectURI();
+        TransportConnector connector = broker.addConnector(getWSConnectorURI());
 
         broker.setAdvisorySupport(advisorySupport);
         broker.setUseJmx(true);
@@ -110,6 +111,7 @@ public class WSTransportTestSupport {
         broker.setDeleteAllMessagesOnStartup(deleteMessages);
         broker.start();
         broker.waitUntilStarted();
+        wsConnectUri = connector.getPublishableConnectURI();
 
         addAdditionalConnectors(broker);
 

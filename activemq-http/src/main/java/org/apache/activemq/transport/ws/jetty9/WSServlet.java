@@ -18,6 +18,7 @@
 package org.apache.activemq.transport.ws.jetty9;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -61,7 +62,7 @@ public class WSServlet extends WebSocketServlet implements BrokerServiceAware {
     private BrokerService brokerService;
 
     private enum Protocol {
-        MQTT, STOMP, UNKNOWN
+        MQTT, STOMP, AMQP, UNKNOWN
     }
 
     static {
@@ -96,16 +97,18 @@ public class WSServlet extends WebSocketServlet implements BrokerServiceAware {
                 WebSocketListener socket;
                 Protocol requestedProtocol = Protocol.UNKNOWN;
 
-                // When no sub-protocol is requested we default to STOMP for legacy reasons.
-                if (!req.getSubProtocols().isEmpty()) {
-                    for (String subProtocol : req.getSubProtocols()) {
-                        if (subProtocol.startsWith("mqtt")) {
-                            requestedProtocol = Protocol.MQTT;
-                        } else if (subProtocol.contains("stomp")) {
-                            requestedProtocol = Protocol.STOMP;
-                        }
+                for (String subProtocol : req.getSubProtocols()) {
+                    if (mqttProtocols.containsKey(subProtocol)) {
+                        requestedProtocol = Protocol.MQTT;
+                    } else if (stompProtocols.containsKey(subProtocol)) {
+                        requestedProtocol = Protocol.STOMP;
+                    } else if ("amqp".equals(subProtocol)) {
+                        requestedProtocol = Protocol.AMQP;
                     }
-                } else {
+                }
+
+                // Preserve legacy STOMP connections without negotiating an unoffered protocol.
+                if (req.getSubProtocols().isEmpty()) {
                     requestedProtocol = Protocol.STOMP;
                 }
 
@@ -116,20 +119,26 @@ public class WSServlet extends WebSocketServlet implements BrokerServiceAware {
                         ((MQTTSocket) socket).setPeerCertificates(req.getCertificates());
                         resp.setAcceptedSubProtocol(getAcceptedSubProtocol(mqttProtocols, req.getSubProtocols(), "mqtt"));
                         break;
-                    case UNKNOWN:
-                        socket = findWSTransport(req, resp);
-                        if (socket != null) {
-                            break;
+                    case AMQP:
+                        try {
+                            socket = createAmqpTransport(req);
+                        } catch (Exception e) {
+                            listener.onAcceptError(e);
+                            rejectUpgrade(resp, HttpServletResponse.SC_INTERNAL_SERVER_ERROR, "Could not create AMQP transport");
+                            return null;
                         }
+                        resp.setAcceptedSubProtocol("amqp");
+                        break;
                     case STOMP:
                         socket = new StompSocket(HttpTransportUtils.generateWsRemoteAddress(req.getHttpServletRequest()));
                         ((StompSocket) socket).setPeerCertificates(req.getCertificates());
-                        resp.setAcceptedSubProtocol(getAcceptedSubProtocol(stompProtocols, req.getSubProtocols(), "stomp"));
+                        if (!req.getSubProtocols().isEmpty()) {
+                            resp.setAcceptedSubProtocol(getAcceptedSubProtocol(stompProtocols, req.getSubProtocols(), "stomp"));
+                        }
                         break;
                     default:
-                        socket = null;
-                        listener.onAcceptError(new IOException("Unknown protocol requested"));
-                        break;
+                        rejectUpgrade(resp, HttpServletResponse.SC_BAD_REQUEST, "Unsupported WebSocket subprotocol");
+                        return null;
                 }
 
                 if (socket != null) {
@@ -141,35 +150,27 @@ public class WSServlet extends WebSocketServlet implements BrokerServiceAware {
         });
     }
 
-    private WebSocketListener findWSTransport(ServletUpgradeRequest request, ServletUpgradeResponse response) {
-        WSTransportProxy proxy = null;
+    private void rejectUpgrade(ServletUpgradeResponse response, int status, String message) {
+        try {
+            response.sendError(status, message);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
 
-        for (String subProtocol : request.getSubProtocols()) {
-            try {
-                String remoteAddress = HttpTransportUtils.generateWsRemoteAddress(request.getHttpServletRequest(), subProtocol);
-                URI remoteURI = new URI(remoteAddress);
-
-                TransportFactory factory = TransportFactory.findTransportFactory(remoteURI);
-
-                if (factory instanceof BrokerServiceAware) {
-                    ((BrokerServiceAware) factory).setBrokerService(brokerService);
-                }
-
-                Transport transport = factory.doConnect(remoteURI);
-
-                proxy = new WSTransportProxy(remoteAddress, transport);
-                proxy.setPeerCertificates(request.getCertificates());
-                proxy.setTransportOptions(new HashMap<>(transportOptions));
-
-                response.setAcceptedSubProtocol(proxy.getSubProtocol());
-            } catch (Exception e) {
-                proxy = null;
-
-                // Keep going and try any other sub-protocols present.
-                continue;
-            }
+    private WSTransportProxy createAmqpTransport(ServletUpgradeRequest request) throws Exception {
+        HttpServletRequest httpRequest = request.getHttpServletRequest();
+        String scheme = "https".equalsIgnoreCase(httpRequest.getScheme()) ? "amqp+wss" : "amqp+ws";
+        URI remoteURI = new URI(scheme, null, httpRequest.getRemoteAddr(), httpRequest.getRemotePort(), null, null, null);
+        TransportFactory factory = TransportFactory.findTransportFactory(remoteURI);
+        if (factory instanceof BrokerServiceAware) {
+            ((BrokerServiceAware) factory).setBrokerService(brokerService);
         }
 
+        Transport transport = factory.doConnect(remoteURI);
+        WSTransportProxy proxy = new WSTransportProxy(remoteURI.toString(), transport);
+        proxy.setPeerCertificates(request.getCertificates());
+        proxy.setTransportOptions(new HashMap<>(transportOptions));
         return proxy;
     }
 
