@@ -125,6 +125,13 @@ public interface ConnectionViewMBean extends Service {
     public Long getOldestActiveTransactionDuration();
 
     /**
+     * @return the number of transaction begins on this Connection refused because an
+     * open transaction limit was reached.
+     */
+    @MBeanInfo("The number of transaction begins on this Connection refused because an open transaction limit was reached.")
+    public long getOpenTransactionLimitExceededCount();
+
+    /**
      * @return true if the Connection is fault tolerant
      */
     @MBeanInfo("Connection is fault tolerant.")

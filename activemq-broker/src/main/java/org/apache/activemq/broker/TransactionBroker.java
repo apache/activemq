@@ -231,6 +231,16 @@ public class TransactionBroker extends BrokerFilter {
         return rc;
     }
 
+    /**
+     * Determines whether a transaction begun with the given context is excluded
+     * from the open transaction limits. Prepared XA transactions recovered at
+     * startup and transactions the broker starts for its own work are excluded:
+     * they are still counted as open transactions but are never refused.
+     */
+    protected boolean isExcludedFromTransactionLimit(ConnectionContext context) {
+        return context.isInRecoveryMode() || context.isInternalTransaction();
+    }
+
     public void beginTransaction(ConnectionContext context, TransactionId xid) throws Exception {
         BrokerService brokerService = getBrokerService();
         if (xid instanceof XATransactionId xaId) {
@@ -238,7 +248,7 @@ public class TransactionBroker extends BrokerFilter {
                 if (xaTransactions.containsKey(xaId)) {
                     return;
                 }
-                brokerService.reserveOpenTransaction(context.isInRecoveryMode());
+                brokerService.reserveOpenTransaction(isExcludedFromTransactionLimit(context));
                 try {
                     xaTransactions.put(xaId, new XATransaction(transactionStore, xaId, this, context.getConnectionId()));
                 } catch (RuntimeException e) {
@@ -248,9 +258,9 @@ public class TransactionBroker extends BrokerFilter {
             }
         } else {
             Map<TransactionId, Transaction> transactionMap = context.getTransactions();
-            brokerService.reserveOpenTransaction(false);
+            brokerService.reserveOpenTransaction(isExcludedFromTransactionLimit(context));
             try {
-                if (transactionMap.putIfAbsent(xid, new LocalTransaction(transactionStore, (LocalTransactionId) xid, context)) != null) {
+                if (transactionMap.putIfAbsent(xid, new LocalTransaction(transactionStore, (LocalTransactionId) xid, context, brokerService)) != null) {
                     throw new JMSException("Transaction '" + xid + "' has already been started.");
                 }
             } catch (JMSException | RuntimeException e) {

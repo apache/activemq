@@ -18,6 +18,7 @@ package org.apache.activemq.transaction;
 
 import java.io.IOException;
 import javax.transaction.xa.XAException;
+import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.ConnectionContext;
 import org.apache.activemq.command.LocalTransactionId;
 import org.apache.activemq.command.TransactionId;
@@ -35,11 +36,26 @@ public class LocalTransaction extends Transaction {
     private final TransactionStore transactionStore;
     private final LocalTransactionId xid;
     private final ConnectionContext context;
+    // Where the open transaction slot was reserved, or null if none was.
+    private final BrokerService brokerService;
 
+    /**
+     * Creates a transaction that does not hold an open transaction slot.
+     */
     public LocalTransaction(TransactionStore transactionStore, LocalTransactionId xid, ConnectionContext context) {
+        this(transactionStore, xid, context, null);
+    }
+
+    /**
+     * Creates a transaction that holds an open transaction slot reserved from
+     * {@code brokerService}, released once when the transaction is finished.
+     */
+    public LocalTransaction(TransactionStore transactionStore, LocalTransactionId xid, ConnectionContext context,
+            BrokerService brokerService) {
         this.transactionStore = transactionStore;
         this.xid = xid;
         this.context = context;
+        this.brokerService = brokerService;
     }
 
     @Override
@@ -53,6 +69,13 @@ public class LocalTransaction extends Transaction {
         try {
             prePrepare();
         } catch (XAException e) {
+            if (isRollbackCode(e.errorCode)) {
+                // The transaction was marked rollback only. Clients treat the failed
+                // commit as a rollback and do not send one, so roll it back here;
+                // otherwise it stays open, and counts against the open transaction
+                // limits, until the connection closes.
+                rollbackAfterFailedCommit(e);
+            }
             throw e;
         } catch (Throwable e) {
             LOG.warn("COMMIT FAILED: ", e);
@@ -100,10 +123,22 @@ public class LocalTransaction extends Transaction {
         }
     }
 
+    private void rollbackAfterFailedCommit(XAException commitFailure) {
+        try {
+            rollback();
+        } catch (Throwable rollbackFailure) {
+            LOG.warn("Rollback of transaction {} after its commit failed did not complete", xid, rollbackFailure);
+            commitFailure.addSuppressed(rollbackFailure);
+        }
+    }
+
     private void removeTransaction() {
         // Commit can call rollback after already removing this transaction.
-        if (context.getTransactions().remove(xid, this)) {
-            context.getBroker().getBrokerService().releaseOpenTransaction();
+        // Release through the BrokerService the slot came from, not through the
+        // context's broker: once the broker is stopping, the front of that chain
+        // is an ErrorBroker, and failing here would cut a rollback short.
+        if (context.getTransactions().remove(xid, this) && brokerService != null) {
+            brokerService.releaseOpenTransaction();
         }
     }
 

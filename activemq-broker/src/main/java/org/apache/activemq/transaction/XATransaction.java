@@ -124,6 +124,14 @@ public class XATransaction extends Transaction {
         try {
             prePrepare();
         } catch (XAException e) {
+            if (isRollbackCode(e.errorCode)) {
+                // The branch was marked rollback only. An XA_RB* reply to prepare or
+                // to a one phase commit tells the transaction manager the branch is
+                // already rolled back, and most do not send a rollback after it, so
+                // roll it back here; otherwise it stays open, and counts toward
+                // maxOpenTransactions, until the connection that began it closes.
+                rollbackAfterFailedPrepare(e);
+            }
             throw e;
         } catch (Throwable e) {
             LOG.warn("PRE-PREPARE FAILED: ", e);
@@ -131,6 +139,15 @@ public class XATransaction extends Transaction {
             XAException xae = newXAException("PRE-PREPARE FAILED: Transaction rolled back", XAException.XA_RBOTHER);
             xae.initCause(e);
             throw xae;
+        }
+    }
+
+    private void rollbackAfterFailedPrepare(XAException prepareFailure) {
+        try {
+            rollback();
+        } catch (Throwable rollbackFailure) {
+            LOG.warn("Rollback of XA transaction {} after its prepare failed did not complete", xid, rollbackFailure);
+            prepareFailure.addSuppressed(rollbackFailure);
         }
     }
 
