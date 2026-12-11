@@ -1,0 +1,205 @@
+/**
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.activemq.store.kahadb;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import org.apache.activemq.broker.BrokerService;
+import org.apache.activemq.command.ActiveMQTopic;
+import org.apache.activemq.command.SubscriptionInfo;
+import org.apache.activemq.store.TopicMessageStore;
+import org.apache.activemq.util.Wait;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+public class SubscriptionLifecycleConcurrencyTest {
+
+    @Rule
+    public TemporaryFolder temporaryFolder = new TemporaryFolder();
+
+    private final ActiveMQTopic topic = new ActiveMQTopic("subscription.lifecycle");
+
+    @Test(timeout = 30000)
+    public void testPersistentReplacementSurvivesConcurrentDeletionAndRecovery() throws Exception {
+        File directory = temporaryFolder.newFolder("persistent");
+        KahaDBStore store = new KahaDBStore();
+        store.setDirectory(directory);
+        store.setBrokerService(new BrokerService());
+        store.setCheckpointInterval(0);
+        store.setCleanupInterval(0);
+        store.start();
+        try {
+            LookupGate gate = new LookupGate();
+            TopicMessageStore topicStore = store.new KahaDBTopicMessageStore(topic) {
+                @Override
+                public SubscriptionInfo lookupSubscription(String clientId, String subscriptionName) throws IOException {
+                    SubscriptionInfo info = super.lookupSubscription(clientId, subscriptionName);
+                    gate.pauseOnce();
+                    return info;
+                }
+            };
+            replaceDuringDeletion(topicStore, gate, () -> {
+                store.checkpoint(false);
+                unrelatedLifecycleCompletes(topicStore);
+            });
+        } finally {
+            store.stop();
+        }
+
+        KahaDBStore recovered = new KahaDBStore();
+        recovered.setDirectory(directory);
+        recovered.setBrokerService(new BrokerService());
+        recovered.setForceRecoverIndex(true);
+        recovered.setCheckpointInterval(0);
+        recovered.setCleanupInterval(0);
+        recovered.start();
+        try {
+            assertReplacement(recovered.createTopicMessageStore(topic));
+        } finally {
+            recovered.stop();
+        }
+    }
+
+    @Test(timeout = 30000)
+    public void testTemporaryReplacementSurvivesConcurrentDeletion() throws Exception {
+        TempKahaDBStore store = new TempKahaDBStore();
+        store.setDirectory(temporaryFolder.newFolder("temporary"));
+        store.start();
+        try {
+            LookupGate gate = new LookupGate();
+            TopicMessageStore topicStore = store.new KahaDBTopicMessageStore(topic) {
+                @Override
+                public SubscriptionInfo lookupSubscription(String clientId, String subscriptionName) throws IOException {
+                    SubscriptionInfo info = super.lookupSubscription(clientId, subscriptionName);
+                    gate.pauseOnce();
+                    return info;
+                }
+            };
+            replaceDuringDeletion(topicStore, gate, null);
+        } finally {
+            store.stop();
+        }
+    }
+
+    private void unrelatedLifecycleCompletes(TopicMessageStore topicStore) throws Exception {
+        FutureTask<Void> lifecycle = new FutureTask<>(() -> {
+            topicStore.addSubscription(subscription("user3", "subscription"), false);
+            SubscriptionInfo info = topicStore.lookupSubscription("user3", "subscription");
+            assertNotNull("An unrelated subscription must be added while deletion is paused", info);
+            assertEquals("user3", info.getClientId());
+            assertEquals("subscription", info.getSubscriptionName());
+            topicStore.deleteSubscription("user3", "subscription");
+            assertNull(topicStore.lookupSubscription("user3", "subscription"));
+            return null;
+        });
+        Thread thread = new Thread(lifecycle, "unrelated-subscription-lifecycle");
+        try {
+            thread.start();
+            lifecycle.get(5, TimeUnit.SECONDS);
+        } finally {
+            thread.interrupt();
+            thread.join(5000);
+        }
+    }
+
+    private void replaceDuringDeletion(TopicMessageStore topicStore, LookupGate gate,
+                                       CheckedAction whilePaused) throws Exception {
+        topicStore.addSubscription(subscription("alpha", "beta:gamma"), false);
+        gate.armed.set(true);
+        FutureTask<Void> deletion = new FutureTask<>(() -> {
+            topicStore.deleteSubscription("alpha", "beta:gamma");
+            return null;
+        });
+        FutureTask<Void> addition = new FutureTask<>(() -> {
+            topicStore.addSubscription(subscription("alpha:beta", "gamma"), false);
+            return null;
+        });
+        Thread deleteThread = new Thread(deletion, "subscription-deletion");
+        Thread addThread = new Thread(addition, "subscription-addition");
+        try {
+            deleteThread.start();
+            assertTrue("Deletion must reach its completed lookup", gate.lookupComplete.await(5, TimeUnit.SECONDS));
+            if (whilePaused != null) {
+                // Checkpoint and unrelated subscriptions must progress while deletion holds its stripe.
+                whilePaused.run();
+            }
+            addThread.start();
+            // Let addition either reach the lifecycle lock or complete on the unfixed path.
+            // Releasing deletion earlier would make the regression depend on thread scheduling.
+            assertTrue("Addition must attempt its update", Wait.waitFor(
+                () -> addThread.getState() == Thread.State.BLOCKED || addition.isDone(), 5000, 10));
+            gate.resume.countDown();
+            deletion.get(5, TimeUnit.SECONDS);
+            addition.get(5, TimeUnit.SECONDS);
+            assertReplacement(topicStore);
+        } finally {
+            gate.resume.countDown();
+            deleteThread.interrupt();
+            addThread.interrupt();
+            deleteThread.join(5000);
+            addThread.join(5000);
+        }
+    }
+
+    private SubscriptionInfo subscription(String clientId, String name) {
+        SubscriptionInfo info = new SubscriptionInfo(clientId, name);
+        info.setDestination(topic);
+        return info;
+    }
+
+    private void assertReplacement(TopicMessageStore topicStore) throws IOException {
+        SubscriptionInfo info = topicStore.lookupSubscription("alpha:beta", "gamma");
+        assertNotNull("Deletion must not remove the concurrently added subscription", info);
+        assertEquals("alpha:beta", info.getClientId());
+        assertEquals("gamma", info.getSubscriptionName());
+    }
+
+    private interface CheckedAction {
+        void run() throws Exception;
+    }
+
+    private static class LookupGate {
+        final AtomicBoolean armed = new AtomicBoolean();
+        final CountDownLatch lookupComplete = new CountDownLatch(1);
+        final CountDownLatch resume = new CountDownLatch(1);
+
+        void pauseOnce() throws IOException {
+            if (armed.compareAndSet(true, false)) {
+                lookupComplete.countDown();
+                try {
+                    if (!resume.await(10, TimeUnit.SECONDS)) {
+                        throw new IOException("Timed out waiting to resume subscription deletion");
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Interrupted while pausing subscription deletion", e);
+                }
+            }
+        }
+    }
+}
