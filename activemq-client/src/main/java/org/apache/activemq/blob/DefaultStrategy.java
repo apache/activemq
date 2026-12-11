@@ -16,6 +16,8 @@
  */
 package org.apache.activemq.blob;
 
+import java.io.IOException;
+import java.net.HttpURLConnection;
 import java.net.MalformedURLException;
 import java.net.URL;
 
@@ -24,7 +26,7 @@ import jakarta.jms.JMSException;
 import org.apache.activemq.command.ActiveMQBlobMessage;
 
 public class DefaultStrategy {
-    
+
     protected BlobTransferPolicy transferPolicy;
 
     public DefaultStrategy(BlobTransferPolicy transferPolicy) {
@@ -38,5 +40,16 @@ public class DefaultStrategy {
     protected URL createMessageURL(ActiveMQBlobMessage message) throws JMSException, MalformedURLException {
         return new URL(transferPolicy.getUploadUrl() + message.getMessageId().toString());
     }
-    
+
+    /**
+     * Opens an HTTP(S) connection for a BLOB transfer, applying the transfer
+     * policy's redirect setting. Centralised so upload, download and delete all
+     * honour {@link BlobTransferPolicy#isFollowRedirects()}.
+     */
+    protected HttpURLConnection openConnection(URL url) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+        connection.setInstanceFollowRedirects(transferPolicy.isFollowRedirects());
+        return connection;
+    }
+
 }

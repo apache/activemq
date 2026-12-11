@@ -27,12 +27,28 @@ import java.net.URL;
  * 
  */
 public class BlobTransferPolicy {
+
+    /** Default comma-separated list of URL schemes a received BLOB message URL may use. */
+    public static final String DEFAULT_ALLOWED_PROTOCOLS = "http,https";
+
+    /** System property consulted by {@link #getAllowedProtocols()} when not set on the instance. */
+    public static final String ALLOWED_PROTOCOLS_PROPERTY = "org.apache.activemq.blob.allowedProtocols";
+
+    /** Default for whether HTTP(S) BLOB transfers follow redirects. */
+    public static final boolean DEFAULT_FOLLOW_REDIRECTS = true;
+
+    /** System property consulted by {@link #isFollowRedirects()} when not set on the instance. */
+    public static final String FOLLOW_REDIRECTS_PROPERTY = "org.apache.activemq.blob.followRedirects";
+
     private String defaultUploadUrl = "http://localhost:8080/uploads/";
     private String brokerUploadUrl;
     private String uploadUrl;
     private int bufferSize = 128 * 1024;
     private BlobUploadStrategy uploadStrategy;
     private BlobDownloadStrategy downloadStrategy;
+    // null means "not set explicitly": resolve from the system property, then the default.
+    private String allowedProtocols;
+    private Boolean followRedirects;
 
     /**
      * Returns a copy of this policy object
@@ -45,6 +61,8 @@ public class BlobTransferPolicy {
         that.bufferSize = this.bufferSize;
         that.uploadStrategy = this.uploadStrategy;
         that.downloadStrategy = this.downloadStrategy;
+        that.allowedProtocols = this.allowedProtocols;
+        that.followRedirects = this.followRedirects;
         return that;
     }
 
@@ -127,6 +145,72 @@ public class BlobTransferPolicy {
      */
     public void setBufferSize(int bufferSize) {
         this.bufferSize = bufferSize;
+    }
+
+    /**
+     * The comma-separated list of URL schemes a received BLOB message URL is
+     * allowed to use (for example {@code "http,https"}), checked by the download
+     * strategy before any network access. Resolution order: the value set on this
+     * instance, else the {@value #ALLOWED_PROTOCOLS_PROPERTY} system property, else
+     * {@value #DEFAULT_ALLOWED_PROTOCOLS}.
+     */
+    public String getAllowedProtocols() {
+        if (allowedProtocols != null) {
+            return allowedProtocols;
+        }
+        return System.getProperty(ALLOWED_PROTOCOLS_PROPERTY, DEFAULT_ALLOWED_PROTOCOLS);
+    }
+
+    /**
+     * Restricts the URL schemes a received BLOB message URL may use. A null value
+     * (the default) falls back to the {@value #ALLOWED_PROTOCOLS_PROPERTY} system
+     * property and then {@value #DEFAULT_ALLOWED_PROTOCOLS}.
+     */
+    public void setAllowedProtocols(String allowedProtocols) {
+        this.allowedProtocols = allowedProtocols;
+    }
+
+    /**
+     * Whether the given URL scheme is one of {@link #getAllowedProtocols()},
+     * compared without regard to case or surrounding whitespace.
+     */
+    public boolean isProtocolAllowed(String protocol) {
+        if (protocol == null) {
+            return false;
+        }
+        for (String allowed : getAllowedProtocols().split(",")) {
+            if (allowed.trim().equalsIgnoreCase(protocol)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether HTTP(S) BLOB transfers follow redirects. On by default: the message
+     * URL is validated (protocol, host and port) before the request, so a redirect
+     * is one returned by the already-trusted endpoint. Set it false to refuse to
+     * follow redirects at all. Resolution order: the value set on this instance,
+     * else the {@value #FOLLOW_REDIRECTS_PROPERTY} system property, else
+     * {@value #DEFAULT_FOLLOW_REDIRECTS}.
+     */
+    public boolean isFollowRedirects() {
+        if (followRedirects != null) {
+            return followRedirects;
+        }
+        String value = System.getProperty(FOLLOW_REDIRECTS_PROPERTY);
+        if (value != null) {
+            return Boolean.parseBoolean(value);
+        }
+        return DEFAULT_FOLLOW_REDIRECTS;
+    }
+
+    /**
+     * Sets whether HTTP(S) BLOB transfers follow redirects, overriding the
+     * {@value #FOLLOW_REDIRECTS_PROPERTY} system property and the default.
+     */
+    public void setFollowRedirects(boolean followRedirects) {
+        this.followRedirects = followRedirects;
     }
 
     /**

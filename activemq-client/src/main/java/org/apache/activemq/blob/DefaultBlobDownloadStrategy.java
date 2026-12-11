@@ -39,7 +39,7 @@ public class DefaultBlobDownloadStrategy extends DefaultStrategy implements Blob
             return null;
         }
         validateMessageURL(value);
-        return value.openStream();
+        return openConnection(value).getInputStream();
     }
 
     public void deleteFile(ActiveMQBlobMessage message) throws IOException, JMSException {
@@ -56,7 +56,7 @@ public class DefaultBlobDownloadStrategy extends DefaultStrategy implements Blob
         }
         validateMessageURL(url);
 
-        HttpURLConnection connection = (HttpURLConnection)url.openConnection();
+        HttpURLConnection connection = openConnection(url);
         connection.setRequestMethod("DELETE");
         try {
             connection.connect();
@@ -72,16 +72,18 @@ public class DefaultBlobDownloadStrategy extends DefaultStrategy implements Blob
     }
 
     /**
-     * Validates a URL carried by a received message against the configured
-     * upload URL (matching protocol, host and port) before any network access.
-     * Shared by {@link #getInputStream} and {@link #deleteFile} so both honour
-     * the same guard against being pointed at an arbitrary host.
+     * Validates a URL carried by a received message before any network access:
+     * its scheme must be one of the transfer policy's allowed protocols, and its
+     * host and port must match the configured upload URL. Shared by
+     * {@link #getInputStream} and {@link #deleteFile} so both honour the same
+     * guard against being pointed at an arbitrary protocol or host.
      */
     protected void validateMessageURL(URL messageURL) throws IOException {
         URL uploadURL = new URL(super.transferPolicy.getUploadUrl());
 
-        if (!messageURL.getProtocol().equals(uploadURL.getProtocol())) {
-            throw new IOException("The message URL protocol is incorrect");
+        if (!transferPolicy.isProtocolAllowed(messageURL.getProtocol())) {
+            throw new IOException("The message URL protocol '" + messageURL.getProtocol()
+                                  + "' is not allowed; permitted protocols: " + transferPolicy.getAllowedProtocols());
         }
         if (!messageURL.getHost().equals(uploadURL.getHost())) {
             throw new IOException("The message URL host is incorrect");

@@ -18,6 +18,7 @@ package org.apache.activemq.blob;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -161,6 +162,57 @@ public class HttpBlobTransferTest {
             fail("expected the foreign host to be rejected");
         } catch (IOException expected) {
             assertEquals("The message URL host is incorrect", expected.getMessage());
+        }
+    }
+
+    @Test
+    public void testDownloadRejectsProtocolNotAllowed() throws Exception {
+        // the server speaks http; restricting the allowed protocols to https must
+        // make the download strategy reject the (http) message URL before any fetch
+        policy.setAllowedProtocols("https");
+        var message = blobMessage("ID:producer:5:5:5");
+        message.setURL(new URL(blobServer.getUploadUrl() + "ID:producer:5:5:5"));
+        try {
+            new DefaultBlobDownloadStrategy(policy).getInputStream(message);
+            fail("expected the disallowed protocol to be rejected");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("protocol 'http' is not allowed"));
+        }
+    }
+
+    @Test
+    public void testFollowRedirectsByDefault() throws Exception {
+        var content = "redirect-target-payload".getBytes(StandardCharsets.UTF_8);
+        var stored = blobMessage("ID:producer:6:6:6");
+        new DefaultBlobUploadStrategy(policy).uploadStream(stored, new ByteArrayInputStream(content));
+
+        // fetch via the redirect endpoint (same host/port, so the guard passes); the
+        // redirect is returned by that already-validated endpoint, so it is followed
+        var message = blobMessage("ID:producer:6:6:6");
+        message.setURL(new URL(blobServer.getRedirectUrl() + "ID:producer:6:6:6"));
+
+        assertTrue("redirects are followed by default", policy.isFollowRedirects());
+        try (var in = new DefaultBlobDownloadStrategy(policy).getInputStream(message)) {
+            assertEquals("following the redirect by default should reach the stored blob",
+                    new String(content, StandardCharsets.UTF_8),
+                    new String(in.readAllBytes(), StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    public void testFollowRedirectsCanBeDisabled() throws Exception {
+        var content = "redirect-target-payload".getBytes(StandardCharsets.UTF_8);
+        var stored = blobMessage("ID:producer:7:7:7");
+        new DefaultBlobUploadStrategy(policy).uploadStream(stored, new ByteArrayInputStream(content));
+
+        policy.setFollowRedirects(false);
+        var message = blobMessage("ID:producer:7:7:7");
+        message.setURL(new URL(blobServer.getRedirectUrl() + "ID:producer:7:7:7"));
+
+        try (var in = new DefaultBlobDownloadStrategy(policy).getInputStream(message)) {
+            assertNotEquals("a policy with redirects disabled must not reach the blob",
+                    new String(content, StandardCharsets.UTF_8),
+                    new String(in.readAllBytes(), StandardCharsets.UTF_8));
         }
     }
 

@@ -39,6 +39,7 @@ import com.sun.net.httpserver.HttpServer;
 public class LocalFileBlobServer {
 
     private static final String CONTEXT = "/uploads/";
+    private static final String REDIRECT_CONTEXT = "/redirect/";
 
     private final Path root;
     private HttpServer server;
@@ -51,6 +52,7 @@ public class LocalFileBlobServer {
     public void start() throws IOException {
         server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
         server.createContext(CONTEXT, this::handle);
+        server.createContext(REDIRECT_CONTEXT, this::handleRedirect);
         server.start();
     }
 
@@ -64,6 +66,16 @@ public class LocalFileBlobServer {
     /** The upload URL to configure on a {@link BlobTransferPolicy}. */
     public String getUploadUrl() {
         return "http://localhost:" + server.getAddress().getPort() + CONTEXT;
+    }
+
+    /**
+     * Base URL of an endpoint that answers GET with a 302 redirect (plus a short
+     * marker body) to the matching {@link #CONTEXT} key, for exercising the
+     * follow-redirects behaviour. Same host and port as {@link #getUploadUrl()},
+     * so a message URL under it still passes the download strategy's host guard.
+     */
+    public String getRedirectUrl() {
+        return "http://localhost:" + server.getAddress().getPort() + REDIRECT_CONTEXT;
     }
 
     /** Pre-seed a blob at an arbitrary key (used to simulate server-chosen layouts). */
@@ -107,6 +119,22 @@ public class LocalFileBlobServer {
                     break;
                 default:
                     exchange.sendResponseHeaders(405, -1);
+            }
+        } finally {
+            exchange.close();
+        }
+    }
+
+    private void handleRedirect(HttpExchange exchange) throws IOException {
+        try {
+            var key = exchange.getRequestURI().getPath().substring(REDIRECT_CONTEXT.length());
+            exchange.getResponseHeaders().add("Location", CONTEXT + key);
+            // a short body so a client that does NOT follow the redirect reads this
+            // marker rather than the blob
+            var body = "redirected".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(302, body.length);
+            try (var out = exchange.getResponseBody()) {
+                out.write(body);
             }
         } finally {
             exchange.close();
