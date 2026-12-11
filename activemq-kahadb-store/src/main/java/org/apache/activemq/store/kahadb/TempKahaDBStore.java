@@ -24,6 +24,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Objects;
 import java.util.Set;
 
 import org.apache.activemq.broker.BrokerService;
@@ -68,6 +69,8 @@ import org.apache.activemq.util.SubscriptionKey;
 import org.apache.activemq.wireformat.WireFormat;
 
 public class TempKahaDBStore extends TempMessageDatabase implements PersistenceAdapter, BrokerServiceAware {
+
+    static final int MAX_SUBSCRIPTION_KEY_LENGTH = 65535;
 
     private final WireFormat wireFormat = new OpenWireFormat();
     private BrokerService brokerService;
@@ -346,10 +349,21 @@ public class TempKahaDBStore extends TempMessageDatabase implements PersistenceA
 
         @Override
         public void deleteSubscription(String clientId, String subscriptionName) throws IOException {
-            KahaSubscriptionCommand command = new KahaSubscriptionCommand();
-            command.setDestination(dest);
-            command.setSubscriptionKey(subscriptionKey(clientId, subscriptionName));
-            process(command);
+            // Keep identity validation and deletion atomic with all temporary index updates.
+            synchronized (indexMutex) {
+                SubscriptionInfo info = lookupSubscription(clientId, subscriptionName);
+                if (info == null) {
+                    return;
+                }
+                if (!Objects.equals(clientId, info.getClientId())
+                        || !Objects.equals(subscriptionName, info.getSubscriptionName())) {
+                    throw new IllegalArgumentException("Stored durable subscription identity does not match deletion request");
+                }
+                KahaSubscriptionCommand command = new KahaSubscriptionCommand();
+                command.setDestination(dest);
+                command.setSubscriptionKey(subscriptionKey(clientId, subscriptionName));
+                process(command);
+            }
         }
 
         @Override
@@ -503,8 +517,13 @@ public class TempKahaDBStore extends TempMessageDatabase implements PersistenceA
         }
     }
 
-    String subscriptionKey(String clientId, String subscriptionName){
-        return clientId+":"+subscriptionName;
+    // Match KahaDBStore's character-count limit, including the separator.
+    String subscriptionKey(String clientId, String subscriptionName) {
+        String key = clientId + ":" + subscriptionName;
+        if (key.length() > MAX_SUBSCRIPTION_KEY_LENGTH) {
+            throw new IllegalArgumentException("Subscription key exceeds max length " + MAX_SUBSCRIPTION_KEY_LENGTH);
+        }
+        return key;
     }
 
     @Override
