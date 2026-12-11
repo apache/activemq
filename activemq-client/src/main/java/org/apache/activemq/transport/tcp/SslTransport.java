@@ -44,13 +44,15 @@ import org.apache.activemq.wireformat.WireFormat;
  * needClientAuth's value must be set before the socket is connected. Otherwise,
  * unexpected situations may occur.
  */
-public class SslTransport extends TcpTransport {
+public class SslTransport extends TcpTransport implements TimeStampStream {
 
     /**
      * Default to null as there are different defaults between server and client, initialiseSocket
      * for more details
      */
     private Boolean verifyHostName = null;
+    // Read by WriteTimeoutFilter's polling thread; -1 means no initial handshake is active.
+    private volatile long handshakeStart = -1;
 
     /**
      * Connect to a remote node such as a Broker.
@@ -71,6 +73,76 @@ public class SslTransport extends TcpTransport {
         if (this.socket != null) {
             ((SSLSocket)this.socket).setNeedClientAuth(needClientAuth);
         }
+    }
+
+    /**
+     * Prepares the socket and completes the initial TLS handshake on the startup
+     * thread for both outgoing and accepted connections.
+     *
+     * <p>{@link TcpTransport#doStart()} starts the command reader only after this
+     * method succeeds, rather than letting the first read or a write on another
+     * thread trigger the handshake.
+     *
+     * <p>If startup fails, including with an {@link OutOfMemoryError}, attempts to
+     * close the socket directly. Asynchronous cleanup needs extra objects and an
+     * executor task. Under memory pressure, that setup can fail and leave the
+     * socket open. Closing directly avoids that setup and runs before startup
+     * returns.
+     *
+     * <p>Closing can still throw or block, so it does not guarantee OOM recovery.
+     * Close failures are ignored to preserve the original startup failure.
+     * A failed handshake prevents reader startup even if closing fails.
+     */
+    @Override
+    protected void connect() throws Exception {
+        boolean success = false;
+        try {
+            super.connect();
+            // AMQ-9569: an explicit handshake bypasses TcpBufferedOutputStream, leaving its
+            // write timestamp idle while JSSE waits for the peer. Report this interval so
+            // WriteTimeoutFilter can enforce soWriteTimeout. Start after TCP connection
+            // establishment so connectionTimeout remains responsible for that phase.
+            handshakeStart = System.currentTimeMillis();
+            try {
+                ((SSLSocket) socket).startHandshake();
+            } finally {
+                handshakeStart = -1;
+            }
+            success = true;
+        } finally {
+            if (!success && socket != null) {
+                try {
+                    // Do not rely on asynchronous cleanup, which may need to allocate after an OOM.
+                    socket.close();
+                } catch (Throwable ignored) {
+                    // Preserve the original startup failure.
+                }
+            }
+        }
+    }
+
+    @Override
+    public <T> T narrow(Class<T> target) {
+        if (target == TimeStampStream.class) {
+            // Expose handshake activity as well as buffered writes to WriteTimeoutFilter.
+            return target.cast(this);
+        }
+        return super.narrow(target);
+    }
+
+    @Override
+    public boolean isWriting() {
+        return getWriteTimestamp() > 0;
+    }
+
+    @Override
+    public long getWriteTimestamp() {
+        long start = handshakeStart;
+        if (start > 0) {
+            return start;
+        }
+        // After the handshake, retain the existing timeout tracking for application writes.
+        return buffOut != null ? buffOut.getWriteTimestamp() : -1;
     }
 
     @Override
