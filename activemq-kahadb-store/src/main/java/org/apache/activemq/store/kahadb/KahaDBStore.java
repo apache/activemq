@@ -28,6 +28,7 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
@@ -982,16 +983,28 @@ public class KahaDBStore extends MessageDatabase implements PersistenceAdapter, 
     }
 
     class KahaDBTopicMessageStore extends KahaDBMessageStore implements TopicMessageStore{
+        // Hash the persisted key so colliding identities share a stripe; unrelated keys may share one too.
+        // Acquire before checkpoint/index locks; lookup releases indexLock before the journal append.
+        // Keep the stripe count a power of two for mask-based selection.
+        private final Object[] subscriptionLocks = new Object[64];
         private final AtomicInteger subscriptionCount = new AtomicInteger();
         protected final MessageStoreSubscriptionStatistics messageStoreSubStats =
                 new MessageStoreSubscriptionStatistics(isEnableSubscriptionStatistics());
 
         public KahaDBTopicMessageStore(ActiveMQTopic destination) throws IOException {
             super(destination);
+            for (int i = 0; i < subscriptionLocks.length; i++) {
+                subscriptionLocks[i] = new Object();
+            }
             this.subscriptionCount.set(getAllSubscriptions().length);
             if (isConcurrentStoreAndDispatchTopics()) {
                 asyncTopicMaps.add(asyncTaskMap);
             }
+        }
+
+        private Object subscriptionLock(String subscriptionKey) {
+            int hash = subscriptionKey.hashCode();
+            return subscriptionLocks[(hash ^ (hash >>> 16)) & (subscriptionLocks.length - 1)];
         }
 
         @Override
@@ -1067,17 +1080,41 @@ public class KahaDBStore extends MessageDatabase implements PersistenceAdapter, 
             command.setRetroactive(retroactive);
             org.apache.activemq.util.ByteSequence packet = wireFormat.marshal(subscriptionInfo);
             command.setSubscriptionInfo(new Buffer(packet.getData(), packet.getOffset(), packet.getLength()));
-            store(command, isEnableJournalDiskSyncs(), null, null);
-            this.subscriptionCount.incrementAndGet();
+            // We need to prevent add/remove for the same subscription key because removal does
+            // extra validation now. This uses lock striping for performance as we can process
+            // different keys independently
+            synchronized (subscriptionLock(subscriptionKey)) {
+                store(command, isEnableJournalDiskSyncs(), null, null);
+                this.subscriptionCount.incrementAndGet();
+            }
         }
 
         @Override
         public void deleteSubscription(String clientId, String subscriptionName) throws IOException {
-            KahaSubscriptionCommand command = new KahaSubscriptionCommand();
-            command.setDestination(dest);
-            command.setSubscriptionKey(subscriptionKey(clientId, subscriptionName));
-            store(command, isEnableJournalDiskSyncs(), null, null);
-            this.subscriptionCount.decrementAndGet();
+            String subscriptionKey = subscriptionKey(clientId, subscriptionName);
+            // Lock on the key because we need to check if there is an existing subscription
+            // and check if there is a collision. We could eventually remove this lock by pushing
+            // the verification check further down into the store under index lock, but that is
+            // only doable if we generated an updated subscription to explicitly signal a deletion
+            // so we are able to include the clientId and subName as part of the command. Right now
+            // the existence of that data is used to signal add/delete
+            synchronized (subscriptionLock(subscriptionKey)) {
+                SubscriptionInfo info = lookupSubscription(clientId, subscriptionName);
+                if (info == null) {
+                    return;
+                }
+                // Verify the clientId and subName match. This is necessary because the key
+                // does not encode so there could be collisions
+                if (!Objects.equals(clientId, info.getClientId())
+                        || !Objects.equals(subscriptionName, info.getSubscriptionName())) {
+                    throw new IllegalArgumentException("Stored durable subscription identity does not match deletion request");
+                }
+                KahaSubscriptionCommand command = new KahaSubscriptionCommand();
+                command.setDestination(dest);
+                command.setSubscriptionKey(subscriptionKey);
+                store(command, isEnableJournalDiskSyncs(), null, null);
+                this.subscriptionCount.decrementAndGet();
+            }
         }
 
         @Override
