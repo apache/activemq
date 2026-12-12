@@ -796,19 +796,10 @@ public class TransactionContext implements XAResource {
      * @return XAException wrapping original exception or its message
      */
     public static XAException toXAException(JMSException e) {
-        if (e.getCause() != null && e.getCause() instanceof XAException) {
-            XAException original = (XAException)e.getCause();
+        if (e.getCause() instanceof XAException original) {
             XAException xae = new XAException(original.getMessage());
-            if (original != null) {
-                xae.errorCode = original.errorCode;
-            }
-            if (original != null && xae != null && xae.errorCode == XA_OK) {
-                // detail not unmarshalled see: org.apache.activemq.openwire.v1.BaseDataStreamMarshaller.createThrowable
-                xae.errorCode = parseFromMessageOr(original.getMessage(), XAException.XAER_RMERR);
-            }
-            if (original != null) {
-                xae.initCause(original);
-            }
+            xae.errorCode = getXAErrorCode(original);
+            xae.initCause(original);
             return xae;
         }
 
@@ -818,15 +809,22 @@ public class TransactionContext implements XAResource {
         return xae;
     }
 
-    private static int parseFromMessageOr(String message, int fallbackCode) {
-        final String marker = "xaErrorCode:";
-        final int index = message.lastIndexOf(marker);
-        if (index > -1) {
-            try {
-                return Integer.parseInt(message.substring(index + marker.length()));
-            } catch (Exception ignored) {}
+    /** Returns the XA code from the exception field or its OpenWire message. */
+    public static int getXAErrorCode(XAException error) {
+        if (error.errorCode != XA_OK) {
+            return error.errorCode;
         }
-        return fallbackCode;
+        // OpenWire marshals the exception message, not the XA errorCode field.
+        String message = error.getMessage();
+        int index = message == null ? -1 : message.lastIndexOf(xaErrorCodeMarker);
+        if (index >= 0) {
+            try {
+                return Integer.parseInt(message.substring(index + xaErrorCodeMarker.length()));
+            } catch (NumberFormatException ignored) {
+                // A missing or invalid code does not establish a transaction outcome.
+            }
+        }
+        return XAException.XAER_RMERR;
     }
 
     public ActiveMQConnection getConnection() {

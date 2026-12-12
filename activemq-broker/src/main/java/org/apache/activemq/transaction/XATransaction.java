@@ -58,8 +58,9 @@ public class XATransaction extends Transaction {
 
         switch (getState()) {
         case START_STATE:
-            // 1 phase commit, no work done.
+            // No work accepted, but an asynchronous operation may have failed.
             checkForPreparedState(onePhase);
+            doPrePrepare();
             setStateFinished();
             break;
         case IN_USE_STATE:
@@ -207,7 +208,8 @@ public class XATransaction extends Transaction {
 
         switch (getState()) {
         case START_STATE:
-            // No work done.. no commit/rollback needed.
+            // Vote read-only only if no asynchronous operation failed.
+            doPrePrepare();
             setStateFinished();
             return XAResource.XA_RDONLY;
         case IN_USE_STATE:

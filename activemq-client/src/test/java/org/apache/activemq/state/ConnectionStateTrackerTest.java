@@ -20,13 +20,27 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
+import javax.transaction.xa.XAException;
+import javax.transaction.xa.XAResource;
+
+import org.apache.activemq.TransactionContext;
 import org.apache.activemq.command.ActiveMQQueue;
 import org.apache.activemq.command.ConnectionId;
+import org.apache.activemq.command.ConnectionInfo;
 import org.apache.activemq.command.ConsumerId;
+import org.apache.activemq.command.ExceptionResponse;
+import org.apache.activemq.command.IntegerResponse;
 import org.apache.activemq.command.MessagePull;
+import org.apache.activemq.command.Response;
 import org.apache.activemq.command.SessionId;
+import org.apache.activemq.command.TransactionInfo;
+import org.apache.activemq.command.XATransactionId;
+import org.apache.activemq.openwire.OpenWireFormat;
+import org.apache.activemq.transport.TransportFilter;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -75,6 +89,52 @@ public class ConnectionStateTrackerTest {
         tracker.trackBack(pullCommand);
 
         assertEquals(currentSize, tracker.getCurrentCacheSize());
+    }
+
+    @Test
+    public void testFailoverDoesNotReplayRolledBackPrepare() throws IOException {
+        OpenWireFormat wireFormat = new OpenWireFormat();
+        XAException rollback = new XAException("Branch rolled back " + TransactionContext.xaErrorCodeMarker
+                + XAException.XA_RBROLLBACK);
+        rollback.errorCode = XAException.XA_RBROLLBACK;
+        Response response = (Response) wireFormat.unmarshal(wireFormat.marshal(new ExceptionResponse(rollback)));
+        assertEquals(List.of(), replayAfterPrepare(response));
+    }
+
+    @Test
+    public void testFailoverDoesNotReplayReadOnlyPrepare() throws IOException {
+        assertEquals(List.of(), replayAfterPrepare(new IntegerResponse(XAResource.XA_RDONLY)));
+    }
+
+    @Test
+    public void testFailoverReplaysPrepareWhenOutcomeIsUnknown() throws IOException {
+        assertEquals(List.of(TransactionInfo.BEGIN, TransactionInfo.PREPARE),
+                replayAfterPrepare(new ExceptionResponse(new XAException(XAException.XAER_RMERR))));
+        assertEquals(List.of(TransactionInfo.BEGIN, TransactionInfo.PREPARE),
+                replayAfterPrepare(new ExceptionResponse(new XAException())));
+    }
+
+    private List<Byte> replayAfterPrepare(Response response) throws IOException {
+        ConnectionStateTracker tracker = new ConnectionStateTracker();
+        tracker.setTrackTransactions(true);
+        tracker.track(new ConnectionInfo(testConnectionId));
+        XATransactionId xid = new XATransactionId();
+        xid.setFormatId(1);
+        xid.setGlobalTransactionId(new byte[] {1});
+        xid.setBranchQualifier(new byte[] {1});
+        tracker.track(new TransactionInfo(testConnectionId, xid, TransactionInfo.BEGIN));
+        tracker.track(new TransactionInfo(testConnectionId, xid, TransactionInfo.PREPARE)).onResponses(response);
+
+        List<Byte> replayed = new ArrayList<>();
+        tracker.restore(new TransportFilter(null) {
+            @Override
+            public void oneway(Object command) {
+                if (command instanceof TransactionInfo info) {
+                    replayed.add(info.getType());
+                }
+            }
+        });
+        return replayed;
     }
 
     private MessagePull createPullCommand(ConsumerId id) {
