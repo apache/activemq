@@ -55,6 +55,10 @@ public class SharedTopicSubscription extends PrefetchSubscription {
         consumers.remove(consumerId);
     }
 
+    public void setPrefetchSize(ConsumerId consumerId, int prefetchSize) throws IOException {
+        consumers.setPrefetchSize(consumerId, prefetchSize);
+    }
+
     public int getConsumerCount() {
         return consumers.size();
     }

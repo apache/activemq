@@ -214,6 +214,20 @@ final class SharedSubscriptionConsumers {
     }
 
     /**
+     * Changes the prefetch of one consumer, which may give it room for more.
+     */
+    void setPrefetchSize(ConsumerId consumerId, int prefetchSize) throws IOException {
+        synchronized (subscription.pendingLock) {
+            final ConsumerState cs = find(consumerId);
+            if (cs == null) {
+                return;
+            }
+            cs.info.setPrefetchSize(prefetchSize);
+        }
+        subscription.dispatchPending();
+    }
+
+    /**
      * A pull from a consumer with a prefetch of zero. The consumer may take
      * the messages the pull asks for. A pull that ends without a message is
      * answered with an empty dispatch, which the client is waiting for.

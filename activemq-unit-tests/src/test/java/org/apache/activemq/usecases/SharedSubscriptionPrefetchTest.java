@@ -31,6 +31,7 @@ import jakarta.jms.Topic;
 
 import org.apache.activemq.ActiveMQConnection;
 import org.apache.activemq.ActiveMQConnectionFactory;
+import org.apache.activemq.ActiveMQMessageConsumer;
 import org.apache.activemq.ActiveMQSession;
 import org.apache.activemq.broker.BrokerPlugin;
 import org.apache.activemq.broker.BrokerPluginSupport;
@@ -40,6 +41,7 @@ import org.apache.activemq.broker.region.PrefetchSubscription;
 import org.apache.activemq.broker.region.policy.PolicyEntry;
 import org.apache.activemq.broker.region.policy.PolicyMap;
 import org.apache.activemq.command.ActiveMQDestination;
+import org.apache.activemq.command.ConsumerControl;
 import org.apache.activemq.command.MessageAck;
 import org.apache.activemq.test.annotations.ParallelTest;
 import org.apache.activemq.util.Wait;
@@ -138,6 +140,16 @@ public class SharedSubscriptionPrefetchTest {
     }
 
     @Test
+    public void testSharedDurablePrefetchChangeIsForTheConsumerItNames() throws Exception {
+        assertPrefetchChangeIsForTheConsumerItNames(SubscriptionType.SHARED_DURABLE);
+    }
+
+    @Test
+    public void testSharedNonDurablePrefetchChangeIsForTheConsumerItNames() throws Exception {
+        assertPrefetchChangeIsForTheConsumerItNames(SubscriptionType.SHARED_NON_DURABLE);
+    }
+
+    @Test
     public void testSharedDurableConsumerWithRoomGetsWhatTheFullOneCannotTake() throws Exception {
         start(true);
         Session holdingSession = connection.createSession(true, Session.SESSION_TRANSACTED);
@@ -170,6 +182,30 @@ public class SharedSubscriptionPrefetchTest {
         // a shared subscription counts the delivered acks too, without dispatching more for them
         assertEquals("prefetch extension", usePrefetchExtension ? expected : 0,
                 subscription.getPrefetchExtension().get());
+    }
+
+    // The consumer the subscription was created with keeps its prefetch when
+    // the prefetch of another consumer is changed.
+    private void assertPrefetchChangeIsForTheConsumerItNames(SubscriptionType type) throws Exception {
+        final int lower = 4;
+        final int changed = 6;
+        start(true);
+        Session firstSession = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        Topic topic = firstSession.createTopic("test.shared.prefetch");
+        createConsumer(firstSession, topic, type);
+        connection.getPrefetchPolicy().setAll(lower);
+        MessageConsumer second = createConsumer(connection.createSession(false, Session.AUTO_ACKNOWLEDGE), topic, type);
+        final var subscription = subscription(topic);
+
+        var control = new ConsumerControl();
+        control.setConsumerId(((ActiveMQMessageConsumer) second).getConsumerId());
+        control.setDestination((ActiveMQDestination) topic);
+        control.setPrefetch(changed);
+        connection.syncSendPacket(control);
+
+        // nothing is received, so each consumer holds its prefetch
+        send(topic, MESSAGE_COUNT);
+        assertEquals("messages with the two consumers", PREFETCH + changed, subscription.getDispatchedQueueSize());
     }
 
     // A message that has expired by the time the client hands it to the

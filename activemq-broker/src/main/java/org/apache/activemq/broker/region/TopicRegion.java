@@ -37,10 +37,12 @@ import org.apache.activemq.ActiveMQErrorCode;
 import org.apache.activemq.advisory.AdvisorySupport;
 import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.ConnectionContext;
+import org.apache.activemq.broker.ConsumerBrokerExchange;
 import org.apache.activemq.broker.region.policy.PolicyEntry;
 import org.apache.activemq.command.ActiveMQDestination;
 import org.apache.activemq.command.CommandTypes;
 import org.apache.activemq.command.ConnectionId;
+import org.apache.activemq.command.ConsumerControl;
 import org.apache.activemq.command.ConsumerId;
 import org.apache.activemq.command.ConsumerInfo;
 import org.apache.activemq.command.RemoveSubscriptionInfo;
@@ -382,6 +384,23 @@ public class TopicRegion extends AbstractRegion {
             }
         } else {
             super.removeConsumer(context, info);
+        }
+    }
+
+    @Override
+    public void processConsumerControl(ConsumerBrokerExchange consumerExchange, ConsumerControl control) {
+        final Subscription sub = subscriptions.get(control.getConsumerId());
+        try {
+            // a shared subscription has a prefetch for each of its consumers
+            if (sub instanceof SharedDurableTopicSubscription) {
+                ((SharedDurableTopicSubscription) sub).setPrefetchSize(control.getConsumerId(), control.getPrefetch());
+            } else if (sub instanceof SharedTopicSubscription) {
+                ((SharedTopicSubscription) sub).setPrefetchSize(control.getConsumerId(), control.getPrefetch());
+            } else {
+                super.processConsumerControl(consumerExchange, control);
+            }
+        } catch (IOException e) {
+            LOG.warn("Failed to dispatch after the prefetch change of consumer {}", control.getConsumerId(), e);
         }
     }
 
