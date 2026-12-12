@@ -145,6 +145,13 @@ public class TopicRegion extends AbstractRegion {
             throw new JMSException("Shared subscription name cannot be null or empty",
                     ActiveMQErrorCode.INVALID_SUBSCRIPTION_NAME);
         }
+        final int prefetch = policyPrefetch(info.getDestination(), info.isDurable(), info.getPrefetchSize());
+        if (prefetch != info.getPrefetchSize()) {
+            info.setPrefetchSize(prefetch);
+            if (prefetch == 0) {
+                tellConsumerToPull(context, info.getConsumerId());
+            }
+        }
         final SubscriptionKey sharedKey = sharedKey(effectiveClientId(context, info), info.getSubscriptionName());
         synchronized (sharedSubscriptionLock(info.getSubscriptionName())) {
             if (info.isDurable()) {
@@ -390,17 +397,48 @@ public class TopicRegion extends AbstractRegion {
     @Override
     public void processConsumerControl(ConsumerBrokerExchange consumerExchange, ConsumerControl control) {
         final Subscription sub = subscriptions.get(control.getConsumerId());
+        final boolean durable = sub instanceof SharedDurableTopicSubscription;
+        if (!durable && !(sub instanceof SharedTopicSubscription)) {
+            super.processConsumerControl(consumerExchange, control);
+            return;
+        }
+
+        // a shared subscription has a prefetch for each of its consumers
+        final int prefetch = policyPrefetch(control.getDestination(), durable, control.getPrefetch());
         try {
-            // a shared subscription has a prefetch for each of its consumers
-            if (sub instanceof SharedDurableTopicSubscription) {
-                ((SharedDurableTopicSubscription) sub).setPrefetchSize(control.getConsumerId(), control.getPrefetch());
-            } else if (sub instanceof SharedTopicSubscription) {
-                ((SharedTopicSubscription) sub).setPrefetchSize(control.getConsumerId(), control.getPrefetch());
+            if (durable) {
+                ((SharedDurableTopicSubscription) sub).setPrefetchSize(control.getConsumerId(), prefetch);
             } else {
-                super.processConsumerControl(consumerExchange, control);
+                ((SharedTopicSubscription) sub).setPrefetchSize(control.getConsumerId(), prefetch);
             }
         } catch (IOException e) {
             LOG.warn("Failed to dispatch after the prefetch change of consumer {}", control.getConsumerId(), e);
+        }
+        if (prefetch == 0 && control.getPrefetch() != 0) {
+            tellConsumerToPull(consumerExchange.getConnectionContext(), control.getConsumerId());
+        }
+    }
+
+    // A consumer of a shared subscription that comes with the client's default
+    // prefetch is given the prefetch of the destination policy, as the
+    // consumer of an ordinary subscription is.
+    private int policyPrefetch(ActiveMQDestination destination, boolean durable, int prefetch) {
+        if (destination != null && broker.getDestinationPolicy() != null) {
+            final PolicyEntry entry = broker.getDestinationPolicy().getEntryFor(destination);
+            if (entry != null) {
+                return entry.sharedConsumerPrefetch(durable, prefetch);
+            }
+        }
+        return prefetch;
+    }
+
+    // with a prefetch of zero the consumer has to pull its messages
+    private static void tellConsumerToPull(ConnectionContext context, ConsumerId consumerId) {
+        if (context != null && context.getConnection() != null && context.getConnection().isManageable()) {
+            final ConsumerControl control = new ConsumerControl();
+            control.setConsumerId(consumerId);
+            control.setPrefetch(0);
+            context.getConnection().dispatchAsync(control);
         }
     }
 
@@ -674,12 +712,6 @@ public class TopicRegion extends AbstractRegion {
         try {
             final SubscriptionKey sharedKey = sharedKey(effectiveClientId(context, info), info.getSubscriptionName());
             SharedTopicSubscription sub = new SharedTopicSubscription(broker, usageManager, context, info);
-            if (destination != null && broker.getDestinationPolicy() != null) {
-                PolicyEntry entry = broker.getDestinationPolicy().getEntryFor(destination);
-                if (entry != null) {
-                    entry.configurePrefetch(sub);
-                }
-            }
             sharedNonDurableSubs.put(sharedKey, sub);
             return sub;
         } catch (Exception e) {

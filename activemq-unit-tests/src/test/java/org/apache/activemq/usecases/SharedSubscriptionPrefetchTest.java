@@ -32,6 +32,7 @@ import jakarta.jms.Topic;
 import org.apache.activemq.ActiveMQConnection;
 import org.apache.activemq.ActiveMQConnectionFactory;
 import org.apache.activemq.ActiveMQMessageConsumer;
+import org.apache.activemq.ActiveMQPrefetchPolicy;
 import org.apache.activemq.ActiveMQSession;
 import org.apache.activemq.broker.BrokerPlugin;
 import org.apache.activemq.broker.BrokerPluginSupport;
@@ -62,6 +63,7 @@ public class SharedSubscriptionPrefetchTest {
     private static final int PREFETCH = 10;
     private static final int MESSAGE_COUNT = 30;
     private static final int TIME_TO_LIVE = 500;
+    private static final int POLICY_PREFETCH = 5;
     private static final String BROKER_NAME = "shared-prefetch-test";
     private static final String SUBSCRIPTION_NAME = "prefetchSub";
 
@@ -150,6 +152,57 @@ public class SharedSubscriptionPrefetchTest {
     }
 
     @Test
+    public void testPolicyPrefetchIsForEachSharedDurableConsumer() throws Exception {
+        assertPolicyPrefetchIsForEachConsumer(SubscriptionType.SHARED_DURABLE);
+    }
+
+    @Test
+    public void testPolicyPrefetchIsForEachSharedNonDurableConsumer() throws Exception {
+        assertPolicyPrefetchIsForEachConsumer(SubscriptionType.SHARED_NON_DURABLE);
+    }
+
+    @Test
+    public void testSharedConsumerWithAPrefetchOfItsOwnKeepsItUnderAPolicy() throws Exception {
+        start(policyWithPrefetch(POLICY_PREFETCH));
+        connection.getPrefetchPolicy().setAll(PREFETCH);
+        Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        Topic topic = session.createTopic("test.shared.prefetch");
+        createConsumer(session, topic, SubscriptionType.SHARED_DURABLE);
+
+        send(topic, MESSAGE_COUNT);
+        assertEquals(PREFETCH, subscription(topic).getDispatchedQueueSize());
+    }
+
+    @Test
+    public void testSharedDurableConsumerPullsUnderAPolicyPrefetchOfZero() throws Exception {
+        assertPullsUnderAPolicyPrefetchOfZero(SubscriptionType.SHARED_DURABLE);
+    }
+
+    @Test
+    public void testSharedNonDurableConsumerPullsUnderAPolicyPrefetchOfZero() throws Exception {
+        assertPullsUnderAPolicyPrefetchOfZero(SubscriptionType.SHARED_NON_DURABLE);
+    }
+
+    // A prefetch changed back to the client's default is the policy's again.
+    @Test
+    public void testSharedConsumerPrefetchChangedToTheDefaultIsThePolicyPrefetch() throws Exception {
+        start(policyWithPrefetch(POLICY_PREFETCH));
+        connection.getPrefetchPolicy().setAll(PREFETCH);
+        Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        Topic topic = session.createTopic("test.shared.prefetch");
+        MessageConsumer consumer = createConsumer(session, topic, SubscriptionType.SHARED_NON_DURABLE);
+
+        var control = new ConsumerControl();
+        control.setConsumerId(((ActiveMQMessageConsumer) consumer).getConsumerId());
+        control.setDestination((ActiveMQDestination) topic);
+        control.setPrefetch(ActiveMQPrefetchPolicy.DEFAULT_TOPIC_PREFETCH);
+        connection.syncSendPacket(control);
+
+        send(topic, MESSAGE_COUNT);
+        assertEquals(POLICY_PREFETCH, subscription(topic).getDispatchedQueueSize());
+    }
+
+    @Test
     public void testSharedDurableConsumerWithRoomGetsWhatTheFullOneCannotTake() throws Exception {
         start(true);
         Session holdingSession = connection.createSession(true, Session.SESSION_TRANSACTED);
@@ -182,6 +235,43 @@ public class SharedSubscriptionPrefetchTest {
         // a shared subscription counts the delivered acks too, without dispatching more for them
         assertEquals("prefetch extension", usePrefetchExtension ? expected : 0,
                 subscription.getPrefetchExtension().get());
+    }
+
+    // A consumer that comes with the client's default prefetch is given the
+    // prefetch of the destination policy. That goes for each consumer of a
+    // shared subscription.
+    private void assertPolicyPrefetchIsForEachConsumer(SubscriptionType type) throws Exception {
+        start(policyWithPrefetch(POLICY_PREFETCH));
+        Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        Topic topic = session.createTopic("test.shared.prefetch");
+        createConsumer(session, topic, type);
+        createConsumer(connection.createSession(false, Session.AUTO_ACKNOWLEDGE), topic, type);
+
+        // nothing is received, so each consumer holds its prefetch
+        send(topic, MESSAGE_COUNT);
+        assertEquals("messages with the two consumers", 2 * POLICY_PREFETCH,
+                subscription(topic).getDispatchedQueueSize());
+    }
+
+    // A policy prefetch of zero makes the consumer pull its messages, which
+    // the broker has to tell it.
+    private void assertPullsUnderAPolicyPrefetchOfZero(SubscriptionType type) throws Exception {
+        start(policyWithPrefetch(0));
+        Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        Topic topic = session.createTopic("test.shared.prefetch");
+        MessageConsumer consumer = createConsumer(session, topic, type);
+
+        send(topic, PREFETCH);
+        assertEquals("nothing is sent to a consumer that has not pulled", 0,
+                subscription(topic).getDispatchedQueueSize());
+        receive(consumer, PREFETCH);
+    }
+
+    private static PolicyEntry policyWithPrefetch(int prefetch) {
+        var policy = new PolicyEntry();
+        policy.setTopicPrefetch(prefetch);
+        policy.setDurableTopicPrefetch(prefetch);
+        return policy;
     }
 
     // The consumer the subscription was created with keeps its prefetch when
@@ -278,13 +368,22 @@ public class SharedSubscriptionPrefetchTest {
     }
 
     private void start(boolean usePrefetchExtension) throws Exception {
+        PolicyEntry policy = null;
+        if (!usePrefetchExtension) {
+            policy = new PolicyEntry();
+            policy.setUsePrefetchExtension(false);
+        }
+        start(policy);
+        connection.getPrefetchPolicy().setAll(PREFETCH);
+    }
+
+    // the connection is left with the client's default prefetch
+    private void start(PolicyEntry policy) throws Exception {
         broker = new BrokerService();
         broker.setPersistent(false);
         broker.setUseJmx(false);
         broker.setBrokerName(BROKER_NAME);
-        if (!usePrefetchExtension) {
-            var policy = new PolicyEntry();
-            policy.setUsePrefetchExtension(false);
+        if (policy != null) {
             var policyMap = new PolicyMap();
             policyMap.setDefaultEntry(policy);
             broker.setDestinationPolicy(policyMap);
@@ -305,7 +404,6 @@ public class SharedSubscriptionPrefetchTest {
         connection = (ActiveMQConnection) new ActiveMQConnectionFactory("vm://" + BROKER_NAME + "?create=false")
                 .createConnection();
         connection.setClientID("prefetch-client");
-        connection.getPrefetchPolicy().setAll(PREFETCH);
         connection.setSendAcksAsync(false);
         connection.start();
     }

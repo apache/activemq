@@ -459,6 +459,21 @@ public class PolicyEntry extends DestinationMapEntry {
         }
     }
 
+    /**
+     * The prefetch for a consumer of a shared topic subscription: the one of
+     * this policy when the consumer came with the client's default, as
+     * {@link #configurePrefetch(Subscription)} gives the consumer of an
+     * ordinary subscription.
+     */
+    public int sharedConsumerPrefetch(boolean durable, int prefetch) {
+        if (durable) {
+            return prefetch == ActiveMQPrefetchPolicy.DEFAULT_DURABLE_TOPIC_PREFETCH
+                    || prefetch == ActiveMQPrefetchPolicy.DEFAULT_OPTIMIZE_DURABLE_TOPIC_PREFETCH
+                    ? getDurableTopicPrefetch() : prefetch;
+        }
+        return prefetch == ActiveMQPrefetchPolicy.DEFAULT_TOPIC_PREFETCH ? getTopicPrefetch() : prefetch;
+    }
+
     private boolean isUpdate(String property, Set<String> includedProperties) {
         return includedProperties == null || includedProperties.contains(property);
     }
