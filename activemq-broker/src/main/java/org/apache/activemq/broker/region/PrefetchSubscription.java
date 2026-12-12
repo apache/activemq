@@ -897,7 +897,8 @@ public abstract class PrefetchSubscription extends AbstractSubscription {
         getSubscriptionStatistics().getInflightMessageSize().addSize(node.getSize());
     }
 
-    private void decrementPrefetchCounter(final MessageReference node) {
+    // called with the dispatch lock held, when an ack takes a message off the dispatched list
+    protected void decrementPrefetchCounter(final MessageReference node) {
         ((Destination)node.getRegionDestination()).getDestinationStatistics().getInflight().decrement();
         getSubscriptionStatistics().getInflightMessageSize().addSize(-node.getSize());
     }

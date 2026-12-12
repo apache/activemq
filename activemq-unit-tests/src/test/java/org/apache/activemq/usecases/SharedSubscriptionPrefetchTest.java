@@ -59,6 +59,7 @@ public class SharedSubscriptionPrefetchTest {
     private static final int WAIT_INTERVAL = 10;
     private static final int PREFETCH = 10;
     private static final int MESSAGE_COUNT = 30;
+    private static final int TIME_TO_LIVE = 500;
     private static final String BROKER_NAME = "shared-prefetch-test";
     private static final String SUBSCRIPTION_NAME = "prefetchSub";
 
@@ -127,6 +128,16 @@ public class SharedSubscriptionPrefetchTest {
     }
 
     @Test
+    public void testSharedDurableConsumerHasItsPrefetchBackAfterExpiredMessages() throws Exception {
+        assertPrefetchIsBackAfterExpiredMessages(SubscriptionType.SHARED_DURABLE);
+    }
+
+    @Test
+    public void testSharedNonDurableConsumerHasItsPrefetchBackAfterExpiredMessages() throws Exception {
+        assertPrefetchIsBackAfterExpiredMessages(SubscriptionType.SHARED_NON_DURABLE);
+    }
+
+    @Test
     public void testSharedDurableConsumerWithRoomGetsWhatTheFullOneCannotTake() throws Exception {
         start(true);
         Session holdingSession = connection.createSession(true, Session.SESSION_TRANSACTED);
@@ -159,6 +170,28 @@ public class SharedSubscriptionPrefetchTest {
         // a shared subscription counts the delivered acks too, without dispatching more for them
         assertEquals("prefetch extension", usePrefetchExtension ? expected : 0,
                 subscription.getPrefetchExtension().get());
+    }
+
+    // A message that has expired by the time the client hands it to the
+    // application is dropped there, and the broker is told with an expired ack.
+    private void assertPrefetchIsBackAfterExpiredMessages(SubscriptionType type) throws Exception {
+        start(true);
+        Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        Topic topic = session.createTopic("test.shared.prefetch");
+        MessageConsumer consumer = createConsumer(session, topic, type);
+        final var subscription = subscription(topic);
+
+        // a whole prefetch of messages that expire while they wait in the consumer
+        send(topic, PREFETCH, TIME_TO_LIVE);
+        final long expired = System.currentTimeMillis() + TIME_TO_LIVE;
+        assertTrue(Wait.waitFor(() -> System.currentTimeMillis() > expired, WAIT_TIMEOUT, WAIT_INTERVAL));
+
+        send(topic, PREFETCH);
+        receive(consumer, PREFETCH);
+
+        send(topic, PREFETCH);
+        assertTrue("the whole prefetch is free again", Wait.waitFor(
+                () -> subscription.getDispatchedQueueSize() == PREFETCH, WAIT_TIMEOUT, WAIT_INTERVAL));
     }
 
     private void assertSettlingReleasesThePrefetch(int ackMode) throws Exception {
@@ -258,8 +291,13 @@ public class SharedSubscriptionPrefetchTest {
     }
 
     private void send(Topic topic, int count) throws JMSException {
+        send(topic, count, 0);
+    }
+
+    private void send(Topic topic, int count, long timeToLive) throws JMSException {
         try (Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
                 MessageProducer producer = session.createProducer(topic)) {
+            producer.setTimeToLive(timeToLive);
             for (int i = 0; i < count; i++) {
                 producer.send(session.createTextMessage("msg-" + i));
             }

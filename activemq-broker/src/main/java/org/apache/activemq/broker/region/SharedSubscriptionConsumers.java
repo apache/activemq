@@ -29,7 +29,6 @@ import org.apache.activemq.command.ConsumerInfo;
 import org.apache.activemq.command.MessageDispatch;
 import org.apache.activemq.command.MessageId;
 import org.apache.activemq.command.MessagePull;
-import org.apache.activemq.transaction.Synchronization;
 
 /**
  * The consumers attached to one shared topic subscription, and which of them
@@ -191,27 +190,11 @@ final class SharedSubscriptionConsumers {
 
     /**
      * Releases the prefetch slot of the consumer the message was dispatched
-     * to. A message acknowledged in a transaction stays with its consumer
-     * until the commit, as it stays in the dispatched list until then.
-     * Called with the subscription's dispatch lock held.
+     * to, when the message leaves the dispatched list. A message acknowledged
+     * in a transaction leaves it at the commit. Called with the
+     * subscription's dispatch lock held.
      */
-    void acknowledged(ConnectionContext context, MessageId messageId) {
-        if (!context.isInTransaction()) {
-            release(messageId);
-            return;
-        }
-        context.getTransaction().addSynchronization(new Synchronization() {
-            @Override
-            public void afterCommit() throws Exception {
-                synchronized (subscription.dispatchLock) {
-                    release(messageId);
-                }
-                subscription.dispatchPending();
-            }
-        });
-    }
-
-    private void release(MessageId messageId) {
+    void release(MessageId messageId) {
         ConsumerId cid = dispatchedTo.remove(messageId);
         if (cid != null) {
             ConsumerState cs = find(cid);

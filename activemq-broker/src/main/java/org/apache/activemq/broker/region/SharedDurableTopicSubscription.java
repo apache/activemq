@@ -24,7 +24,6 @@ import org.apache.activemq.broker.Broker;
 import org.apache.activemq.broker.ConnectionContext;
 import org.apache.activemq.command.ConsumerId;
 import org.apache.activemq.command.ConsumerInfo;
-import org.apache.activemq.command.MessageAck;
 import org.apache.activemq.command.MessagePull;
 import org.apache.activemq.command.Response;
 import org.apache.activemq.usage.SystemUsage;
@@ -106,9 +105,8 @@ public class SharedDurableTopicSubscription extends DurableTopicSubscription {
     }
 
     @Override
-    protected void acknowledge(ConnectionContext ctx, MessageAck ack,
-            MessageReference node) throws IOException {
-        consumers.acknowledged(ctx, node.getMessageId());
-        super.acknowledge(ctx, ack, node);
+    protected void decrementPrefetchCounter(MessageReference node) {
+        super.decrementPrefetchCounter(node);
+        consumers.release(node.getMessageId());
     }
 }

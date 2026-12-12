@@ -100,9 +100,14 @@ public class SharedTopicSubscription extends PrefetchSubscription {
     }
 
     @Override
+    protected void decrementPrefetchCounter(MessageReference node) {
+        super.decrementPrefetchCounter(node);
+        consumers.release(node.getMessageId());
+    }
+
+    @Override
     protected void acknowledge(ConnectionContext ctx, MessageAck ack,
             MessageReference node) throws IOException {
-        consumers.acknowledged(ctx, node.getMessageId());
         this.setTimeOfLastMessageAck(System.currentTimeMillis());
         Destination regionDestination = (Destination) node.getRegionDestination();
         regionDestination.acknowledge(ctx, this, ack, node);
