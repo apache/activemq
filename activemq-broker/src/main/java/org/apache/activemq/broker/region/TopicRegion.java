@@ -376,7 +376,7 @@ public class TopicRegion extends AbstractRegion {
 
         // a subscription of the client id comes before a shared durable
         // subscription that is known by its name alone
-        SubscriptionKey sharedKey = sharedKey(info.getClientId(), info.getSubscriptionName());
+        SubscriptionKey sharedKey = sharedKey(context.getClientId(), info.getSubscriptionName());
         SharedDurableTopicSubscription sharedSub = sharedDurableSubs.get(sharedKey);
         if (sharedSub == null) {
             sharedKey = sharedKey("", info.getSubscriptionName());

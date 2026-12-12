@@ -44,6 +44,7 @@ import org.apache.activemq.broker.region.RegionBroker;
 import org.apache.activemq.broker.region.SharedDurableTopicSubscription;
 import org.apache.activemq.broker.region.TopicRegion;
 import org.apache.activemq.command.ActiveMQDestination;
+import org.apache.activemq.command.RemoveSubscriptionInfo;
 import org.apache.activemq.util.Wait;
 import org.junit.After;
 import org.junit.Before;
@@ -577,6 +578,28 @@ public class SharedSubscriptionJmsTest {
 
         assertNotEquals("the subscription without a client id is the one left",
                 "client-same-name", onlyDurableSubscription().getSubscriptionKey().getClientId());
+    }
+
+    // As for an unshared durable subscription, the client id is the one of
+    // the connection and not the one in the command.
+    @Test
+    public void testUnsubscribeUsesTheClientIdOfTheConnection() throws Exception {
+        connection1 = factory.createConnection();
+        connection1.setClientID("client-owner");
+        connection1.start();
+        Session session = connection1.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        session.createSharedDurableConsumer(session.createTopic("test.shared.unsub.owned"), "ownedSub").close();
+
+        connection2 = factory.createConnection();
+        connection2.setClientID("client-other");
+        connection2.start();
+        var remove = new RemoveSubscriptionInfo();
+        remove.setConnectionId(((ActiveMQConnection) connection2).getConnectionInfo().getConnectionId());
+        remove.setClientId("client-owner");
+        remove.setSubscriptionName("ownedSub");
+
+        assertThrows(JMSException.class, () -> ((ActiveMQConnection) connection2).syncSendPacket(remove));
+        assertEquals("client-owner", onlyDurableSubscription().getSubscriptionKey().getClientId());
     }
 
     private Topic createInactiveSharedDurableWithoutClientId(String name) throws JMSException {
