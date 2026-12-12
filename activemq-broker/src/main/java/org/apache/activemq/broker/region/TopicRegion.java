@@ -369,17 +369,17 @@ public class TopicRegion extends AbstractRegion {
 
     @Override
     public void removeSubscription(ConnectionContext context, RemoveSubscriptionInfo info) throws Exception {
-        if (sharedDurableSubs.isEmpty()) {
+        if (sharedDurableSubs.isEmpty() || isUnsharedDurableSubscription(context.getClientId(), info.getSubscriptionName())) {
             doRemoveSubscription(context, info);
             return;
         }
 
-        // a shared durable subscription is known by its name alone unless the
-        // application set a client id
-        SubscriptionKey sharedKey = sharedKey("", info.getSubscriptionName());
+        // a subscription of the client id comes before a shared durable
+        // subscription that is known by its name alone
+        SubscriptionKey sharedKey = sharedKey(info.getClientId(), info.getSubscriptionName());
         SharedDurableTopicSubscription sharedSub = sharedDurableSubs.get(sharedKey);
-        if (sharedSub == null && info.getClientId() != null) {
-            sharedKey = sharedKey(info.getClientId(), info.getSubscriptionName());
+        if (sharedSub == null) {
+            sharedKey = sharedKey("", info.getSubscriptionName());
             sharedSub = sharedDurableSubs.get(sharedKey);
         }
         if (sharedSub == null) {
@@ -417,6 +417,11 @@ public class TopicRegion extends AbstractRegion {
             }
         }
         destroySubscription(sharedSub);
+    }
+
+    private boolean isUnsharedDurableSubscription(String clientId, String subscriptionName) {
+        DurableTopicSubscription sub = durableSubscriptions.get(sharedKey(clientId, subscriptionName));
+        return sub != null && !(sub instanceof SharedDurableTopicSubscription);
     }
 
     private void doRemoveSubscription(ConnectionContext context, RemoveSubscriptionInfo info) throws Exception {

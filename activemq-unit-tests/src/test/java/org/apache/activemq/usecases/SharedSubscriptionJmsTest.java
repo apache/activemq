@@ -544,6 +544,50 @@ public class SharedSubscriptionJmsTest {
         session.unsubscribe("unsubActiveSub");
     }
 
+    // A shared durable subscription without a client id is known by its name
+    // alone. A subscription of the same name that belongs to the client id of
+    // the connection is the one unsubscribe() removes.
+    @Test
+    public void testUnsubscribeRemovesTheUnsharedSubscriptionOfTheClientId() throws Exception {
+        Topic topic = createInactiveSharedDurableWithoutClientId("sameNameSub");
+
+        connection2 = factory.createConnection();
+        connection2.setClientID("client-same-name");
+        connection2.start();
+        Session session = connection2.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        session.createDurableSubscriber(topic, "sameNameSub").close();
+
+        session.unsubscribe("sameNameSub");
+
+        assertTrue("the shared subscription is the one left",
+                onlyDurableSubscription() instanceof SharedDurableTopicSubscription);
+    }
+
+    @Test
+    public void testUnsubscribeRemovesTheSharedSubscriptionOfTheClientId() throws Exception {
+        Topic topic = createInactiveSharedDurableWithoutClientId("sameNameSub");
+
+        connection2 = factory.createConnection();
+        connection2.setClientID("client-same-name");
+        connection2.start();
+        Session session = connection2.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        session.createSharedDurableConsumer(topic, "sameNameSub").close();
+
+        session.unsubscribe("sameNameSub");
+
+        assertNotEquals("the subscription without a client id is the one left",
+                "client-same-name", onlyDurableSubscription().getSubscriptionKey().getClientId());
+    }
+
+    private Topic createInactiveSharedDurableWithoutClientId(String name) throws JMSException {
+        connection1 = factory.createConnection();
+        connection1.start();
+        Session session = connection1.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        Topic topic = session.createTopic("test.shared.unsub." + name);
+        session.createSharedDurableConsumer(topic, name).close();
+        return topic;
+    }
+
     @Test
     public void testSharedDurableClientAcknowledge() throws Exception {
         connection1 = factory.createConnection();
