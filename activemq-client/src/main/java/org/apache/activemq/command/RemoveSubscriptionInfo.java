@@ -30,6 +30,7 @@ public class RemoveSubscriptionInfo extends BaseCommand {
     @Deprecated
     protected String clientId;
     protected String subscriptionName;
+    protected boolean clientIdGenerated;
 
     public byte getDataStructureType() {
         return DATA_STRUCTURE_TYPE;
@@ -76,6 +77,21 @@ public class RemoveSubscriptionInfo extends BaseCommand {
 
     public void setClientId(String clientId) {
         this.clientId = clientId;
+    }
+
+    /**
+     * Whether the client id of the connection was generated rather than set
+     * by the application. Only such a connection can mean a shared
+     * subscription that belongs to no client id.
+     *
+     * @openwire:property version=13
+     */
+    public boolean isClientIdGenerated() {
+        return clientIdGenerated;
+    }
+
+    public void setClientIdGenerated(boolean clientIdGenerated) {
+        this.clientIdGenerated = clientIdGenerated;
     }
 
     public Response visit(CommandVisitor visitor) throws Exception {

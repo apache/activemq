@@ -27,6 +27,7 @@ import org.apache.activemq.command.ActiveMQTopic;
 import org.apache.activemq.command.ConsumerId;
 import org.apache.activemq.command.ConsumerInfo;
 import org.apache.activemq.command.ConnectionId;
+import org.apache.activemq.command.RemoveSubscriptionInfo;
 import org.apache.activemq.command.SessionId;
 import org.apache.activemq.command.SubscriptionInfo;
 import org.apache.activemq.openwire.OpenWireFormat;
@@ -211,6 +212,49 @@ public class MarshallerRoundTripTest {
                 instanceof ConsumerInfoMarshaller);
         assertTrue(map[SubscriptionInfo.DATA_STRUCTURE_TYPE & 0xFF]
                 instanceof SubscriptionInfoMarshaller);
+        assertTrue(map[RemoveSubscriptionInfo.DATA_STRUCTURE_TYPE & 0xFF]
+                instanceof RemoveSubscriptionInfoMarshaller);
+    }
+
+    @Test
+    public void testRemoveSubscriptionInfoRoundTripInBothEncodings() throws Exception {
+        for (boolean tight : new boolean[] {false, true}) {
+            for (boolean clientIdGenerated : new boolean[] {false, true}) {
+                wireFormat.setTightEncodingEnabled(tight);
+                String label = "tight=" + tight + ", clientIdGenerated=" + clientIdGenerated;
+
+                RemoveSubscriptionInfo original = new RemoveSubscriptionInfo();
+                original.setConnectionId(new ConnectionId("conn1"));
+                original.setClientId("client-1");
+                original.setSubscriptionName("mySub");
+                original.setClientIdGenerated(clientIdGenerated);
+
+                Object result = unmarshal(marshal(original));
+
+                assertTrue(label, result instanceof RemoveSubscriptionInfo);
+                RemoveSubscriptionInfo restored = (RemoveSubscriptionInfo) result;
+                assertEquals(label, clientIdGenerated, restored.isClientIdGenerated());
+                assertEquals(label, "client-1", restored.getClientId());
+                assertEquals(label, "mySub", restored.getSubscriptionName());
+            }
+        }
+    }
+
+    @Test
+    public void testClientIdGeneratedIsNotWrittenAtV12() throws Exception {
+        wireFormat.setVersion(12);
+
+        RemoveSubscriptionInfo original = new RemoveSubscriptionInfo();
+        original.setConnectionId(new ConnectionId("conn1"));
+        original.setClientId("client-1");
+        original.setSubscriptionName("mySub");
+        original.setClientIdGenerated(true);
+
+        Object result = unmarshal(marshal(original));
+
+        assertTrue(result instanceof RemoveSubscriptionInfo);
+        assertFalse(((RemoveSubscriptionInfo) result).isClientIdGenerated());
+        assertEquals("mySub", ((RemoveSubscriptionInfo) result).getSubscriptionName());
     }
 
     /**

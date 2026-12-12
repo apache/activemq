@@ -2367,6 +2367,7 @@ public class ActiveMQConnection implements Connection, TopicConnection, QueueCon
         rsi.setConnectionId(getConnectionInfo().getConnectionId());
         rsi.setSubscriptionName(name);
         rsi.setClientId(getConnectionInfo().getClientId());
+        rsi.setClientIdGenerated(!userSpecifiedClientID);
         syncSendPacket(rsi);
     }
 

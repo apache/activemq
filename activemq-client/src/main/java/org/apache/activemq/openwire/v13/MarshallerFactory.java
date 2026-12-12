@@ -25,7 +25,8 @@ import org.apache.activemq.openwire.OpenWireFormat;
  * <p>Delegates to the v12 marshaller set and replaces only the marshallers
  * that changed in v13: {@code ConsumerInfoMarshaller} (adds {@code shared}
  * and {@code durable} fields), {@code SubscriptionInfoMarshaller}
- * (adds {@code shared} field), {@code ExceptionResponseMarshaller}
+ * (adds {@code shared} field), {@code RemoveSubscriptionInfoMarshaller}
+ * (adds {@code clientIdGenerated} field), {@code ExceptionResponseMarshaller}
  * (adds {@code errorCode} field), and the message marshallers
  * (add {@code deliveryTime} field).
  */
@@ -39,6 +40,7 @@ public class MarshallerFactory {
         marshaller = v12.clone();
         add(new ConsumerInfoMarshaller());
         add(new SubscriptionInfoMarshaller());
+        add(new RemoveSubscriptionInfoMarshaller());
         add(new ExceptionResponseMarshaller());
         add(new ActiveMQMessageMarshaller());
         add(new ActiveMQTextMessageMarshaller());

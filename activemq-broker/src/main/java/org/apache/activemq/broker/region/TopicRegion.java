@@ -393,14 +393,15 @@ public class TopicRegion extends AbstractRegion {
     }
 
     private void doRemoveSharedSubscription(ConnectionContext context, RemoveSubscriptionInfo info) throws Exception {
-        // a subscription of the client id comes before a shared durable
-        // subscription that is known by its name alone
+        // A subscription of the client id comes first. Only a connection
+        // without a client id of its own means the shared durable
+        // subscription that is known by its name alone.
         final DurableTopicSubscription own = durableSubscriptions.get(
                 sharedKey(context.getClientId(), info.getSubscriptionName()));
         final SharedDurableTopicSubscription sharedSub;
         if (own instanceof SharedDurableTopicSubscription) {
             sharedSub = (SharedDurableTopicSubscription) own;
-        } else if (own == null) {
+        } else if (own == null && info.isClientIdGenerated()) {
             sharedSub = sharedDurableSubs.get(sharedKey("", info.getSubscriptionName()));
         } else {
             sharedSub = null;

@@ -582,6 +582,22 @@ public class SharedSubscriptionJmsTest {
                 "client-same-name", onlyDurableSubscription().getSubscriptionKey().getClientId());
     }
 
+    // A connection with a client id of its own has no subscription of the
+    // name. It does not reach the one that belongs to no client id.
+    @Test
+    public void testUnsubscribeWithAClientIdLeavesTheSubscriptionWithoutOne() throws Exception {
+        createInactiveSharedDurableWithoutClientId("otherNameSub");
+
+        connection2 = factory.createConnection();
+        connection2.setClientID("client-no-such-sub");
+        connection2.start();
+        Session session = connection2.createSession(false, Session.AUTO_ACKNOWLEDGE);
+
+        assertThrows(JMSException.class, () -> session.unsubscribe("otherNameSub"));
+        assertTrue("the shared subscription is still there",
+                onlyDurableSubscription() instanceof SharedDurableTopicSubscription);
+    }
+
     // As for an unshared durable subscription, the client id is the one of
     // the connection and not the one in the command.
     @Test

@@ -161,6 +161,7 @@ public class TopicRegionSharedSubscriptionTest {
         // from another connection, which has no client id of its own either
         RemoveSubscriptionInfo remove = new RemoveSubscriptionInfo();
         remove.setClientId("ID:conn-2");
+        remove.setClientIdGenerated(true);
         remove.setSubscriptionName("durSub");
         brokerService.getBroker().removeSubscription(createContext("ID:conn-2"), remove);
 

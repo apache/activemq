@@ -17,11 +17,13 @@
 package org.apache.activemq.usecases;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
 
+import jakarta.jms.JMSException;
 import jakarta.jms.MessageConsumer;
 import jakarta.jms.Session;
 import jakarta.jms.TextMessage;
@@ -117,6 +119,34 @@ public class SubscriptionOverOpenWireV13Test {
             assertEquals("subscription under client-1", expected, drain(consumer1));
             assertEquals("subscription without a client id", expected, drain(consumer2));
         }
+    }
+
+    // Which subscription an unsubscribe means depends on whether the
+    // connection has a client id of its own, which the command carries.
+    @Test(timeout = 60000)
+    public void testUnsubscribeOfASharedSubscriptionWithoutAClientId() throws Exception {
+        final var factory = new ActiveMQConnectionFactory(url);
+
+        try (var creator = factory.createConnection()) {
+            creator.start();
+            final var session = creator.createSession(false, Session.AUTO_ACKNOWLEDGE);
+            session.createSharedDurableConsumer(session.createTopic(TOPIC_NAME), "shared-sub");
+        }
+        assertEquals(1, durableSubscriptionCount());
+
+        try (var identified = factory.createConnection()) {
+            identified.setClientID("client-1");
+            identified.start();
+            final var session = identified.createSession(false, Session.AUTO_ACKNOWLEDGE);
+            assertThrows(JMSException.class, () -> session.unsubscribe("shared-sub"));
+        }
+        assertEquals("left alone by a connection with a client id", 1, durableSubscriptionCount());
+
+        try (var unidentified = factory.createConnection()) {
+            unidentified.start();
+            unidentified.createSession(false, Session.AUTO_ACKNOWLEDGE).unsubscribe("shared-sub");
+        }
+        assertEquals("removed by a connection without one", 0, durableSubscriptionCount());
     }
 
     private void send(String... bodies) throws Exception {
