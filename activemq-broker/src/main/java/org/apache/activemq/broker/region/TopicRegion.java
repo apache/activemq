@@ -425,6 +425,8 @@ public class TopicRegion extends AbstractRegion {
                     for (Destination dest : dests) {
                         if (dest instanceof Topic) {
                             ((Topic) dest).deleteSubscription(context, durableKey);
+                        } else if (dest instanceof DestinationFilter) {
+                            ((DestinationFilter) dest).deleteSubscription(context, durableKey);
                         }
                     }
                 }

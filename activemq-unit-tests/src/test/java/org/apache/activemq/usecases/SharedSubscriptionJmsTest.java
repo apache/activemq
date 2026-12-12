@@ -1242,6 +1242,42 @@ public class SharedSubscriptionJmsTest {
     }
 
     @Test
+    public void testSharedDurableUnsubscribedFromAWildcardStaysRemoved() throws Exception {
+        assertUnsubscribedStaysRemoved("shared-wildcard-unsub", "test.shared.unsub.>", "test.shared.unsub.a");
+    }
+
+    @Test
+    public void testSharedDurableUnsubscribedFromAVirtualTopicStaysRemoved() throws Exception {
+        assertUnsubscribedStaysRemoved("shared-virtual-unsub", "VirtualTopic.shared.unsub",
+                "VirtualTopic.shared.unsub");
+    }
+
+    private void assertUnsubscribedStaysRemoved(String brokerName, String subscribedName, String publishedName)
+            throws Exception {
+        broker.stop();
+        broker.waitUntilStopped();
+        broker = createPersistentBroker(brokerName, true);
+        factory = new ActiveMQConnectionFactory("vm://" + brokerName);
+
+        connection1 = factory.createConnection();
+        connection1.start();
+        Session session = connection1.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        MessageConsumer consumer = session.createSharedDurableConsumer(session.createTopic(subscribedName), "goneSub");
+        sendMessages(session, session.createTopic(publishedName), 1);
+        consumer.close();
+        session.unsubscribe("goneSub");
+        connection1.close();
+        connection1 = null;
+        broker.stop();
+        broker.waitUntilStopped();
+
+        broker = createPersistentBroker(brokerName, false);
+        factory = new ActiveMQConnectionFactory("vm://" + brokerName);
+        TopicRegion region = (TopicRegion) ((RegionBroker) broker.getRegionBroker()).getTopicRegion();
+        assertEquals("subscriptions restored from the store", 0, region.getDurableSubscriptions().size());
+    }
+
+    @Test
     public void testSharedNonDurableDoesNotPersistAcrossRestart() throws Exception {
         broker.stop();
         broker.waitUntilStopped();
