@@ -47,7 +47,7 @@ public class DefaultBlobUploadStrategy extends DefaultStrategy implements BlobUp
     public URL uploadStream(ActiveMQBlobMessage message, InputStream fis) throws JMSException, IOException {
         URL url = createMessageURL(message);
 
-        HttpURLConnection connection = (HttpURLConnection)url.openConnection();
+        HttpURLConnection connection = openConnection(url);
         connection.setRequestMethod("PUT");
         connection.setDoOutput(true);
 
