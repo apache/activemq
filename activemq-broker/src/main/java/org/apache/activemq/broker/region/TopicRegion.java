@@ -395,11 +395,15 @@ public class TopicRegion extends AbstractRegion {
     private void doRemoveSharedSubscription(ConnectionContext context, RemoveSubscriptionInfo info) throws Exception {
         // a subscription of the client id comes before a shared durable
         // subscription that is known by its name alone
-        SubscriptionKey sharedKey = sharedKey(context.getClientId(), info.getSubscriptionName());
-        SharedDurableTopicSubscription sharedSub = sharedDurableSubs.get(sharedKey);
-        if (sharedSub == null) {
-            sharedKey = sharedKey("", info.getSubscriptionName());
-            sharedSub = sharedDurableSubs.get(sharedKey);
+        final DurableTopicSubscription own = durableSubscriptions.get(
+                sharedKey(context.getClientId(), info.getSubscriptionName()));
+        final SharedDurableTopicSubscription sharedSub;
+        if (own instanceof SharedDurableTopicSubscription) {
+            sharedSub = (SharedDurableTopicSubscription) own;
+        } else if (own == null) {
+            sharedSub = sharedDurableSubs.get(sharedKey("", info.getSubscriptionName()));
+        } else {
+            sharedSub = null;
         }
         if (sharedSub == null) {
             doRemoveSubscription(context, info);
@@ -410,7 +414,7 @@ public class TopicRegion extends AbstractRegion {
             throw new JMSException("Shared durable consumer is in use", ActiveMQErrorCode.SUBSCRIPTION_IN_USE);
         }
 
-        sharedDurableSubs.remove(sharedKey);
+        sharedDurableSubs.values().removeIf(sub -> sub == sharedSub);
 
         final SubscriptionKey durableKey = sharedSub.getSubscriptionKey();
         if (durableSubscriptions.remove(durableKey, sharedSub)) {
@@ -529,14 +533,6 @@ public class TopicRegion extends AbstractRegion {
                     rc.add(sub);
                     dest.addSubscription(context, sub);
                 }
-            }
-        }
-        for (Subscription sub : rc) {
-            if (sub instanceof SharedDurableTopicSubscription) {
-                SharedDurableTopicSubscription sharedSub = (SharedDurableTopicSubscription) sub;
-                SubscriptionKey restoredKey = sharedSub.getSubscriptionKey();
-                sharedDurableSubs.putIfAbsent(sharedKey(restoredKey.getClientId(), restoredKey.getSubscriptionName()), sharedSub);
-                LOG.debug("Restored shared durable subscription '{}'", restoredKey);
             }
         }
         return rc;

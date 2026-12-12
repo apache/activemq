@@ -1207,6 +1207,40 @@ public class SharedSubscriptionJmsTest {
         assertNotNull("the message from before the restart", consumer.receive(WAIT_TIMEOUT));
     }
 
+    // A shared durable subscription that came back from a restart is removed
+    // by an administrator. A consumer of the same name then starts a new one.
+    @Test
+    public void testSharedDurableDestroyedAfterARestartCanBeCreatedAgain() throws Exception {
+        final String brokerName = "shared-destroy-restored";
+        broker.stop();
+        broker.waitUntilStopped();
+        broker = createPersistentBroker(brokerName, true);
+        factory = new ActiveMQConnectionFactory("vm://" + brokerName);
+
+        connection1 = factory.createConnection();
+        connection1.start();
+        Session session = connection1.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        session.createSharedDurableConsumer(session.createTopic("test.shared.destroy"), "destroySub");
+        connection1.close();
+        connection1 = null;
+        broker.stop();
+        broker.waitUntilStopped();
+
+        broker = createPersistentBroker(brokerName, false);
+        factory = new ActiveMQConnectionFactory("vm://" + brokerName);
+        broker.getAdminView().destroyDurableSubscriber(
+                onlyDurableSubscription().getSubscriptionKey().getClientId(), "destroySub");
+
+        connection1 = factory.createConnection();
+        connection1.start();
+        Session again = connection1.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        Topic topic = again.createTopic("test.shared.destroy");
+        MessageConsumer consumer = again.createSharedDurableConsumer(topic, "destroySub");
+        assertTrue("a new shared subscription", onlyDurableSubscription() instanceof SharedDurableTopicSubscription);
+        sendMessages(again, topic, 1);
+        assertNotNull(consumer.receive(WAIT_TIMEOUT));
+    }
+
     @Test
     public void testSharedNonDurableDoesNotPersistAcrossRestart() throws Exception {
         broker.stop();
