@@ -186,7 +186,8 @@ public class SharedSubscriptionWireVersionTest {
 
         final var factory = new ActiveMQConnectionFactory("failover:(" + url(current, 13) + "," + url(older, 13)
             + ")?randomize=false&maxReconnectAttempts=4&initialReconnectDelay=10&useExponentialBackOff=false");
-        try (var connection = factory.createConnection()) {
+        final var connection = factory.createConnection();
+        try {
             connection.setExceptionListener(failure::set);
             connection.start();
             final var session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
@@ -198,6 +199,12 @@ public class SharedSubscriptionWireVersionTest {
 
             assertTrue("the connection fails once no broker can take the shared consumer",
                 Wait.waitFor(() -> failure.get() != null, 30000, 10));
+        } finally {
+            // the connection has failed by now, and closing it can fail as well
+            try {
+                connection.close();
+            } catch (JMSException expected) {
+            }
         }
         assertEquals("the shared consumer may not be restored as an ordinary durable subscriber",
             0, durableSubscriptionCount(older));
