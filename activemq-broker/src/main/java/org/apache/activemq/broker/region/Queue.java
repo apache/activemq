@@ -683,9 +683,9 @@ public class Queue extends BaseDestination implements Task, UsageListener, Index
                 }
 
                 // We can avoid blocking due to low usage if the producer is
-                // sending
-                // a sync message or if it is using a producer window
-                if (producerInfo.getWindowSize() > 0 || message.isResponseRequired()) {
+                // sending a sync message or if it is using a producer window,
+                // unless it is a one way send in a transaction
+                if (canDeferSend(context, producerInfo, message)) {
                     // copy the exchange state since the context will be
                     // modified while we are waiting
                     // for space.
@@ -759,10 +759,19 @@ public class Queue extends BaseDestination implements Task, UsageListener, Index
                 } else {
 
                     if (memoryUsage.isFull()) {
-                        waitForSpace(context, producerExchange, memoryUsage, "Usage Manager Memory Limit reached. Producer ("
-                                + message.getProducerId() + ") stopped to prevent flooding "
-                                + getActiveMQDestination().getQualifiedName() + "."
-                                + " See http://activemq.apache.org/producer-flow-control.html for more info");
+                        try {
+                            waitForSpace(context, producerExchange, memoryUsage, "Usage Manager Memory Limit reached. Producer ("
+                                    + message.getProducerId() + ") stopped to prevent flooding "
+                                    + getActiveMQDestination().getQualifiedName() + "."
+                                    + " See http://activemq.apache.org/producer-flow-control.html for more info");
+                        } catch (Exception e) {
+                            // A windowed send in a transaction waits here as well. The
+                            // send fails, but the producer still gets its window back.
+                            if (sendProducerAck) {
+                                context.getConnection().dispatchAsync(new ProducerAck(producerInfo.getProducerId(), message.getSize()));
+                            }
+                            throw e;
+                        }
                     }
 
                     // The usage manager could have delayed us by the time
@@ -770,6 +779,9 @@ public class Queue extends BaseDestination implements Task, UsageListener, Index
                     if (message.isExpired()) {
                         LOG.debug("Expired message: {}", message);
                         broker.getRoot().messageExpired(context, message, null);
+                        if (sendProducerAck) {
+                            context.getConnection().dispatchAsync(new ProducerAck(producerInfo.getProducerId(), message.getSize()));
+                        }
                         return;
                     }
                 }

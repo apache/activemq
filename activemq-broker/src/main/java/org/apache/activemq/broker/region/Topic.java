@@ -423,8 +423,8 @@ public class Topic extends BaseDestination implements Task {
                 }
 
                 // We can avoid blocking due to low usage if the producer is sending a sync message or
-                // if it is using a producer window
-                if (producerInfo.getWindowSize() > 0 || message.isResponseRequired()) {
+                // if it is using a producer window, unless it is a one way send in a transaction
+                if (canDeferSend(context, producerInfo, message)) {
                     synchronized (messagesWaitingForSpace) {
                         messagesWaitingForSpace.add(new Runnable() {
                             @Override
@@ -510,6 +510,9 @@ public class Topic extends BaseDestination implements Task {
                     if (message.isExpired()) {
                         getDestinationStatistics().getExpired().increment();
                         LOG.debug("Expired message: {}", message);
+                        if (sendProducerAck) {
+                            context.getConnection().dispatchAsync(new ProducerAck(producerInfo.getProducerId(), message.getSize()));
+                        }
                         return;
                     }
                 }
