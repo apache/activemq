@@ -18,6 +18,8 @@ package org.apache.activemq.broker.region;
 
 import static org.junit.Assert.*;
 
+import java.util.concurrent.atomic.AtomicReference;
+
 import jakarta.jms.JMSException;
 
 import org.apache.activemq.ActiveMQErrorCode;
@@ -30,6 +32,7 @@ import org.apache.activemq.command.ConsumerId;
 import org.apache.activemq.command.ConsumerInfo;
 import org.apache.activemq.command.SessionId;
 import org.apache.activemq.util.SubscriptionKey;
+import org.apache.activemq.util.Wait;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -144,6 +147,102 @@ public class TopicRegionSharedSubscriptionTest {
         Subscription sub2 = brokerService.getBroker().addConsumer(ctx2, info2);
         assertNotNull(sub2);
         assertTrue(sub2 instanceof SharedDurableTopicSubscription);
+    }
+
+    // A consumer that joins while the last consumer of a shared durable
+    // subscription is leaving waits for the leave. Otherwise the subscription
+    // is activated and deactivated at the same time.
+    @Test
+    public void testSharedDurableJoinWaitsForLeaveInProgress() throws Exception {
+        ConnectionContext ctx1 = createContext(null);
+        ConsumerInfo info1 = createSharedConsumerInfo("conn-1", 1, 1, "durSub", true);
+        var sub = (SharedDurableTopicSubscription) brokerService.getBroker().addConsumer(ctx1, info1);
+        ConnectionContext ctx2 = createContext(null);
+        ConsumerInfo info2 = createSharedConsumerInfo("conn-2", 1, 2, "durSub", true);
+
+        var failure = new AtomicReference<Exception>();
+        var leaving = new Thread(() -> {
+            try {
+                brokerService.getBroker().removeConsumer(ctx1, info1);
+            } catch (Exception e) {
+                failure.set(e);
+            }
+        });
+        var joining = new Thread(() -> {
+            try {
+                brokerService.getBroker().addConsumer(ctx2, info2);
+            } catch (Exception e) {
+                failure.set(e);
+            }
+        });
+
+        // deactivating the subscription takes its pending lock, so the leave stops there
+        synchronized (sub.pendingLock) {
+            leaving.start();
+            assertTrue("the leave is in progress", Wait.waitFor(
+                    () -> !sub.isActive() && leaving.getState() == Thread.State.BLOCKED, 5000, 10));
+            joining.start();
+            assertTrue("the join has gone as far as it can", Wait.waitFor(
+                    () -> joining.getState() != Thread.State.NEW && joining.getState() != Thread.State.RUNNABLE,
+                    5000, 10));
+            assertEquals("the join waits for the leave", 0, sub.getConsumerCount());
+        }
+
+        leaving.join(5000);
+        joining.join(5000);
+        assertNull(failure.get());
+        assertTrue(sub.isActive());
+        assertEquals(1, sub.getConsumerCount());
+    }
+
+    // Two consumers join a shared durable subscription that has none. The
+    // second arrives while the first is still activating the subscription,
+    // and does not take its place.
+    @Test
+    public void testSharedDurableJoinWaitsForJoinInProgress() throws Exception {
+        ConnectionContext ctx0 = createContext(null);
+        ConsumerInfo info0 = createSharedConsumerInfo("conn-0", 1, 1, "durSub", true);
+        var sub = (SharedDurableTopicSubscription) brokerService.getBroker().addConsumer(ctx0, info0);
+        brokerService.getBroker().removeConsumer(ctx0, info0);
+        assertFalse(sub.isActive());
+
+        ConnectionContext ctx1 = createContext(null);
+        ConsumerInfo info1 = createSharedConsumerInfo("conn-1", 1, 1, "durSub", true);
+        ConnectionContext ctx2 = createContext(null);
+        ConsumerInfo info2 = createSharedConsumerInfo("conn-2", 1, 2, "durSub", true);
+
+        var failure = new AtomicReference<Exception>();
+        var first = new Thread(() -> {
+            try {
+                brokerService.getBroker().addConsumer(ctx1, info1);
+            } catch (Exception e) {
+                failure.set(e);
+            }
+        });
+        var second = new Thread(() -> {
+            try {
+                brokerService.getBroker().addConsumer(ctx2, info2);
+            } catch (Exception e) {
+                failure.set(e);
+            }
+        });
+
+        // activating the subscription takes its pending lock, so the first join stops there
+        synchronized (sub.pendingLock) {
+            first.start();
+            assertTrue("the first join is in progress", Wait.waitFor(
+                    () -> sub.getConsumerCount() == 1 && first.getState() == Thread.State.BLOCKED, 5000, 10));
+            second.start();
+            assertTrue("the second join has gone as far as it can", Wait.waitFor(
+                    () -> second.getState() != Thread.State.NEW && second.getState() != Thread.State.RUNNABLE,
+                    5000, 10));
+        }
+
+        first.join(5000);
+        second.join(5000);
+        assertNull(failure.get());
+        assertTrue(sub.isActive());
+        assertEquals("both consumers are attached", 2, sub.getConsumerCount());
     }
 
     @Test

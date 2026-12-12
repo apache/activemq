@@ -22,11 +22,13 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.Timer;
 import java.util.TimerTask;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.stream.Stream;
 
 import jakarta.jms.InvalidDestinationException;
 import jakarta.jms.JMSException;
@@ -71,6 +73,10 @@ public class TopicRegion extends AbstractRegion {
     private final ConcurrentMap<SubscriptionKey, SharedDurableTopicSubscription> sharedDurableSubs = new ConcurrentHashMap<>();
     private final ConcurrentMap<SubscriptionKey, SharedTopicSubscription> sharedNonDurableSubs = new ConcurrentHashMap<>();
     private final ConcurrentMap<ConsumerId, SubscriptionKey> consumerToSharedKey = new ConcurrentHashMap<>();
+    // Creating, joining, leaving, removing and converting a shared subscription
+    // happen one at a time for a subscription name. The locks are striped by
+    // name, and their count is a power of two for the choice by mask.
+    private final Object[] sharedSubscriptionLocks = Stream.generate(Object::new).limit(64).toArray();
     private boolean topicSubscriptionUpgradeEnabled;
     private boolean topicSubscriptionDowngradeEnabled;
 
@@ -139,10 +145,12 @@ public class TopicRegion extends AbstractRegion {
                     ActiveMQErrorCode.INVALID_SUBSCRIPTION_NAME);
         }
         final SubscriptionKey sharedKey = sharedKey(effectiveClientId(context, info), info.getSubscriptionName());
-        if (info.isDurable()) {
-            return addSharedDurableConsumer(context, info, sharedKey);
-        } else {
-            return addSharedNonDurableConsumer(context, info, sharedKey);
+        synchronized (sharedSubscriptionLock(info.getSubscriptionName())) {
+            if (info.isDurable()) {
+                return addSharedDurableConsumer(context, info, sharedKey);
+            } else {
+                return addSharedNonDurableConsumer(context, info, sharedKey);
+            }
         }
     }
 
@@ -166,7 +174,9 @@ public class TopicRegion extends AbstractRegion {
             subscriptions.put(info.getConsumerId(), existing);
             consumerToSharedKey.put(info.getConsumerId(), joinKey);
             if (!existing.isActive()) {
-                existing.activate(usageManager, context, info, broker);
+                synchronized (existing.lifecycleLock) {
+                    existing.activate(usageManager, context, info, broker);
+                }
                 onSharedDurableReactivated(context, existing);
             }
             LOG.debug("Consumer {} joined shared durable subscription '{}'", info.getConsumerId(), joinKey);
@@ -298,10 +308,14 @@ public class TopicRegion extends AbstractRegion {
         final SubscriptionKey sharedKey = consumerToSharedKey.remove(info.getConsumerId());
         if (sharedKey == null) {
             doRemoveConsumer(context, info);
-        } else if (info.isDurable()) {
-            removeSharedDurableConsumer(context, info, sharedKey);
-        } else {
-            removeSharedNonDurableConsumer(context, info, sharedKey);
+            return;
+        }
+        synchronized (sharedSubscriptionLock(sharedKey.getSubscriptionName())) {
+            if (info.isDurable()) {
+                removeSharedDurableConsumer(context, info, sharedKey);
+            } else {
+                removeSharedNonDurableConsumer(context, info, sharedKey);
+            }
         }
     }
 
@@ -319,7 +333,9 @@ public class TopicRegion extends AbstractRegion {
                 info.getConsumerId(), sharedKey, sub.getConsumerCount());
 
         if (!sub.hasConsumers()) {
-            sub.deactivate(keepDurableSubsActive, info.getLastDeliveredSequenceId());
+            synchronized (sub.lifecycleLock) {
+                sub.deactivate(keepDurableSubsActive, info.getLastDeliveredSequenceId());
+            }
         }
     }
 
@@ -373,7 +389,12 @@ public class TopicRegion extends AbstractRegion {
             doRemoveSubscription(context, info);
             return;
         }
+        synchronized (sharedSubscriptionLock(info.getSubscriptionName())) {
+            doRemoveSharedSubscription(context, info);
+        }
+    }
 
+    private void doRemoveSharedSubscription(ConnectionContext context, RemoveSubscriptionInfo info) throws Exception {
         // a subscription of the client id comes before a shared durable
         // subscription that is known by its name alone
         SubscriptionKey sharedKey = sharedKey(context.getClientId(), info.getSubscriptionName());
@@ -735,6 +756,12 @@ public class TopicRegion extends AbstractRegion {
      *         to a client id is to become unshared
      */
     public boolean convertDurableSubscription(SubscriptionKey key, boolean shared) throws Exception {
+        synchronized (sharedSubscriptionLock(key.getSubscriptionName())) {
+            return doConvertDurableSubscription(key, shared);
+        }
+    }
+
+    private boolean doConvertDurableSubscription(SubscriptionKey key, boolean shared) throws Exception {
         final DurableTopicSubscription existing = durableSubscriptions.get(key);
         if (existing == null) {
             throw new InvalidDestinationException("No durable subscription exists for clientID: " + key.getClientId()
@@ -960,6 +987,11 @@ public class TopicRegion extends AbstractRegion {
      * left and the subscription is about to be destroyed.
      */
     protected void onSharedNonDurableDestroyed(Subscription sub) {
+    }
+
+    private Object sharedSubscriptionLock(String subscriptionName) {
+        final int hash = Objects.hashCode(subscriptionName);
+        return sharedSubscriptionLocks[(hash ^ (hash >>> 16)) & (sharedSubscriptionLocks.length - 1)];
     }
 
     private static SubscriptionKey sharedKey(String clientId, String subscriptionName) {
