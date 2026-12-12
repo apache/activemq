@@ -132,8 +132,7 @@ public class TopicRegion extends AbstractRegion {
 
     @Override
     public Subscription addConsumer(ConnectionContext context, ConsumerInfo info) throws Exception {
-        // a consumer forwarded by a network bridge is never joined to a shared subscription here
-        if (!info.isShared() || !info.getNetworkConsumerIds().isEmpty()) {
+        if (!isLocalSharedConsumer(info)) {
             if (info.isDurable() && !sharedDurableSubs.isEmpty()) {
                 downgradeForUnsharedConsumer(context, info);
             }
@@ -582,7 +581,7 @@ public class TopicRegion extends AbstractRegion {
     protected Subscription createSubscription(ConnectionContext context, ConsumerInfo info) throws JMSException {
         ActiveMQDestination destination = info.getDestination();
 
-        if (info.isShared()) {
+        if (isLocalSharedConsumer(info)) {
             return info.isDurable()
                 ? createSharedDurableSubscription(context, info, destination)
                 : createSharedNonDurableSubscription(context, info, destination);
@@ -947,6 +946,12 @@ public class TopicRegion extends AbstractRegion {
      * left and the subscription is about to be destroyed.
      */
     protected void onSharedNonDurableDestroyed(Subscription sub) {
+    }
+
+    // A consumer forwarded by a network bridge stands for a subscriber on
+    // another broker. It gets an ordinary subscription of its own here.
+    private static boolean isLocalSharedConsumer(ConsumerInfo info) {
+        return info.isShared() && info.getNetworkConsumerIds().isEmpty();
     }
 
     private Object sharedSubscriptionLock(String subscriptionName) {

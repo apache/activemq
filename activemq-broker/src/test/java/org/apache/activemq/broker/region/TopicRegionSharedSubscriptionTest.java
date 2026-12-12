@@ -286,6 +286,45 @@ public class TopicRegionSharedSubscriptionTest {
         assertTrue(sub2 instanceof SharedTopicSubscription);
     }
 
+    // A shared consumer forwarded by a network bridge has a subscription of
+    // its own. A local consumer of the same subscription name does not join
+    // it, nor what is left of it once the bridge consumer has gone.
+    @Test
+    public void testLocalConsumerDoesNotJoinTheSubscriptionOfANetworkConsumer() throws Exception {
+        ConnectionContext bridgeContext = createContext(null);
+        ConsumerInfo bridged = createNetworkSharedConsumerInfo();
+        Subscription bridgeSubscription = brokerService.getBroker().addConsumer(bridgeContext, bridged);
+
+        ConnectionContext localContext = createContext(null);
+        ConsumerInfo local = createSharedConsumerInfo("conn-1", 1, 1, "nonDurSub", false);
+        Subscription localSubscription = brokerService.getBroker().addConsumer(localContext, local);
+
+        assertNotSame(bridgeSubscription, localSubscription);
+        assertEquals(1, ((SharedTopicSubscription) localSubscription).getConsumerCount());
+    }
+
+    @Test
+    public void testLocalConsumerDoesNotJoinWhatANetworkConsumerLeftBehind() throws Exception {
+        ConnectionContext bridgeContext = createContext(null);
+        ConsumerInfo bridged = createNetworkSharedConsumerInfo();
+        Subscription bridgeSubscription = brokerService.getBroker().addConsumer(bridgeContext, bridged);
+        brokerService.getBroker().removeConsumer(bridgeContext, bridged);
+
+        ConnectionContext localContext = createContext(null);
+        ConsumerInfo local = createSharedConsumerInfo("conn-1", 1, 1, "nonDurSub", false);
+        Subscription localSubscription = brokerService.getBroker().addConsumer(localContext, local);
+
+        assertNotSame(bridgeSubscription, localSubscription);
+        assertTrue("the subscription of the local consumer is on the topic", brokerService
+                .getDestination(new ActiveMQTopic("test.shared.topic")).getConsumers().contains(localSubscription));
+    }
+
+    private ConsumerInfo createNetworkSharedConsumerInfo() {
+        ConsumerInfo info = createSharedConsumerInfo("bridge", 1, 1, "nonDurSub", false);
+        info.addNetworkConsumerId(new ConsumerId(new SessionId(new ConnectionId("remote"), 1), 1));
+        return info;
+    }
+
     @Test
     public void testNormalConsumerPassesThrough() throws Exception {
         ConnectionContext ctx = createContext("client-1");
