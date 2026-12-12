@@ -26,7 +26,13 @@ import static javax.transaction.xa.XAResource.TMSTARTRSCAN;
 import static javax.transaction.xa.XAResource.TMSUCCESS;
 import static javax.transaction.xa.XAResource.TMSUSPEND;
 
+import javax.transaction.xa.XAException;
+
 public class XASupport {
+
+    public static boolean isRollbackCode(int errorCode) {
+        return errorCode >= XAException.XA_RBBASE && errorCode <= XAException.XA_RBEND;
+    }
 
     public static String toString(int flags) {
         if (flags == TMNOFLAGS) {

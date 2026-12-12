@@ -104,6 +104,7 @@ import org.apache.activemq.ActiveMQMessageFormatException;
 import org.apache.activemq.util.IntrospectionSupport;
 import org.apache.activemq.util.MarshallingSupport;
 import org.apache.activemq.util.NetworkBridgeUtils;
+import org.apache.activemq.util.XASupport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -417,18 +418,28 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
                 Message messageSend = (Message) command;
                 ProducerId producerId = messageSend.getProducerId();
                 ProducerBrokerExchange producerExchange = getProducerBrokerExchange(producerId);
-                transaction = producerExchange.getConnectionContext().getTransactions().get(messageSend.getTransactionId());
+                transaction = findTransaction(producerExchange.getConnectionContext(), messageSend.getTransactionId());
             } else if (command instanceof  MessageAck) {
                 MessageAck messageAck = (MessageAck) command;
                 ConsumerBrokerExchange consumerExchange = getConsumerBrokerExchange(messageAck.getConsumerId());
                 if (consumerExchange != null) {
-                    transaction = consumerExchange.getConnectionContext().getTransactions().get(messageAck.getTransactionId());
+                    transaction = findTransaction(consumerExchange.getConnectionContext(), messageAck.getTransactionId());
                 }
             }
         } catch(Exception ignored){
             LOG.trace("failed to find active transaction for command: {}", command, ignored);
         }
         return transaction;
+    }
+
+    private Transaction findTransaction(ConnectionContext connectionContext, TransactionId transactionId) throws Exception {
+        if (transactionId != null && transactionId.isXATransaction()) {
+            // XA branches are held by the TransactionBroker, not in the connection's
+            // map of local transactions.
+            TransactionBroker transactionBroker = (TransactionBroker) broker.getAdaptor(TransactionBroker.class);
+            return transactionBroker != null ? transactionBroker.getTransaction(connectionContext, transactionId, false) : null;
+        }
+        return connectionContext.getTransactions().get(transactionId);
     }
 
     private boolean isInTransaction(Command command) {
@@ -587,24 +598,29 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
                 // Kept for the rollback the transaction manager sends next.
                 throw refusedTransactionError(info.getTransactionId(), reason);
             }
-            throw new IllegalStateException("Cannot prepare a transaction that had not been started or previously returned XA_RDONLY: "
-                    + info.getTransactionId());
+            throw new IllegalStateException("Cannot prepare an untracked transaction: " + info.getTransactionId());
         }
-        // Avoid dups.
-        if (!transactionState.isPrepared()) {
-            transactionState.setPrepared(true);
-            int result = broker.prepareTransaction(context, info.getTransactionId());
-            transactionState.setPreparedResult(result);
-            if (result == XAResource.XA_RDONLY) {
-                // we are done, no further rollback or commit from TM
+        if (transactionState.isPrepared()) {
+            return new IntegerResponse(transactionState.getPreparedResult());
+        }
+        int result;
+        try {
+            result = broker.prepareTransaction(context, info.getTransactionId());
+        } catch (XAException e) {
+            if (XASupport.isRollbackCode(e.errorCode)) {
+                // XA_RB* means the broker has rolled back the branch; no completion command will follow.
                 cs.removeTransactionState(info.getTransactionId());
             }
-            IntegerResponse response = new IntegerResponse(result);
-            return response;
-        } else {
-            IntegerResponse response = new IntegerResponse(transactionState.getPreparedResult());
-            return response;
+            throw e;
         }
+        if (result == XAResource.XA_RDONLY) {
+            cs.removeTransactionState(info.getTransactionId());
+        } else {
+            // Cache only a returned vote. A failed prepare must not replay the default result (XA_OK).
+            transactionState.setPreparedResult(result);
+            transactionState.setPrepared(true);
+        }
+        return new IntegerResponse(result);
     }
 
     @Override

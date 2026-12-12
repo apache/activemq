@@ -16,6 +16,8 @@
  */
 package org.apache.activemq.bugs;
 
+import static org.junit.Assert.assertThrows;
+
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -92,7 +94,7 @@ public class AMQ4950Test extends BrokerRestartTestSupport {
      * Due to registered BrokerFilter prepare will be handled by broker
      * but then throw an exception.
      * Prior to fixing AMQ-4950, this resulted in a ClassCastException
-     * in ConnectionStateTracker.PrepareReadonlyTransactionAction.onResponse()
+     * in the connection state tracker's prepare response handler
      * causing the failover transport to reconnect and replay the XA prepare().
      */
     public void testXAPrepareFailure() throws Exception {
@@ -123,6 +125,9 @@ public class AMQ4950Test extends BrokerRestartTestSupport {
             // we check that we receive the original exception message as 
             // thrown by the BrokerPlugin
             assertEquals(simulatedExceptionMessage, xae.getMessage());
+            // The broker already prepared the branch, but the transport never received a vote to cache.
+            XAException retry = assertThrows(XAException.class, () -> resource.prepare(tid));
+            assertEquals(XAException.XAER_PROTO, retry.errorCode);
             resource.rollback(tid);
         }
         // couple of assertions
