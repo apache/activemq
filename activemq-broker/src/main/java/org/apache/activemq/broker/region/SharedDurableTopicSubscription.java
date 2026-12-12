@@ -93,9 +93,14 @@ public class SharedDurableTopicSubscription extends DurableTopicSubscription {
     }
 
     @Override
+    protected boolean isDispatchedTo(ConsumerId consumerId, MessageReference node) {
+        return consumers.isDispatchedTo(consumerId, node.getMessageId());
+    }
+
+    @Override
     protected void acknowledge(ConnectionContext ctx, MessageAck ack,
             MessageReference node) throws IOException {
-        consumers.acknowledged(node.getMessageId());
+        consumers.acknowledged(ctx, node.getMessageId());
         super.acknowledge(ctx, ack, node);
     }
 }

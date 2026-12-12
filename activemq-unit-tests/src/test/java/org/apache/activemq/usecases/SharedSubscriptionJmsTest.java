@@ -34,6 +34,7 @@ import jakarta.jms.Session;
 import jakarta.jms.TextMessage;
 import jakarta.jms.Topic;
 
+import org.apache.activemq.ActiveMQConnection;
 import org.apache.activemq.ActiveMQErrorCode;
 import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.ActiveMQConnectionFactory;
@@ -576,6 +577,99 @@ public class SharedSubscriptionJmsTest {
         Message msg = consumer.receive(WAIT_TIMEOUT);
         assertNotNull("Should receive message with DUPS_OK_ACKNOWLEDGE", msg);
         assertEquals("dup-ok-msg", ((TextMessage) msg).getText());
+    }
+
+    // An ack from one consumer of a shared subscription covers the messages
+    // that consumer received, and none of the other consumers' messages.
+    @Test
+    public void testSharedDurableCommitLeavesTheOtherConsumersMessages() throws Exception {
+        assertAckLeavesTheOtherConsumersMessages(true, Session.SESSION_TRANSACTED, false);
+    }
+
+    @Test
+    public void testSharedNonDurableCommitLeavesTheOtherConsumersMessages() throws Exception {
+        assertAckLeavesTheOtherConsumersMessages(false, Session.SESSION_TRANSACTED, false);
+    }
+
+    @Test
+    public void testSharedDurableCommitAfterRollbackLeavesTheOtherConsumersMessages() throws Exception {
+        assertAckLeavesTheOtherConsumersMessages(true, Session.SESSION_TRANSACTED, true);
+    }
+
+    @Test
+    public void testSharedNonDurableCommitAfterRollbackLeavesTheOtherConsumersMessages() throws Exception {
+        assertAckLeavesTheOtherConsumersMessages(false, Session.SESSION_TRANSACTED, true);
+    }
+
+    @Test
+    public void testSharedDurableClientAckLeavesTheOtherConsumersMessages() throws Exception {
+        assertAckLeavesTheOtherConsumersMessages(true, Session.CLIENT_ACKNOWLEDGE, false);
+    }
+
+    @Test
+    public void testSharedNonDurableClientAckLeavesTheOtherConsumersMessages() throws Exception {
+        assertAckLeavesTheOtherConsumersMessages(false, Session.CLIENT_ACKNOWLEDGE, false);
+    }
+
+    private void assertAckLeavesTheOtherConsumersMessages(boolean durable, int ackMode, boolean rollbackFirst)
+            throws Exception {
+        final boolean transacted = ackMode == Session.SESSION_TRANSACTED;
+        connection1 = factory.createConnection();
+        // an ack the broker refuses is then thrown from acknowledge()
+        ((ActiveMQConnection) connection1).setSendAcksAsync(false);
+        ((ActiveMQConnection) connection1).getRedeliveryPolicy().setInitialRedeliveryDelay(0);
+        connection1.start();
+        connection2 = factory.createConnection();
+        connection2.start();
+
+        Session session1 = connection1.createSession(transacted, ackMode);
+        Session session2 = connection2.createSession(transacted, ackMode);
+        Topic topic = session1.createTopic("test.shared.ackscope");
+        MessageConsumer consumer1 = durable ? session1.createSharedDurableConsumer(topic, "ackScopeSub")
+                : session1.createSharedConsumer(topic, "ackScopeSub");
+        MessageConsumer consumer2 = durable ? session2.createSharedDurableConsumer(topic, "ackScopeSub")
+                : session2.createSharedConsumer(topic, "ackScopeSub");
+
+        sendMessages(connection1.createSession(false, Session.AUTO_ACKNOWLEDGE), topic, 10);
+
+        Set<String> first = receiveAndSettle(session1, consumer1, 5, rollbackFirst);
+        Set<String> second = new HashSet<>();
+        for (int i = 0; i < 5; i++) {
+            Message message = consumer2.receive(WAIT_TIMEOUT);
+            assertNotNull("message " + i + " for the second consumer", message);
+            second.add(((TextMessage) message).getText());
+        }
+        assertEquals("each message went to one consumer", 10, first.size() + second.size());
+
+        // the second consumer leaves without settling what it received
+        connection2.close();
+        assertEquals("the messages of the consumer that left", second,
+                receiveAndSettle(session1, consumer1, 5, false));
+
+        final var subscription = broker.getDestination((ActiveMQDestination) topic).getConsumers().get(0);
+        assertTrue("nothing is left to deliver", Wait.waitFor(() -> subscription.getPendingQueueSize() == 0
+                && subscription.getDispatchedQueueSize() == 0, WAIT_TIMEOUT, WAIT_INTERVAL));
+    }
+
+    private static Set<String> receiveAndSettle(Session session, MessageConsumer consumer, int count,
+            boolean rollbackFirst) throws JMSException {
+        Set<String> texts = new HashSet<>();
+        Message last = null;
+        for (int i = 0; i < count; i++) {
+            last = consumer.receive(WAIT_TIMEOUT);
+            assertNotNull("message " + i, last);
+            texts.add(((TextMessage) last).getText());
+        }
+        if (rollbackFirst) {
+            session.rollback();
+            assertEquals("redelivered after the rollback", texts,
+                    receiveAndSettle(session, consumer, count, false));
+        } else if (session.getTransacted()) {
+            session.commit();
+        } else {
+            last.acknowledge();
+        }
+        return texts;
     }
 
     @Test

@@ -87,9 +87,14 @@ public class SharedTopicSubscription extends PrefetchSubscription {
     }
 
     @Override
+    protected boolean isDispatchedTo(ConsumerId consumerId, MessageReference node) {
+        return consumers.isDispatchedTo(consumerId, node.getMessageId());
+    }
+
+    @Override
     protected void acknowledge(ConnectionContext ctx, MessageAck ack,
             MessageReference node) throws IOException {
-        consumers.acknowledged(node.getMessageId());
+        consumers.acknowledged(ctx, node.getMessageId());
         this.setTimeOfLastMessageAck(System.currentTimeMillis());
         Destination regionDestination = (Destination) node.getRegionDestination();
         regionDestination.acknowledge(ctx, this, ack, node);
