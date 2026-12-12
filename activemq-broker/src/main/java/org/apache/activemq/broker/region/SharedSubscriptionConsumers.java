@@ -43,9 +43,10 @@ import org.apache.activemq.transaction.Synchronization;
  * have different base classes, so each holds one of these instead of
  * inheriting the logic.
  *
- * <p>The subscription calls {@link #dispatch} with its dispatch lock held.
- * Consumers are taken off the list under the same lock, so the list cannot
- * get shorter while a consumer is being picked and delivered to.
+ * <p>The subscription checks for room with its pending lock held, and takes
+ * its dispatch lock to call {@link #dispatch}. Consumers are taken off the
+ * list under both locks, so a consumer that was found to have room is still
+ * there when the message is given to it.
  */
 final class SharedSubscriptionConsumers {
 
@@ -79,44 +80,42 @@ final class SharedSubscriptionConsumers {
         List<MessageReference> toRequeue = new ArrayList<>();
         boolean consumersRemain;
 
-        synchronized (subscription.dispatchLock) {
-            ConsumerState removed = null;
-            for (ConsumerState cs : consumers) {
-                if (cs.info.getConsumerId().equals(consumerId)) {
-                    removed = cs;
-                    consumers.remove(cs);
-                    break;
+        synchronized (subscription.pendingLock) {
+            synchronized (subscription.dispatchLock) {
+                ConsumerState removed = null;
+                for (ConsumerState cs : consumers) {
+                    if (cs.info.getConsumerId().equals(consumerId)) {
+                        removed = cs;
+                        consumers.remove(cs);
+                        break;
+                    }
                 }
-            }
-            if (removed == null) {
-                return;
-            }
-
-            for (MessageReference ref : subscription.dispatched) {
-                if (consumerId.equals(dispatchedTo.get(ref.getMessageId()))) {
-                    toRequeue.add(ref);
+                if (removed == null) {
+                    return;
                 }
-            }
-            for (MessageReference ref : toRequeue) {
-                subscription.dispatched.remove(ref);
-                dispatchedTo.remove(ref.getMessageId());
-            }
 
-            consumersRemain = !consumers.isEmpty();
-            if (consumersRemain) {
-                ConsumerState first = consumers.get(0);
-                subscription.context = first.context;
-                subscription.info = first.info;
-            }
-        }
-
-        if (!toRequeue.isEmpty()) {
-            Collections.reverse(toRequeue);
-            synchronized (subscription.pendingLock) {
+                for (MessageReference ref : subscription.dispatched) {
+                    if (consumerId.equals(dispatchedTo.get(ref.getMessageId()))) {
+                        toRequeue.add(ref);
+                    }
+                }
                 for (MessageReference ref : toRequeue) {
-                    ref.incrementRedeliveryCounter();
-                    subscription.pending.addMessageFirst(ref);
+                    subscription.dispatched.remove(ref);
+                    dispatchedTo.remove(ref.getMessageId());
                 }
+
+                consumersRemain = !consumers.isEmpty();
+                if (consumersRemain) {
+                    ConsumerState first = consumers.get(0);
+                    subscription.context = first.context;
+                    subscription.info = first.info;
+                }
+            }
+
+            Collections.reverse(toRequeue);
+            for (MessageReference ref : toRequeue) {
+                ref.incrementRedeliveryCounter();
+                subscription.pending.addMessageFirst(ref);
             }
         }
 
@@ -130,15 +129,19 @@ final class SharedSubscriptionConsumers {
      * messages.
      */
     void removeAll() {
-        synchronized (subscription.dispatchLock) {
-            consumers.clear();
+        synchronized (subscription.pendingLock) {
+            synchronized (subscription.dispatchLock) {
+                consumers.clear();
+            }
         }
     }
 
     void clear() {
-        synchronized (subscription.dispatchLock) {
-            dispatchedTo.clear();
-            consumers.clear();
+        synchronized (subscription.pendingLock) {
+            synchronized (subscription.dispatchLock) {
+                dispatchedTo.clear();
+                consumers.clear();
+            }
         }
     }
 

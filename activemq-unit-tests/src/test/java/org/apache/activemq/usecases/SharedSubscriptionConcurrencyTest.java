@@ -17,11 +17,13 @@
 package org.apache.activemq.usecases;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -34,13 +36,17 @@ import jakarta.jms.MessageProducer;
 import jakarta.jms.Session;
 import jakarta.jms.Topic;
 
+import org.apache.activemq.ActiveMQConnection;
 import org.apache.activemq.ActiveMQConnectionFactory;
 import org.apache.activemq.broker.BrokerPlugin;
 import org.apache.activemq.broker.BrokerPluginSupport;
 import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.ConnectionContext;
 import org.apache.activemq.broker.region.Destination;
+import org.apache.activemq.broker.region.MessageReference;
+import org.apache.activemq.broker.region.SharedTopicSubscription;
 import org.apache.activemq.broker.region.Subscription;
+import org.apache.activemq.broker.region.cursors.VMPendingMessageCursor;
 import org.apache.activemq.command.ActiveMQDestination;
 import org.apache.activemq.command.ConsumerInfo;
 import org.apache.activemq.test.annotations.ParallelTest;
@@ -51,8 +57,8 @@ import org.junit.Test;
 import org.junit.experimental.categories.Category;
 
 /**
- * Consumers on different connections that create the same shared
- * subscription at the same moment.
+ * Consumers on different connections that create, or leave, the same shared
+ * subscription while something else is happening to it.
  */
 @Category(ParallelTest.class)
 public class SharedSubscriptionConcurrencyTest {
@@ -65,8 +71,10 @@ public class SharedSubscriptionConcurrencyTest {
     private static final String SUBSCRIPTION_NAME = "concurrentSub";
 
     private final List<Thread> addingAConsumer = new CopyOnWriteArrayList<>();
+    private final List<Thread> removingAConsumer = new CopyOnWriteArrayList<>();
     private final AtomicInteger creatingTheTopic = new AtomicInteger();
     private BrokerService broker;
+    private ActiveMQConnectionFactory factory;
     private Connection connection1;
     private Connection connection2;
 
@@ -86,6 +94,14 @@ public class SharedSubscriptionConcurrencyTest {
             }
 
             @Override
+            public void removeConsumer(ConnectionContext context, ConsumerInfo info) throws Exception {
+                if (info.isShared()) {
+                    removingAConsumer.add(Thread.currentThread());
+                }
+                super.removeConsumer(context, info);
+            }
+
+            @Override
             public Destination addDestination(ConnectionContext context, ActiveMQDestination destination,
                     boolean createIfTemporary) throws Exception {
                 if (TOPIC_NAME.equals(destination.getPhysicalName())) {
@@ -97,7 +113,7 @@ public class SharedSubscriptionConcurrencyTest {
         broker.start();
         broker.waitUntilStarted();
 
-        var factory = new ActiveMQConnectionFactory("vm://" + BROKER_NAME + "?create=false");
+        factory = new ActiveMQConnectionFactory("vm://" + BROKER_NAME + "?create=false");
         connection1 = factory.createConnection();
         connection1.start();
         connection2 = factory.createConnection();
@@ -126,6 +142,55 @@ public class SharedSubscriptionConcurrencyTest {
     @Test
     public void testSharedNonDurableCreatedTogetherIsOneSubscription() throws Exception {
         assertCreatedTogetherIsOneSubscription(false);
+    }
+
+    // A message is on its way to a consumer that closes at that moment, and
+    // the other consumer has no room. The message waits for the other consumer.
+    @Test
+    public void testMessageOnItsWayToAClosingConsumerIsKept() throws Exception {
+        ((ActiveMQConnection) connection1).getPrefetchPolicy().setAll(1);
+        Session session1 = connection1.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        Session session2 = connection2.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        Topic topic = session1.createTopic("test.shared.concurrent.close");
+        MessageConsumer staying = session1.createSharedConsumer(topic, SUBSCRIPTION_NAME);
+        MessageConsumer closing = session2.createSharedConsumer(topic, SUBSCRIPTION_NAME);
+
+        final var subscription = (SharedTopicSubscription) broker.getDestination((ActiveMQDestination) topic)
+                .getConsumers().get(0);
+        var cursor = new HeldCursor();
+        cursor.start();
+        subscription.setPending(cursor);
+
+        var executor = Executors.newSingleThreadExecutor();
+        try (Connection sender = factory.createConnection();
+                Session session = sender.createSession(false, Session.AUTO_ACKNOWLEDGE);
+                MessageProducer producer = session.createProducer(topic)) {
+            producer.send(session.createTextMessage("first"));
+            assertTrue("the first message fills the consumer that stays", Wait.waitFor(
+                    () -> subscription.getDispatchedQueueSize() == 1, WAIT_TIMEOUT, WAIT_INTERVAL));
+
+            cursor.hold = true;
+            var sent = executor.submit(() -> {
+                producer.send(session.createTextMessage("second"));
+                return null;
+            });
+            assertTrue("the second message is being dispatched",
+                    cursor.reached.await(WAIT_TIMEOUT, TimeUnit.MILLISECONDS));
+
+            closing.close();
+            assertTrue("the close has gone as far as it can", Wait.waitFor(
+                    () -> removingAConsumer.stream().anyMatch(thread -> thread.getState() == Thread.State.BLOCKED),
+                    WAIT_TIMEOUT, WAIT_INTERVAL));
+            cursor.release.countDown();
+            sent.get(WAIT_TIMEOUT, TimeUnit.MILLISECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+        assertTrue("the consumer has left", Wait.waitFor(
+                () -> subscription.getConsumerCount() == 1, WAIT_TIMEOUT, WAIT_INTERVAL));
+
+        assertNotNull("the first message", staying.receive(WAIT_TIMEOUT));
+        assertNotNull("the message that was on its way to the consumer that closed", staying.receive(5000));
     }
 
     private void assertCreatedTogetherIsOneSubscription(boolean durable) throws Exception {
@@ -178,5 +243,34 @@ public class SharedSubscriptionConcurrencyTest {
         Wait.waitFor(() -> creatingTheTopic.get() > 1 || addingAConsumer.stream().anyMatch(
                 thread -> thread != self && (thread.getState() == Thread.State.BLOCKED
                         || thread.getState() == Thread.State.WAITING)), WAIT_TIMEOUT, WAIT_INTERVAL);
+    }
+
+    /**
+     * Holds one dispatch where it has checked that a consumer has room and
+     * has not yet picked the consumer.
+     */
+    private static final class HeldCursor extends VMPendingMessageCursor {
+        private final CountDownLatch reached = new CountDownLatch(1);
+        private final CountDownLatch release = new CountDownLatch(1);
+        private volatile boolean hold;
+
+        HeldCursor() {
+            super(false);
+        }
+
+        // not synchronized, so the cursor is not locked while the dispatch is held
+        @Override
+        public MessageReference next() {
+            if (hold) {
+                hold = false;
+                reached.countDown();
+                try {
+                    release.await(WAIT_TIMEOUT, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            return super.next();
+        }
     }
 }

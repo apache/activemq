@@ -176,16 +176,16 @@ public class TopicRegionSharedSubscriptionTest {
             }
         });
 
-        // deactivating the subscription takes its pending lock, so the leave stops there
+        // a consumer leaves under the subscription's pending lock, so the leave stops there
         synchronized (sub.pendingLock) {
             leaving.start();
             assertTrue("the leave is in progress", Wait.waitFor(
-                    () -> !sub.isActive() && leaving.getState() == Thread.State.BLOCKED, 5000, 10));
+                    () -> leaving.getState() == Thread.State.BLOCKED, 5000, 10));
             joining.start();
             assertTrue("the join has gone as far as it can", Wait.waitFor(
                     () -> joining.getState() != Thread.State.NEW && joining.getState() != Thread.State.RUNNABLE,
                     5000, 10));
-            assertEquals("the join waits for the leave", 0, sub.getConsumerCount());
+            assertEquals("the join waits for the leave", 1, sub.getConsumerCount());
         }
 
         leaving.join(5000);
