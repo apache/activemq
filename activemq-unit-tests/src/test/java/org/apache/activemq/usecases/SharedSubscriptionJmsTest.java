@@ -24,6 +24,8 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import javax.management.ObjectName;
+
 import jakarta.jms.Connection;
 import jakarta.jms.JMSException;
 import jakarta.jms.Message;
@@ -1135,6 +1137,32 @@ public class SharedSubscriptionJmsTest {
         Message buffered = consumer2.receive(WAIT_TIMEOUT);
         assertNotNull("Should receive buffered message after restart", buffered);
         assertEquals("buffered-across-restart", ((TextMessage) buffered).getText());
+    }
+
+    // Each connection that brings a shared durable subscription back has a
+    // client id of its own. The subscription keeps one MBean through all of them.
+    @Test
+    public void testSharedDurableKeepsOneMBeanAcrossConnections() throws Exception {
+        BrokerView adminView = broker.getAdminView();
+        for (int i = 0; i < 3; i++) {
+            try (Connection connection = factory.createConnection()) {
+                connection.start();
+                Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+                session.createSharedDurableConsumer(session.createTopic("test.shared.mbeans"), "mbeanSub");
+                assertTrue("active while connection " + i + " is attached", Wait.waitFor(
+                        () -> adminView.getDurableTopicSubscribers().length == 1
+                                && adminView.getInactiveDurableTopicSubscribers().length == 0,
+                        WAIT_TIMEOUT, WAIT_INTERVAL));
+            }
+            assertTrue("inactive once connection " + i + " has gone", Wait.waitFor(
+                    () -> adminView.getDurableTopicSubscribers().length == 0
+                            && adminView.getInactiveDurableTopicSubscribers().length == 1,
+                    WAIT_TIMEOUT, WAIT_INTERVAL));
+        }
+        assertEquals("MBeans registered for the subscription", 1, broker.getManagementContext().queryNames(
+                new ObjectName(broker.getBrokerObjectName()
+                        + ",destinationType=Topic,destinationName=test.shared.mbeans,endpoint=Consumer,*"),
+                null).size());
     }
 
     @Test

@@ -23,6 +23,7 @@ import org.apache.activemq.broker.ConnectionContext;
 import org.apache.activemq.broker.region.Destination;
 import org.apache.activemq.broker.region.DestinationFactory;
 import org.apache.activemq.broker.region.DestinationStatistics;
+import org.apache.activemq.broker.region.DurableTopicSubscription;
 import org.apache.activemq.broker.region.Subscription;
 import org.apache.activemq.broker.region.TopicRegion;
 import org.apache.activemq.command.ActiveMQDestination;
@@ -54,7 +55,11 @@ public class ManagedTopicRegion extends TopicRegion {
 
     @Override
     protected void onSharedDurableReactivated(ConnectionContext context, Subscription sub) {
-        regionBroker.registerSubscription(context, sub);
+        // The MBean is named after the client id the subscription is stored
+        // with, not the client id of the connection that brings it back.
+        ConnectionContext owner = context.copy();
+        owner.setClientId(((DurableTopicSubscription) sub).getSubscriptionKey().getClientId());
+        regionBroker.registerSubscription(owner, sub);
     }
 
     @Override
