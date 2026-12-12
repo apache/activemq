@@ -88,6 +88,16 @@
     <dependency>
       <groupId>${project.groupId}</groupId>
       <artifactId>activemq-web</artifactId>
+      <exclusions>
+        <!-- activemq-all is a shaded uber jar, so the org.apache.activemq Embed-Dependency
+             clauses would inline the third-party META-INF/versions/* entries it carries
+             (spring-core's), which add mandatory imports to the Java 24 supplemental manifest.
+             Its ActiveMQ classes come from the direct dependencies above. -->
+        <exclusion>
+          <groupId>${project.groupId}</groupId>
+          <artifactId>activemq-all</artifactId>
+        </exclusion>
+      </exclusions>
     </dependency>
 
     <dependency>
@@ -246,6 +256,11 @@
             <_contract>!*</_contract>
             <!-- Jetty 12 (and other) jars are multi-release; emit a multi-release bundle. -->
             <Multi-Release>true</Multi-Release>
+            <!-- No OSGi supplemental manifests (META-INF/versions/N/OSGI-INF/MANIFEST.MF):
+                 with -noee, bnd writes them with an empty Require-Capability header, which
+                 Felix parses as a requirement nothing can satisfy, so the bundle does not
+                 resolve on Java 21+. Their Import-Package equals the main manifest's. -->
+            <_jpms-multi-release>false</_jpms-multi-release>
           </instructions>
         </configuration>
       </plugin>

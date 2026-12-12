@@ -23,6 +23,7 @@ import org.junit.Test;
 import org.ops4j.pax.exam.Configuration;
 import org.ops4j.pax.exam.CoreOptions;
 import org.ops4j.pax.exam.Option;
+import org.ops4j.pax.exam.karaf.options.KarafDistributionOption;
 
 public class ActiveMQAMQPBrokerFeatureTest extends AbstractFeatureTest {
     private static final Integer AMQP_PORT = 61636;
@@ -33,7 +34,11 @@ public class ActiveMQAMQPBrokerFeatureTest extends AbstractFeatureTest {
         {
          CoreOptions.mavenBundle("org.apache.geronimo.specs","geronimo-jms_2.0_spec").version("1.0-alpha-2"),
          configure("activemq", "activemq-shell", "activemq-amqp-client"), //
-         configureBrokerStart()
+         // the activemq feature installs no broker config; this one has the amqp, http and ws connectors
+         configureBrokerStart("activemq"),
+         // the broker authenticates against the karaf JAAS realm, which ships without users
+         KarafDistributionOption.editConfigurationFilePut("etc/users.properties",
+             KarafShellHelper.USER, KarafShellHelper.PASSWORD + ",admin")
         };
     }
 
