@@ -412,15 +412,8 @@ public class TopicRegion extends AbstractRegion {
 
         sharedDurableSubs.remove(sharedKey);
 
-        SubscriptionKey durableKey = null;
-        for (Map.Entry<SubscriptionKey, DurableTopicSubscription> entry : durableSubscriptions.entrySet()) {
-            if (entry.getValue() == sharedSub) {
-                durableKey = entry.getKey();
-                break;
-            }
-        }
-        if (durableKey != null) {
-            durableSubscriptions.remove(durableKey);
+        final SubscriptionKey durableKey = sharedSub.getSubscriptionKey();
+        if (durableSubscriptions.remove(durableKey, sharedSub)) {
             destinationsLock.readLock().lock();
             try {
                 Set<Destination> dests = destinationMap.unsynchronizedGet(sharedSub.getConsumerInfo().getDestination());

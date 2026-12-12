@@ -30,6 +30,7 @@ import org.apache.activemq.command.ActiveMQTopic;
 import org.apache.activemq.command.ConnectionId;
 import org.apache.activemq.command.ConsumerId;
 import org.apache.activemq.command.ConsumerInfo;
+import org.apache.activemq.command.RemoveSubscriptionInfo;
 import org.apache.activemq.command.SessionId;
 import org.apache.activemq.util.SubscriptionKey;
 import org.apache.activemq.util.Wait;
@@ -147,6 +148,27 @@ public class TopicRegionSharedSubscriptionTest {
         Subscription sub2 = brokerService.getBroker().addConsumer(ctx2, info2);
         assertNotNull(sub2);
         assertTrue(sub2 instanceof SharedDurableTopicSubscription);
+    }
+
+    @Test
+    public void testUnsubscribeTakesASharedDurableOutOfTheRegion() throws Exception {
+        ConnectionContext ctx = createContext("ID:conn-1");
+        ConsumerInfo info = createSharedConsumerInfo("conn-1", 1, 1, "durSub", true);
+        brokerService.getBroker().addConsumer(ctx, info);
+        brokerService.getBroker().removeConsumer(ctx, info);
+        assertEquals(1, topicRegion().getDurableSubscriptions().size());
+
+        // from another connection, which has no client id of its own either
+        RemoveSubscriptionInfo remove = new RemoveSubscriptionInfo();
+        remove.setClientId("ID:conn-2");
+        remove.setSubscriptionName("durSub");
+        brokerService.getBroker().removeSubscription(createContext("ID:conn-2"), remove);
+
+        assertTrue(topicRegion().getDurableSubscriptions().isEmpty());
+    }
+
+    private TopicRegion topicRegion() {
+        return (TopicRegion) ((RegionBroker) brokerService.getRegionBroker()).getTopicRegion();
     }
 
     // A consumer that joins while the last consumer of a shared durable
