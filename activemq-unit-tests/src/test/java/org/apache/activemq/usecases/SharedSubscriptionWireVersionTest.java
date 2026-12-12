@@ -246,6 +246,84 @@ public class SharedSubscriptionWireVersionTest {
         }
     }
 
+    // The same race for a connection with a client id of its own, when the
+    // older broker already has a durable subscription of that name. It was
+    // there before, so it stays, with the message that waits for it.
+    @Test(timeout = 60000)
+    public void testConsumerCreatedDuringFailoverLeavesAnExistingDurableSubscription() throws Exception {
+        final var olderPort = freePort();
+        final var olderUrl = "tcp://localhost:" + olderPort;
+        final var executor = Executors.newSingleThreadExecutor();
+
+        final var before = startPersistentBroker("race-existing-older", olderPort, 12, true);
+        try (var connection = new ActiveMQConnectionFactory(olderUrl).createConnection()) {
+            connection.setClientID("client-1");
+            connection.start();
+            final var session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+            final var topic = session.createTopic(TOPIC_NAME);
+            session.createDurableSubscriber(topic, SUBSCRIPTION_NAME).close();
+            session.createProducer(topic).send(session.createTextMessage("waiting"));
+        }
+        before.stop();
+        before.waitUntilStopped();
+
+        final var current = startBroker("race-existing-current", 0, 13);
+        final var factory = new ActiveMQConnectionFactory("failover:(" + url(current, 13)
+            + "," + olderUrl + "?wireFormat.version=13"
+            + ")?randomize=false&initialReconnectDelay=10&useExponentialBackOff=false");
+        try (var connection = factory.createConnection()) {
+            connection.setClientID("client-1");
+            connection.start();
+            final var session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+            final var topic = session.createTopic(TOPIC_NAME);
+
+            current.stop();
+            current.waitUntilStopped();
+
+            final var creator = new AtomicReference<Thread>();
+            final var pending = executor.submit(() -> {
+                creator.set(Thread.currentThread());
+                return session.createSharedDurableConsumer(topic, SUBSCRIPTION_NAME);
+            });
+            assertTrue("the create call is waiting for a broker", Wait.waitFor(() -> {
+                final var thread = creator.get();
+                return thread != null && (thread.getState() == Thread.State.WAITING
+                    || thread.getState() == Thread.State.TIMED_WAITING);
+            }, 10000, 10));
+
+            final var older = startPersistentBroker("race-existing-older", olderPort, 12, false);
+
+            final var thrown = assertThrows(ExecutionException.class, () -> pending.get(30, TimeUnit.SECONDS));
+            assertTrue("expected UnsupportedOperationException but was " + thrown.getCause(),
+                thrown.getCause() instanceof UnsupportedOperationException);
+            assertEquals("the durable subscription that was there before", 1, durableSubscriptionCount(older));
+        } finally {
+            executor.shutdownNow();
+        }
+
+        try (var connection = new ActiveMQConnectionFactory(olderUrl).createConnection()) {
+            connection.setClientID("client-1");
+            connection.start();
+            final var session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+            final var subscriber = session.createDurableSubscriber(session.createTopic(TOPIC_NAME), SUBSCRIPTION_NAME);
+            assertNotNull("the message that was waiting", subscriber.receive(10000));
+        }
+    }
+
+    private BrokerService startPersistentBroker(String name, int port, int wireVersion, boolean deleteAllMessages)
+            throws Exception {
+        final var broker = new BrokerService();
+        broker.setBrokerName(name);
+        broker.setDataDirectory("target/test-data/" + name);
+        broker.setDeleteAllMessagesOnStartup(deleteAllMessages);
+        broker.setUseJmx(false);
+        broker.addConnector("tcp://localhost:" + port + "?wireFormat.version=" + wireVersion);
+        broker.start();
+        broker.waitUntilStarted();
+        brokers.add(broker);
+        return broker;
+    }
+
     private BrokerService startBroker(String name, int port, int wireVersion) throws Exception {
         final var broker = new BrokerService();
         broker.setBrokerName(name);

@@ -1518,13 +1518,20 @@ public class ActiveMQSession implements Session, QueueSession, TopicSession, Sta
 
     /**
      * Over an older wire format the broker registered the consumer as an
-     * ordinary durable subscriber under this connection's client id. Remove
-     * both the consumer and that subscription so nothing is left behind.
+     * ordinary durable subscriber under this connection's client id. The
+     * consumer is closed. The subscription is removed too, unless the
+     * application set the client id: a durable subscription of that name may
+     * then have been there before, and it keeps its messages.
      */
     private void removeUnsupportedSharedConsumer(ActiveMQMessageConsumer consumer, String name) {
         try {
             consumer.close();
-            connection.unsubscribe(name);
+            if (connection.isUserSpecifiedClientID()) {
+                LOG.warn("Left durable subscription '{}' on a broker that does not support shared subscriptions,"
+                    + " as it may have been there before", name);
+            } else {
+                connection.unsubscribe(name);
+            }
         } catch (JMSException | RuntimeException e) {
             LOG.warn("Could not remove subscription '{}' created over a connection that does not support"
                 + " shared subscriptions", name, e);
