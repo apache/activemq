@@ -315,6 +315,10 @@ public class TopicRegion extends AbstractRegion {
                 removeSharedNonDurableConsumer(context, info, sharedKey);
             }
         }
+        // the consumer that created the subscription was added with a guard
+        synchronized (consumerChangeMutexMap) {
+            consumerChangeMutexMap.remove(info.getConsumerId());
+        }
     }
 
     private void removeSharedDurableConsumer(ConnectionContext context, ConsumerInfo info,

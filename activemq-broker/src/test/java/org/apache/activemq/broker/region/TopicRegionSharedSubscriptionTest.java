@@ -168,6 +168,36 @@ public class TopicRegionSharedSubscriptionTest {
         assertTrue(topicRegion().getDurableSubscriptions().isEmpty());
     }
 
+    // The region keeps a guard object for each consumer it adds. The guard
+    // goes when the consumer is removed.
+    @Test
+    public void testSharedDurableConsumerLeavesNoGuardBehind() throws Exception {
+        assertNoGuardLeftBehind(true);
+    }
+
+    @Test
+    public void testSharedNonDurableConsumerLeavesNoGuardBehind() throws Exception {
+        assertNoGuardLeftBehind(false);
+    }
+
+    private void assertNoGuardLeftBehind(boolean durable) throws Exception {
+        final int before = guardCount();
+        ConnectionContext ctx = createContext(null);
+        ConsumerInfo info = createSharedConsumerInfo("conn-1", 1, 1, "guardSub", durable);
+        brokerService.getBroker().addConsumer(ctx, info);
+        assertEquals(before + 1, guardCount());
+
+        brokerService.getBroker().removeConsumer(ctx, info);
+        assertEquals(before, guardCount());
+    }
+
+    private int guardCount() {
+        final var guards = topicRegion().consumerChangeMutexMap;
+        synchronized (guards) {
+            return guards.size();
+        }
+    }
+
     private TopicRegion topicRegion() {
         return (TopicRegion) ((RegionBroker) brokerService.getRegionBroker()).getTopicRegion();
     }
