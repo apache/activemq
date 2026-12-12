@@ -186,7 +186,6 @@ public class TopicRegion extends AbstractRegion {
         LOG.debug("Consumer {} creating new shared durable subscription '{}'", info.getConsumerId(), sharedKey);
         Subscription sub = doAddConsumer(context, info);
         consumerToSharedKey.put(info.getConsumerId(), sharedKey);
-        persistSharedFlag(context, info);
         return sub;
     }
 
@@ -673,45 +672,6 @@ public class TopicRegion extends AbstractRegion {
             JMSException jmsEx = new JMSException("Couldn't create shared TopicSubscription");
             jmsEx.setLinkedException(e);
             throw jmsEx;
-        }
-    }
-
-    /**
-     * Records in the store that a durable subscription is shared, so it comes
-     * back as a shared subscription after a restart.
-     */
-    private void persistSharedFlag(ConnectionContext context, ConsumerInfo info) {
-        ActiveMQDestination destination = info.getDestination();
-        if (destination == null || destination.isPattern()) {
-            return;
-        }
-
-        destinationsLock.readLock().lock();
-        try {
-            Set<Destination> dests = destinationMap.unsynchronizedGet(destination);
-            if (dests != null) {
-                for (Destination dest : dests) {
-                    if (dest instanceof Topic) {
-                        TopicMessageStore store = (TopicMessageStore) dest.getMessageStore();
-                        if (store != null) {
-                            SubscriptionInfo subscriptionInfo = new SubscriptionInfo();
-                            subscriptionInfo.setClientId(context.getClientId());
-                            subscriptionInfo.setSubscriptionName(info.getSubscriptionName());
-                            subscriptionInfo.setSelector(info.getSelector());
-                            subscriptionInfo.setDestination(dest.getActiveMQDestination());
-                            subscriptionInfo.setSubscribedDestination(destination);
-                            subscriptionInfo.setNoLocal(info.isNoLocal());
-                            subscriptionInfo.setShared(true);
-                            subscriptionInfo.setUserSpecifiedClientId(info.isUserSpecifiedClientId());
-                            store.addSubscription(subscriptionInfo, info.isRetroactive());
-                        }
-                    }
-                }
-            }
-        } catch (Exception e) {
-            LOG.warn("Failed to persist shared flag for subscription '{}': {}", info.getSubscriptionName(), e.getMessage(), e);
-        } finally {
-            destinationsLock.readLock().unlock();
         }
     }
 

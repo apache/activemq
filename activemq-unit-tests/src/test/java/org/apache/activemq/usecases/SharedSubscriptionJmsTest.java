@@ -1138,6 +1138,48 @@ public class SharedSubscriptionJmsTest {
     }
 
     @Test
+    public void testSharedDurableOnAWildcardComesBackShared() throws Exception {
+        assertSharedDurableComesBackShared("shared-wildcard-persist", "test.shared.wild.>", "test.shared.wild.a");
+    }
+
+    @Test
+    public void testSharedDurableOnAVirtualTopicComesBackShared() throws Exception {
+        assertSharedDurableComesBackShared("shared-virtual-persist", "VirtualTopic.shared.persist",
+                "VirtualTopic.shared.persist");
+    }
+
+    private void assertSharedDurableComesBackShared(String brokerName, String subscribedName, String publishedName)
+            throws Exception {
+        broker.stop();
+        broker.waitUntilStopped();
+        broker = createPersistentBroker(brokerName, true);
+        factory = new ActiveMQConnectionFactory("vm://" + brokerName);
+
+        connection1 = factory.createConnection();
+        connection1.start();
+        Session session = connection1.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        session.createSharedDurableConsumer(session.createTopic(subscribedName), "kindSub");
+        sendMessages(session, session.createTopic(publishedName), 1);
+        // closed without receiving, so the message waits for the next consumer
+        connection1.close();
+        connection1 = null;
+        broker.stop();
+        broker.waitUntilStopped();
+
+        broker = createPersistentBroker(brokerName, false);
+        factory = new ActiveMQConnectionFactory("vm://" + brokerName);
+        assertTrue("restored as a shared subscription",
+                onlyDurableSubscription() instanceof SharedDurableTopicSubscription);
+
+        connection1 = factory.createConnection();
+        connection1.start();
+        Session restarted = connection1.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        MessageConsumer consumer = restarted.createSharedDurableConsumer(
+                restarted.createTopic(subscribedName), "kindSub");
+        assertNotNull("the message from before the restart", consumer.receive(WAIT_TIMEOUT));
+    }
+
+    @Test
     public void testSharedNonDurableDoesNotPersistAcrossRestart() throws Exception {
         broker.stop();
         broker.waitUntilStopped();

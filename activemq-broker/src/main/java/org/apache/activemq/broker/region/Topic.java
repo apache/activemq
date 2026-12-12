@@ -319,6 +319,10 @@ public class Topic extends BaseDestination implements Task {
                 info.setNoLocal(subscription.getConsumerInfo().isNoLocal());
                 // This destination is an actual destination id.
                 info.setSubscribedDestination(subscription.getConsumerInfo().getDestination());
+                if (subscription instanceof SharedDurableTopicSubscription) {
+                    info.setShared(true);
+                    info.setUserSpecifiedClientId(subscription.getConsumerInfo().isUserSpecifiedClientId());
+                }
                 // This destination might be a pattern
                 synchronized (consumers) {
                     consumers.add(subscription);
