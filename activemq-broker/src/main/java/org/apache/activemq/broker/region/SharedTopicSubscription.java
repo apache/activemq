@@ -25,6 +25,8 @@ import org.apache.activemq.broker.ConnectionContext;
 import org.apache.activemq.command.ConsumerId;
 import org.apache.activemq.command.ConsumerInfo;
 import org.apache.activemq.command.MessageAck;
+import org.apache.activemq.command.MessagePull;
+import org.apache.activemq.command.Response;
 import org.apache.activemq.usage.SystemUsage;
 
 /**
@@ -84,6 +86,12 @@ public class SharedTopicSubscription extends PrefetchSubscription {
     @Override
     protected boolean isDropped(MessageReference node) {
         return false;
+    }
+
+    @Override
+    public Response pullMessage(ConnectionContext context, MessagePull pull) throws Exception {
+        consumers.pull(pull);
+        return null;
     }
 
     @Override

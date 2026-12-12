@@ -32,6 +32,7 @@ import org.apache.activemq.command.ActiveMQTopic;
 import org.apache.activemq.command.ConnectionId;
 import org.apache.activemq.command.ConsumerId;
 import org.apache.activemq.command.ConsumerInfo;
+import org.apache.activemq.command.MessagePull;
 import org.apache.activemq.command.SessionId;
 import org.apache.activemq.usage.SystemUsage;
 import org.apache.activemq.util.Wait;
@@ -90,12 +91,16 @@ public class SharedSubscriptionConsumersTest {
     }
 
     @Test
-    public void testConsumerStateNeverFullWithZeroPrefetch() {
+    public void testConsumerStateWithZeroPrefetchIsFullUntilItPulls() {
         var cs = new SharedSubscriptionConsumers.ConsumerState(
                 createContext("c1"), createConsumerInfo("c1", 1, 1, 0));
 
-        cs.dispatched = 100;
-        assertFalse("Zero prefetch means unlimited", cs.isFull());
+        assertTrue(cs.isFull());
+        assertEquals(0, cs.countBeforeFull());
+
+        cs.pullCredit = 2;
+        assertFalse(cs.isFull());
+        assertEquals(2, cs.countBeforeFull());
     }
 
     @Test
@@ -158,6 +163,22 @@ public class SharedSubscriptionConsumersTest {
         assertEquals(info2.getConsumerId(), selected.info.getConsumerId());
         assertFalse(consumers.isFull());
         assertEquals(10, consumers.countBeforeFull());
+    }
+
+    @Test
+    public void testSelectSkipsZeroPrefetchConsumerUntilItPulls() throws Exception {
+        var pulling = createConsumerInfo("conn-1", 1, 1, 0);
+        consumers.add(createContext("conn-1"), pulling);
+
+        assertNull(consumers.select());
+        assertTrue(consumers.isFull());
+
+        var pull = new MessagePull();
+        pull.setConsumerId(pulling.getConsumerId());
+        consumers.pull(pull);
+
+        assertEquals(1, consumers.countBeforeFull());
+        assertEquals(pulling.getConsumerId(), consumers.select().info.getConsumerId());
     }
 
     @Test

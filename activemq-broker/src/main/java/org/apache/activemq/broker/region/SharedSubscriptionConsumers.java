@@ -26,7 +26,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import org.apache.activemq.broker.ConnectionContext;
 import org.apache.activemq.command.ConsumerId;
 import org.apache.activemq.command.ConsumerInfo;
+import org.apache.activemq.command.MessageDispatch;
 import org.apache.activemq.command.MessageId;
+import org.apache.activemq.command.MessagePull;
 import org.apache.activemq.transaction.Synchronization;
 
 /**
@@ -34,7 +36,8 @@ import org.apache.activemq.transaction.Synchronization;
  * each dispatched message went to.
  *
  * <p>Each message goes to exactly one consumer. Consumers are picked
- * round-robin, skipping any whose prefetch is full.
+ * round-robin, skipping any whose prefetch is full. A consumer with a prefetch
+ * of zero gets a message only when it has pulled one.
  *
  * <p>{@link SharedTopicSubscription} and {@link SharedDurableTopicSubscription}
  * have different base classes, so each holds one of these instead of
@@ -167,6 +170,10 @@ final class SharedSubscriptionConsumers {
             if (result) {
                 dispatchedTo.put(node.getMessageId(), target.info.getConsumerId());
                 target.dispatched++;
+                if (target.pullCredit > 0) {
+                    target.pullCredit--;
+                    target.pulled++;
+                }
             }
             return result;
         } finally {
@@ -204,11 +211,64 @@ final class SharedSubscriptionConsumers {
     private void release(MessageId messageId) {
         ConsumerId cid = dispatchedTo.remove(messageId);
         if (cid != null) {
-            for (ConsumerState cs : consumers) {
-                if (cs.info.getConsumerId().equals(cid)) {
-                    cs.dispatched--;
-                    break;
-                }
+            ConsumerState cs = find(cid);
+            if (cs != null) {
+                cs.dispatched--;
+            }
+        }
+    }
+
+    private ConsumerState find(ConsumerId consumerId) {
+        for (ConsumerState cs : consumers) {
+            if (cs.info.getConsumerId().equals(consumerId)) {
+                return cs;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * A pull from a consumer with a prefetch of zero. The consumer may take
+     * the messages the pull asks for. A pull that ends without a message is
+     * answered with an empty dispatch, which the client is waiting for.
+     */
+    void pull(MessagePull pull) throws IOException {
+        final ConsumerState cs = find(pull.getConsumerId());
+        if (cs == null || !cs.isPull()) {
+            return;
+        }
+
+        final long pulledBefore;
+        synchronized (subscription.pendingLock) {
+            pulledBefore = cs.pulled;
+            cs.pullCredit = pull.getQuantity();
+        }
+        subscription.dispatchPending();
+
+        final boolean alwaysSignalDone = pull.isAlwaysSignalDone();
+        if (cs.pulled == pulledBefore || alwaysSignalDone) {
+            // a timeout of -1 is a receiveNoWait
+            if (pull.getTimeout() == -1) {
+                endPull(cs, pulledBefore, alwaysSignalDone);
+            } else if (pull.getTimeout() > 0) {
+                subscription.scheduler.executeAfterDelay(
+                        () -> endPull(cs, pulledBefore, alwaysSignalDone), pull.getTimeout());
+            }
+        }
+    }
+
+    private void endPull(ConsumerState cs, long pulledBefore, boolean alwaysSignalDone) {
+        synchronized (subscription.pendingLock) {
+            if (!consumers.contains(cs) || (cs.pulled != pulledBefore && !alwaysSignalDone)) {
+                return;
+            }
+            cs.pullCredit = 0;
+            MessageDispatch md = new MessageDispatch();
+            md.setConsumerId(cs.info.getConsumerId());
+            if (cs.info.isDispatchAsync()) {
+                cs.context.getConnection().dispatchAsync(md);
+            } else {
+                cs.context.getConnection().dispatchSync(md);
             }
         }
     }
@@ -262,18 +322,26 @@ final class SharedSubscriptionConsumers {
         final ConnectionContext context;
         final ConsumerInfo info;
         int dispatched;
+        // of a consumer with a prefetch of zero: the messages its pull may
+        // still take, and the messages it has pulled so far
+        int pullCredit;
+        long pulled;
 
         ConsumerState(ConnectionContext context, ConsumerInfo info) {
             this.context = context;
             this.info = info;
         }
 
+        boolean isPull() {
+            return info.getPrefetchSize() == 0;
+        }
+
         boolean isFull() {
-            return info.getPrefetchSize() > 0 && dispatched >= info.getPrefetchSize();
+            return isPull() ? pullCredit == 0 : dispatched >= info.getPrefetchSize();
         }
 
         int countBeforeFull() {
-            return Math.max(0, info.getPrefetchSize() - dispatched);
+            return isPull() ? pullCredit : Math.max(0, info.getPrefetchSize() - dispatched);
         }
     }
 }
