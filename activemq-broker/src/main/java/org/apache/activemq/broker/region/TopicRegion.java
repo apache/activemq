@@ -146,8 +146,7 @@ public class TopicRegion extends AbstractRegion {
                         destinationsLock.readLock().unlock();
                     }
                     super.removeConsumer(context, sub.getConsumerInfo());
-                    super.addConsumer(context, info);
-                    sub = durableSubscriptions.get(key);
+                    return createDurableSubscription(context, info, key);
                 } else {
                     // Reuse the same subscription. Hold the guard through activation so stale
                     // disconnect cleanup cannot overlap the handoff. Take it without destinationsLock:
@@ -182,18 +181,65 @@ public class TopicRegion extends AbstractRegion {
                     }
                 }
             } else {
-                super.addConsumer(context, info);
-                sub = durableSubscriptions.get(key);
-                if (sub == null) {
-                    throw new JMSException("Cannot use the same consumerId: " + info.getConsumerId() +
-                                           " for two different durable subscriptions clientID: " + key.getClientId() +
-                                           " subscriberName: " + key.getSubscriptionName());
-                }
+                return createDurableSubscription(context, info, key);
+            }
+        } else {
+            return super.addConsumer(context, info);
+        }
+    }
+
+    private DurableTopicSubscription createDurableSubscription(ConnectionContext context, ConsumerInfo info,
+            SubscriptionKey key) throws Exception {
+        try {
+            super.addConsumer(context, info);
+            final DurableTopicSubscription sub = durableSubscriptions.get(key);
+            if (sub == null) {
+                throw new JMSException("Cannot use the same consumerId: " + info.getConsumerId() +
+                                       " for two different durable subscriptions clientID: " + key.getClientId() +
+                                       " subscriberName: " + key.getSubscriptionName());
             }
             sub.activate(usageManager, context, info, broker);
             return sub;
-        } else {
-            return super.addConsumer(context, info);
+        } catch (Exception e) {
+            removeFailedDurableSubscription(context, info, key);
+            throw e;
+        }
+    }
+
+    // No remove follows a consumer that was not added. A subscription that
+    // could not be created is removed here, the way an unsubscribe removes it.
+    // The store may be what failed, so a step that fails does not stop the rest.
+    private void removeFailedDurableSubscription(ConnectionContext context, ConsumerInfo info, SubscriptionKey key) {
+        final DurableTopicSubscription sub = durableSubscriptions.get(key);
+        if (sub == null || sub.getConsumerInfo() != info) {
+            return;
+        }
+        durableSubscriptions.remove(key, sub);
+        destinationsLock.readLock().lock();
+        try {
+            for (Destination dest : destinations.values()) {
+                try {
+                    if (dest instanceof Topic) {
+                        ((Topic) dest).deleteSubscription(context, key);
+                    } else if (dest instanceof DestinationFilter) {
+                        ((DestinationFilter) dest).deleteSubscription(context, key);
+                    }
+                } catch (Exception e) {
+                    LOG.warn("Failed to delete durable subscription {} that could not be created from {}",
+                            key, dest.getActiveMQDestination(), e);
+                }
+            }
+        } finally {
+            destinationsLock.readLock().unlock();
+        }
+        try {
+            if (subscriptions.get(info.getConsumerId()) == sub) {
+                super.removeConsumer(context, info);
+            } else {
+                destroySubscription(sub);
+            }
+        } catch (Exception e) {
+            LOG.warn("Failed to remove durable subscription {} that could not be created", key, e);
         }
     }
 
