@@ -17,12 +17,15 @@
 package org.apache.activemq.store.kahadb;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -32,6 +35,8 @@ import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.command.ActiveMQTopic;
 import org.apache.activemq.command.SubscriptionInfo;
 import org.apache.activemq.store.TopicMessageStore;
+import org.apache.activemq.store.kahadb.data.KahaSubscriptionCommand;
+import org.apache.activemq.store.kahadb.disk.journal.Location;
 import org.apache.activemq.util.Wait;
 import org.junit.Rule;
 import org.junit.Test;
@@ -45,27 +50,53 @@ public class SubscriptionLifecycleConcurrencyTest {
     private final ActiveMQTopic topic = new ActiveMQTopic("subscription.lifecycle");
 
     @Test(timeout = 30000)
+    public void testRepeatedDeletionDoesNotRecreateTopic() throws Exception {
+        KahaDBStore store = new KahaDBStore();
+        store.setDirectory(temporaryFolder.newFolder("empty-topic"));
+        store.setBrokerService(new BrokerService());
+        store.start();
+        try {
+            TopicMessageStore topicStore = store.createTopicMessageStore(topic);
+            topicStore.addSubscription(subscription("client", "subscription"), false);
+            topicStore.deleteSubscription("client", "subscription");
+            assertFalse(store.getDestinations().contains(topic));
+
+            topicStore.deleteSubscription("client", "subscription");
+            assertFalse("Deleting a missing subscription must not recreate its topic",
+                    store.getDestinations().contains(topic));
+        } finally {
+            store.stop();
+        }
+    }
+
+    @Test(timeout = 30000)
     public void testPersistentReplacementSurvivesConcurrentDeletionAndRecovery() throws Exception {
         File directory = temporaryFolder.newFolder("persistent");
-        KahaDBStore store = new KahaDBStore();
+        LookupGate gate = new LookupGate();
+        KahaDBStore store = new KahaDBStore() {
+            @Override
+            Location store(JournalCommand<?> command, boolean sync, IndexAware before, Runnable after)
+                    throws IOException {
+                if (command instanceof KahaSubscriptionCommand subscription && !subscription.hasSubscriptionInfo()) {
+                    gate.pauseOnce();
+                }
+                return super.store(command, sync, before, after);
+            }
+        };
         store.setDirectory(directory);
         store.setBrokerService(new BrokerService());
         store.setCheckpointInterval(0);
         store.setCleanupInterval(0);
         store.start();
         try {
-            LookupGate gate = new LookupGate();
-            TopicMessageStore topicStore = store.new KahaDBTopicMessageStore(topic) {
-                @Override
-                public SubscriptionInfo lookupSubscription(String clientId, String subscriptionName) throws IOException {
-                    SubscriptionInfo info = super.lookupSubscription(clientId, subscriptionName);
-                    gate.pauseOnce();
-                    return info;
-                }
-            };
-            replaceDuringDeletion(topicStore, gate, () -> {
+            TopicMessageStore original = store.createTopicMessageStore(topic);
+            original.addSubscription(subscription("initial", "subscription"), false);
+            // Deleting the last subscription evicts the cached store, but existing callers retain it.
+            original.deleteSubscription("initial", "subscription");
+            TopicMessageStore replacement = store.createTopicMessageStore(topic);
+            replaceDuringDeletion(original, replacement, gate, () -> {
                 store.checkpoint(false);
-                unrelatedLifecycleCompletes(topicStore);
+                unrelatedLifecycleCompletes(replacement);
             });
         } finally {
             store.stop();
@@ -100,7 +131,7 @@ public class SubscriptionLifecycleConcurrencyTest {
                     return info;
                 }
             };
-            replaceDuringDeletion(topicStore, gate, null);
+            replaceDuringDeletion(topicStore, topicStore, gate, null);
         } finally {
             store.stop();
         }
@@ -127,16 +158,16 @@ public class SubscriptionLifecycleConcurrencyTest {
         }
     }
 
-    private void replaceDuringDeletion(TopicMessageStore topicStore, LookupGate gate,
-                                       CheckedAction whilePaused) throws Exception {
-        topicStore.addSubscription(subscription("alpha", "beta:gamma"), false);
+    private void replaceDuringDeletion(TopicMessageStore deleteStore, TopicMessageStore addStore,
+                                       LookupGate gate, CheckedAction whilePaused) throws Exception {
+        deleteStore.addSubscription(subscription("alpha", "beta:gamma"), false);
         gate.armed.set(true);
         FutureTask<Void> deletion = new FutureTask<>(() -> {
-            topicStore.deleteSubscription("alpha", "beta:gamma");
+            deleteStore.deleteSubscription("alpha", "beta:gamma");
             return null;
         });
         FutureTask<Void> addition = new FutureTask<>(() -> {
-            topicStore.addSubscription(subscription("alpha:beta", "gamma"), false);
+            addStore.addSubscription(subscription("alpha:beta", "gamma"), false);
             return null;
         });
         Thread deleteThread = new Thread(deletion, "subscription-deletion");
@@ -151,12 +182,16 @@ public class SubscriptionLifecycleConcurrencyTest {
             addThread.start();
             // Let addition either reach the lifecycle lock or complete on the unfixed path.
             // Releasing deletion earlier would make the regression depend on thread scheduling.
-            assertTrue("Addition must attempt its update", Wait.waitFor(
-                () -> addThread.getState() == Thread.State.BLOCKED || addition.isDone(), 5000, 10));
+            var threads = ManagementFactory.getThreadMXBean();
+            assertTrue("Addition must attempt its update", Wait.waitFor(() -> {
+                ThreadInfo info = threads.getThreadInfo(addThread.getId());
+                return addition.isDone() || (info != null && info.getThreadState() == Thread.State.BLOCKED
+                        && info.getLockOwnerId() == deleteThread.getId());
+            }, 5000, 10));
             gate.resume.countDown();
             deletion.get(5, TimeUnit.SECONDS);
             addition.get(5, TimeUnit.SECONDS);
-            assertReplacement(topicStore);
+            assertReplacement(addStore);
         } finally {
             gate.resume.countDown();
             deleteThread.interrupt();
