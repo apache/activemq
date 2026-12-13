@@ -315,16 +315,16 @@ public class TopicRegion extends AbstractRegion {
         final SubscriptionKey sharedKey = consumerToSharedKey.remove(info.getConsumerId());
         if (sharedKey == null) {
             doRemoveConsumer(context, info);
-            return;
-        }
-        synchronized (sharedSubscriptionLock(sharedKey.getSubscriptionName())) {
-            if (info.isDurable()) {
-                removeSharedDurableConsumer(context, info, sharedKey);
-            } else {
-                removeSharedNonDurableConsumer(context, info, sharedKey);
+        } else {
+            synchronized (sharedSubscriptionLock(sharedKey.getSubscriptionName())) {
+                if (info.isDurable()) {
+                    removeSharedDurableConsumer(context, info, sharedKey);
+                } else {
+                    removeSharedNonDurableConsumer(context, info, sharedKey);
+                }
             }
         }
-        // the consumer that created the subscription was added with a guard
+        // the consumer that created a durable or a shared subscription was added with a guard
         synchronized (consumerChangeMutexMap) {
             consumerChangeMutexMap.remove(info.getConsumerId());
         }
