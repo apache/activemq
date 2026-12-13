@@ -338,8 +338,22 @@ public abstract class AbstractRegion implements Region {
     }
 
     @Override
-    @SuppressWarnings("unchecked")
     public Subscription addConsumer(ConnectionContext context, ConsumerInfo info) throws Exception {
+        try {
+            return addGuardedConsumer(context, info);
+        } catch (Exception e) {
+            // no remove follows a consumer that was not added
+            if (!subscriptions.containsKey(info.getConsumerId())) {
+                synchronized (consumerChangeMutexMap) {
+                    consumerChangeMutexMap.remove(info.getConsumerId());
+                }
+            }
+            throw e;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Subscription addGuardedConsumer(ConnectionContext context, ConsumerInfo info) throws Exception {
         LOG.debug("{} adding consumer: {} for destination: {}",
                 broker.getBrokerName(), info.getConsumerId(), info.getDestination());
         ActiveMQDestination destination = info.getDestination();
