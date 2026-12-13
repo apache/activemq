@@ -178,14 +178,25 @@ public class TopicRegion extends AbstractRegion {
         }
         if (existing != null) {
             validateSharedSubscriptionMatch(info, existing.getConsumerInfo());
-            existing.addConsumer(context, info);
-            subscriptions.put(info.getConsumerId(), existing);
-            consumerToSharedKey.put(info.getConsumerId(), joinKey);
-            if (!existing.isActive()) {
-                synchronized (existing.lifecycleLock) {
-                    existing.activate(usageManager, context, info, broker);
+            try {
+                existing.addConsumer(context, info);
+                subscriptions.put(info.getConsumerId(), existing);
+                consumerToSharedKey.put(info.getConsumerId(), joinKey);
+                if (!existing.isActive()) {
+                    synchronized (existing.lifecycleLock) {
+                        existing.activate(usageManager, context, info, broker);
+                    }
+                    onSharedDurableReactivated(context, existing);
                 }
-                onSharedDurableReactivated(context, existing);
+            } catch (Exception e) {
+                // no remove follows a consumer that was not added
+                consumerToSharedKey.remove(info.getConsumerId());
+                try {
+                    removeSharedDurableConsumer(context, info, joinKey);
+                } catch (Exception removeFailure) {
+                    e.addSuppressed(removeFailure);
+                }
+                throw e;
             }
             LOG.debug("Consumer {} joined shared durable subscription '{}'", info.getConsumerId(), joinKey);
             return existing;
@@ -211,7 +222,18 @@ public class TopicRegion extends AbstractRegion {
             return existing;
         }
 
-        Subscription sub = doAddConsumer(context, info);
+        final Subscription sub;
+        try {
+            sub = doAddConsumer(context, info);
+        } catch (Exception e) {
+            // a subscription that could not be created is not left for the next consumer to join
+            final SharedTopicSubscription created = sharedNonDurableSubs.remove(sharedKey);
+            if (created != null) {
+                onSharedNonDurableDestroyed(created);
+                created.destroy();
+            }
+            throw e;
+        }
         consumerToSharedKey.put(info.getConsumerId(), sharedKey);
         return sub;
     }
@@ -329,6 +351,7 @@ public class TopicRegion extends AbstractRegion {
             return;
         }
         durableSubscriptions.remove(key, sub);
+        sharedDurableSubs.values().removeIf(shared -> shared == sub);
         destinationsLock.readLock().lock();
         try {
             for (Destination dest : destinations.values()) {
