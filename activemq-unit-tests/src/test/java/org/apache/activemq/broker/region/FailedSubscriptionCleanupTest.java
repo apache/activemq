@@ -119,6 +119,7 @@ public class FailedSubscriptionCleanupTest {
         assertEquals(0, brokerService.getDestination(dest)
                 .getDestinationStatistics().getConsumers().getCount());
         assertTrue(region.getSubscriptions().isEmpty());
+        assertEquals(0, guardCount(region));
     }
 
     // check cleanup for failure for multiple matching dests
@@ -136,6 +137,14 @@ public class FailedSubscriptionCleanupTest {
                 .getDestinationStatistics().getConsumers().getCount());
         assertEquals(0, brokerService.getDestination(parentDest)
                 .getDestinationStatistics().getConsumers().getCount());
+        assertEquals(0, guardCount(region));
+    }
+
+    private static int guardCount(AbstractRegion region) {
+        final var guards = region.consumerChangeMutexMap;
+        synchronized (guards) {
+            return guards.size();
+        }
     }
 
 }
