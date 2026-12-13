@@ -3024,9 +3024,10 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
     }
 
     private boolean isSequenceReferenced(final Transaction tx, final StoredDestination sd, final Long sequenceId) throws IOException {
-        for(String subscriptionKey : sd.subscriptionCache) {
-            SequenceSet sequence = sd.ackPositions.get(tx, subscriptionKey);
-            if (sequence != null && sequence.contains(sequenceId)) {
+        for (Iterator<Entry<String, SequenceSet>> it = sd.ackPositions.iterator(tx); it.hasNext();) {
+            Entry<String, SequenceSet> entry = it.next();
+            SequenceSet sequence = entry.getValue();
+            if (sequence != null && sd.subscriptionCache.contains(entry.getKey()) && sequence.contains(sequenceId)) {
                 return true;
             }
         }
