@@ -178,7 +178,13 @@ public class Topic extends BaseDestination implements Task {
         } else {
             DurableTopicSubscription dsub = (DurableTopicSubscription) sub;
             super.addSubscription(context, sub);
-            sub.add(context, this);
+            try {
+                sub.add(context, this);
+            } catch (Exception e) {
+                // it was counted as a consumer of this topic
+                super.removeSubscription(context, sub, 0);
+                throw e;
+            }
             if(dsub.isActive()) {
                 synchronized (consumers) {
                     boolean hasSubscription = false;
