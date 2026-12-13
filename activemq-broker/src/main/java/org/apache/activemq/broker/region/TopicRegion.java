@@ -219,6 +219,10 @@ public class TopicRegion extends AbstractRegion {
                     }
                 }
             }
+            // the consumer that created the subscription was added with a guard
+            synchronized (consumerChangeMutexMap) {
+                consumerChangeMutexMap.remove(info.getConsumerId());
+            }
         } else {
             super.removeConsumer(context, info);
         }
