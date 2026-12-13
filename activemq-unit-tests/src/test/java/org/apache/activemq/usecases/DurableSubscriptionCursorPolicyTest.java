@@ -28,10 +28,12 @@ import jakarta.jms.Session;
 
 import org.apache.activemq.ActiveMQConnectionFactory;
 import org.apache.activemq.broker.BrokerService;
+import org.apache.activemq.broker.region.policy.FilePendingDurableSubscriberMessageStoragePolicy;
 import org.apache.activemq.broker.region.policy.PendingDurableSubscriberMessageStoragePolicy;
 import org.apache.activemq.broker.region.policy.PolicyEntry;
 import org.apache.activemq.broker.region.policy.PolicyMap;
 import org.apache.activemq.broker.region.policy.StorePendingDurableSubscriberMessageStoragePolicy;
+import org.apache.activemq.broker.region.policy.VMPendingDurableSubscriberMessageStoragePolicy;
 import org.apache.activemq.command.ActiveMQTopic;
 import org.junit.After;
 import org.junit.Before;
@@ -53,7 +55,11 @@ public class DurableSubscriptionCursorPolicyTest {
     public static Collection<Object[]> parameters() {
         return Arrays.asList(new Object[][]{
             {"storeCursor", new StorePendingDurableSubscriberMessageStoragePolicy(), Boolean.FALSE},
-            {"storeCursor", new StorePendingDurableSubscriberMessageStoragePolicy(), Boolean.TRUE}});
+            {"vmCursor", new VMPendingDurableSubscriberMessageStoragePolicy(), Boolean.FALSE},
+            {"fileCursor", new FilePendingDurableSubscriberMessageStoragePolicy(), Boolean.FALSE},
+            {"storeCursor", new StorePendingDurableSubscriberMessageStoragePolicy(), Boolean.TRUE},
+            {"vmCursor", new VMPendingDurableSubscriberMessageStoragePolicy(), Boolean.TRUE},
+            {"fileCursor", new FilePendingDurableSubscriberMessageStoragePolicy(), Boolean.TRUE}});
     }
 
     private final PendingDurableSubscriberMessageStoragePolicy cursorPolicy;

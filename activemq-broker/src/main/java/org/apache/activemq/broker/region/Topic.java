@@ -346,7 +346,7 @@ public class Topic extends BaseDestination implements Task {
                         try {
                             msgContext.setMessageReference(message);
                             if (subscription.matches(message, msgContext)) {
-                                subscription.add(message);
+                                subscription.addFromStore(message);
                             }
                         } catch (IOException e) {
                             LOG.error("Failed to recover this message {}", message, e);

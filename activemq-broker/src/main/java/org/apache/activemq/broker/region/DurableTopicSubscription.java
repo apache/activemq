@@ -299,6 +299,15 @@ public class DurableTopicSubscription extends PrefetchSubscription implements Us
         super.add(node);
     }
 
+    /**
+     * Takes a message that a topic recovered from the store for this
+     * subscription. The topic does that while it activates the subscription,
+     * which is before the subscription counts as active.
+     */
+    void addFromStore(MessageReference node) throws Exception {
+        super.add(node);
+    }
+
     @Override
     public void dispatchPending() throws IOException {
         if (isActive()) {
