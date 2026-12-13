@@ -17,6 +17,7 @@
 package org.apache.activemq.broker.region;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -30,7 +31,11 @@ import jakarta.jms.Session;
 
 import org.apache.activemq.ActiveMQConnectionFactory;
 import org.apache.activemq.broker.BrokerService;
+import org.apache.activemq.broker.region.policy.PolicyEntry;
+import org.apache.activemq.broker.region.policy.PolicyMap;
+import org.apache.activemq.broker.region.policy.StorePendingDurableSubscriberMessageStoragePolicy;
 import org.apache.activemq.command.ActiveMQTopic;
+import org.apache.activemq.util.SubscriptionKey;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -70,6 +75,11 @@ public class DurableSubscriptionFailedAttachTest {
         brokerService.setPersistent(false);
         brokerService.setPersistenceAdapter(store);
         brokerService.setKeepDurableSubsActive(keepDurableSubsActive);
+        if (keepDurableSubsActive) {
+            // a subscription that is kept active has its messages in memory, without
+            // the cursor cache it reads them from the store when a consumer attaches
+            brokerService.setDestinationPolicy(withoutCursorCache());
+        }
         brokerService.setUseJmx(false);
         brokerService.setAdvisorySupport(false);
         brokerService.start();
@@ -110,6 +120,29 @@ public class DurableSubscriptionFailedAttachTest {
 
         unsubscribe();
         assertNoSubscriptionLeft();
+    }
+
+    @Test(timeout = 60000)
+    public void testFailedReattachLeavesSubscriptionInactive() throws Exception {
+        attach(0);
+        publish(3);
+        failAttach(FailingTopicStoreAdapter.RECOVER_NEXT_MESSAGES);
+
+        assertFalse(topicRegion.getDurableSubscriptions()
+                .get(new SubscriptionKey(CLIENT_ID, SUBSCRIPTION)).isActive());
+        assertEquals(3, attach(3));
+        unsubscribe();
+        assertTrue(topicRegion.getDurableSubscriptions().isEmpty());
+    }
+
+    private PolicyMap withoutCursorCache() {
+        var cursor = new StorePendingDurableSubscriberMessageStoragePolicy();
+        cursor.setUseCache(false);
+        var entry = new PolicyEntry();
+        entry.setPendingDurableSubscriberPolicy(cursor);
+        var policies = new PolicyMap();
+        policies.setDefaultEntry(entry);
+        return policies;
     }
 
     private void assertNoSubscriptionLeft() throws Exception {

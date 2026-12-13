@@ -176,7 +176,17 @@ public class TopicRegion extends AbstractRegion {
                             sub.setSelector(sub.getSelector());
                         }
                         subscriptions.put(info.getConsumerId(), sub);
-                        sub.activate(usageManager, context, info, broker);
+                        try {
+                            sub.activate(usageManager, context, info, broker);
+                        } catch (Exception e) {
+                            // no remove follows a consumer that was not added
+                            try {
+                                sub.deactivate(keepDurableSubsActive, info.getLastDeliveredSequenceId());
+                            } catch (Exception deactivateFailure) {
+                                e.addSuppressed(deactivateFailure);
+                            }
+                            throw e;
+                        }
                         return sub;
                     }
                 }
