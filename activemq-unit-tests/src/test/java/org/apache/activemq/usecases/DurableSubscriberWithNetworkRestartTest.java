@@ -102,7 +102,7 @@ public class DurableSubscriberWithNetworkRestartTest extends JmsMultipleBrokersT
         for (int i=0;i<2;i++) {
             brokers.get(SPOKE).broker.stop();
             sleep(1000);
-            createBroker(new URI("broker:(tcp://localhost:61616)/" + SPOKE + options));
+            createBroker(new URI("broker:(tcp://localhost:0)/" + SPOKE + options));
             bridge(SPOKE, HUB);
             brokers.get(SPOKE).broker.start();
             LOG.info("restarted spoke..:" + i);
@@ -199,8 +199,8 @@ public class DurableSubscriberWithNetworkRestartTest extends JmsMultipleBrokersT
 
     private void createBrokers(boolean del) throws Exception {
         final String options = "?persistent=true&useJmx=true&deleteAllMessagesOnStartup=" + del;
-        createBroker(new URI("broker:(tcp://localhost:61617)/" + HUB + options));
-        createBroker(new URI("broker:(tcp://localhost:61616)/" + SPOKE + options));
+        createBroker(new URI("broker:(tcp://localhost:0)/" + HUB + options));
+        createBroker(new URI("broker:(tcp://localhost:0)/" + SPOKE + options));
     }
 
     protected void configureBroker(BrokerService broker) {
