@@ -77,7 +77,7 @@
     <jakarta-servlet-jsp-api-version>4.0.0</jakarta-servlet-jsp-api-version>
     <jakarta-el-api-version>6.0.1</jakarta-el-api-version>
     <asm-version>9.11.1</asm-version>
-    <jaxb-version>4.0.9</jaxb-version>
+    <jaxb-version>4.0.10</jaxb-version>
     <jetty-version>12.1.16</jetty-version>
     <jetty-version-range>[12,13)</jetty-version-range>
     <jmdns-version>3.6.5</jmdns-version>
