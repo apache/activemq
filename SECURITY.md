@@ -75,6 +75,20 @@ Users are expected to secure their environments
 
 15. Recommend enabling IP allow/deny lists on all transport connectors. (v6.4.0 and higher)
 
+### Revoking destination read access
+
+A runtime change that removes destination read permission applies to new
+consumers, including those created on connections that are already open. It
+does not re-authorize existing consumers or close their connections. Those
+consumers may continue to receive newly published messages.
+
+To stop delivery to affected consumers, administrators are expected to close
+all connections carrying those consumers after the updated ACL takes effect.
+Closing a shared or pooled connection can interrupt other sessions on that
+connection. Administrators decide when to close connections based on their
+revocation requirements; allowing existing sessions to drain does not revoke
+read access immediately.
+
 ### Multicast discovery and HTTP transports
 
 Multicast discovery and plain HTTP (`http://`) transports are not secure protocols.
@@ -186,6 +200,11 @@ Some of the most common reported examples:
 6. Attacks that depend on exposing multicast discovery or plain HTTP transports
    to untrusted network participants. See [Multicast discovery and HTTP transports](#multicast-discovery-and-http-transports)
    for the trust requirements and limits of this exclusion.
+
+7. Continued delivery to an already-authorized consumer left connected after
+   a runtime read ACL change is not an authorization bypass. See
+   [Revoking destination read access](#revoking-destination-read-access). This
+   does not exclude a bypass of the updated ACL when creating a new consumer.
 
 Enabling a supported connector or feature is not itself a reason to exclude a
 report.
