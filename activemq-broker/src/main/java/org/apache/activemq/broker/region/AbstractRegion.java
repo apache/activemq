@@ -236,27 +236,41 @@ public abstract class AbstractRegion implements Region {
     }
 
     protected List<Subscription> addSubscriptionsForDestination(ConnectionContext context, Destination dest) throws Exception {
+        return addSubscriptionsForDestination(context, dest, null);
+    }
+
+    List<Subscription> addSubscriptionsForDestination(ConnectionContext context, Destination dest,
+            Set<Subscription> deniedDurables) throws Exception {
         List<Subscription> rc = new ArrayList<Subscription>();
-        // Add all consumers that are interested in the destination.
+        // Destination creation is authorized separately from subscriber read access.
         for (Iterator<Subscription> iter = subscriptions.values().iterator(); iter.hasNext();) {
             Subscription sub = iter.next();
             if (sub.matches(dest.getActiveMQDestination())) {
-                try {
-                    ConnectionContext originalContext = sub.getContext() != null ? sub.getContext() : context;
-                    dest.addSubscription(originalContext, sub);
+                ConnectionContext originalContext = sub.getContext() != null ? sub.getContext() : context;
+                if (tryAddSubscription(originalContext, dest, sub)) {
                     rc.add(sub);
-                } catch (SecurityException e) {
-                    if (sub.isWildcard()) {
-                        LOG.debug("Subscription denied for {} to destination {}: {}",
-                                sub, dest.getActiveMQDestination(), e.getMessage());
-                    } else {
-                        throw e;
-                    }
+                } else if (deniedDurables != null && sub instanceof DurableTopicSubscription) {
+                    deniedDurables.add(sub);
                 }
             }
         }
         return rc;
+    }
 
+    static boolean tryAddSubscription(ConnectionContext context, Destination dest, Subscription sub) throws Exception {
+        try {
+            dest.addSubscription(context, sub);
+            return true;
+        } catch (SecurityException e) {
+            if (sub.isWildcard()) {
+                LOG.debug("Subscription denied for {} to destination {}: {}",
+                        sub, dest.getActiveMQDestination(), e.getMessage());
+            } else {
+                LOG.warn("Skipping subscription {} on {}: {}",
+                        sub, dest.getActiveMQDestination(), e.getMessage());
+            }
+            return false;
+        }
     }
 
     @Override
