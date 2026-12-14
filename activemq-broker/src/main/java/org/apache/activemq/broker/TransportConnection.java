@@ -18,6 +18,7 @@ package org.apache.activemq.broker;
 
 import java.io.EOFException;
 import java.io.IOException;
+import java.net.Socket;
 import java.net.SocketException;
 import java.util.Collection;
 import java.util.HashMap;
@@ -98,6 +99,7 @@ import org.apache.activemq.transport.ResponseCorrelator;
 import org.apache.activemq.transport.TransmitCallback;
 import org.apache.activemq.transport.Transport;
 import org.apache.activemq.transport.TransportDisposedIOException;
+import org.apache.activemq.transport.tcp.SslTransport;
 import org.apache.activemq.util.ExceptionUtils;
 import org.apache.activemq.ActiveMQMessageFormatException;
 import org.apache.activemq.util.IntrospectionSupport;
@@ -1217,9 +1219,21 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
     }
 
     public void stopAsync() {
-        // If we're in the middle of starting then go no further... for now.
+        // Defer connection cleanup until startup has finished.
         if (status.compareAndSet(STARTING, PENDING_STOP)) {
-            LOG.debug("stopAsync() called in the middle of start(). Delaying till start completes..");
+            // Blocking SSL negotiates on the startup thread. Close just the socket so
+            // a pending handshake cannot prevent startup from reaching its cleanup.
+            SslTransport sslTransport = transport.narrow(SslTransport.class);
+            if (sslTransport != null) {
+                Socket socket = sslTransport.narrow(Socket.class);
+                if (socket != null) {
+                    try {
+                        socket.close();
+                    } catch (IOException e) {
+                        LOG.debug("Could not close SSL socket during connection startup", e);
+                    }
+                }
+            }
             return;
         }
         if (stopping.compareAndSet(false, true)) {
