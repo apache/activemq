@@ -51,6 +51,7 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLEngineResult;
 import javax.net.ssl.SSLEngineResult.HandshakeStatus;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLServerSocketFactory;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
@@ -116,7 +117,7 @@ public abstract class SslTransportHandshakeFailureTestSupport {
     }
 
     @Test(timeout = 5000)
-    public void testSuccessfulHandshakeDeliversProtocolCommand() throws Exception {
+    public void testSuccessfulHandshakeDeliversProtocolCommandWithoutRenegotiation() throws Exception {
         try (Fixture fixture = new Fixture(null)) {
             fixture.start();
             Object command = fixture.commands.poll(2, TimeUnit.SECONDS);
@@ -234,6 +235,9 @@ public abstract class SslTransportHandshakeFailureTestSupport {
                 when(sslSocket.getInputStream()).thenReturn(input);
                 when(sslSocket.getOutputStream()).thenReturn(new ByteArrayOutputStream());
                 doAnswer(invocation -> {
+                    if (handshakeComplete.get()) {
+                        throw new SSLException("Peer does not allow TLS renegotiation");
+                    }
                     handshake();
                     return null;
                 }).when(sslSocket).startHandshake();
