@@ -125,9 +125,18 @@ public class KahaDBStore extends MessageDatabase implements PersistenceAdapter, 
     private final KahaDBTransactionStore transactionStore;
     private TransactionIdTransformer transactionIdTransformer;
 
+    // Shared across topic store handles, including after a handle is evicted from storeCache.
+    // Hash the persisted key so colliding identities share a stripe; unrelated keys may share one too.
+    // Acquire before checkpoint/index locks; lookup releases indexLock before the journal append.
+    // Keep the stripe count a power of two for mask-based selection.
+    private final Object[] subscriptionLocks = new Object[64];
+
     public KahaDBStore() {
         this.transactionStore = new KahaDBTransactionStore(this);
         this.transactionIdTransformer = txid -> txid;
+        for (int i = 0; i < subscriptionLocks.length; i++) {
+            subscriptionLocks[i] = new Object();
+        }
     }
 
     @Override
@@ -984,19 +993,12 @@ public class KahaDBStore extends MessageDatabase implements PersistenceAdapter, 
     }
 
     class KahaDBTopicMessageStore extends KahaDBMessageStore implements TopicMessageStore{
-        // Hash the persisted key so colliding identities share a stripe; unrelated keys may share one too.
-        // Acquire before checkpoint/index locks; lookup releases indexLock before the journal append.
-        // Keep the stripe count a power of two for mask-based selection.
-        private final Object[] subscriptionLocks = new Object[64];
         private final AtomicInteger subscriptionCount = new AtomicInteger();
         protected final MessageStoreSubscriptionStatistics messageStoreSubStats =
                 new MessageStoreSubscriptionStatistics(isEnableSubscriptionStatistics());
 
         public KahaDBTopicMessageStore(ActiveMQTopic destination) throws IOException {
             super(destination);
-            for (int i = 0; i < subscriptionLocks.length; i++) {
-                subscriptionLocks[i] = new Object();
-            }
             this.subscriptionCount.set(getAllSubscriptions().length);
             if (isConcurrentStoreAndDispatchTopics()) {
                 asyncTopicMaps.add(asyncTaskMap);
@@ -1004,7 +1006,8 @@ public class KahaDBStore extends MessageDatabase implements PersistenceAdapter, 
         }
 
         private Object subscriptionLock(String subscriptionKey) {
-            int hash = subscriptionKey.hashCode();
+            int destinationHash = 31 * dest.getName().hashCode() + dest.getType().getNumber();
+            int hash = destinationHash ^ subscriptionKey.hashCode();
             return subscriptionLocks[(hash ^ (hash >>> 16)) & (subscriptionLocks.length - 1)];
         }
 
@@ -1100,7 +1103,8 @@ public class KahaDBStore extends MessageDatabase implements PersistenceAdapter, 
             // so we are able to include the clientId and subName as part of the command. Right now
             // the existence of that data is used to signal add/delete
             synchronized (subscriptionLock(subscriptionKey)) {
-                SubscriptionInfo info = lookupSubscription(clientId, subscriptionName);
+                // Do not recreate a missing topic on delete.
+                SubscriptionInfo info = lookupSubscription(subscriptionKey, false);
                 if (info == null) {
                     return;
                 }
@@ -1146,11 +1150,18 @@ public class KahaDBStore extends MessageDatabase implements PersistenceAdapter, 
 
         @Override
         public SubscriptionInfo lookupSubscription(String clientId, String subscriptionName) throws IOException {
-            final String subscriptionKey = subscriptionKey(clientId, subscriptionName);
+            return lookupSubscription(subscriptionKey(clientId, subscriptionName), true);
+        }
+
+        private SubscriptionInfo lookupSubscription(String subscriptionKey, boolean createDestIfNotExist) throws IOException {
             indexLock.lock();
             try {
                 return pageFile.tx().execute(tx -> {
-                    StoredDestination sd = getStoredDestination(dest, tx);
+                    StoredDestination sd = createDestIfNotExist ? getStoredDestination(dest, tx)
+                            : getExistingStoredDestination(dest, tx);
+                    if (sd == null) {
+                        return null;
+                    }
                     KahaSubscriptionCommand command = sd.subscriptions.get(tx, subscriptionKey);
                     if (command == null) {
                         return null;
