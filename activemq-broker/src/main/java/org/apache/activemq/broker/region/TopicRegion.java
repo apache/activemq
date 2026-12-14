@@ -254,8 +254,10 @@ public class TopicRegion extends AbstractRegion {
 
     @Override
     protected List<Subscription> addSubscriptionsForDestination(ConnectionContext context, Destination dest) throws Exception {
-        List<Subscription> rc = super.addSubscriptionsForDestination(context, dest);
-        Set<Subscription> dupChecker = new HashSet<Subscription>(rc);
+        // Do not retry durables that the first pass already accepted or denied.
+        Set<Subscription> checked = new HashSet<>();
+        List<Subscription> rc = super.addSubscriptionsForDestination(context, dest, checked);
+        checked.addAll(rc);
 
         TopicMessageStore store = (TopicMessageStore)dest.getMessageStore();
         // Eagerly recover the durable subscriptions
@@ -280,30 +282,28 @@ public class TopicRegion extends AbstractRegion {
                     sub.setOfflineTimestamp(System.currentTimeMillis());
                 }
 
-                if (dupChecker.contains(sub)) {
-                    continue;
+                if (checked.add(sub)) {
+                    addDurableSubscriptionForDestination(context, dest, sub, rc);
                 }
-
-                dupChecker.add(sub);
-                rc.add(sub);
-                dest.addSubscription(context, sub);
             }
 
-            // Now perhaps there other durable subscriptions (via wild card)
-            // that would match this destination..
+            // Check remaining durable matches not resolved by the earlier passes.
             for (DurableTopicSubscription sub : durableSubscriptions.values()) {
-                // Skip over subscriptions that we already added..
-                if (dupChecker.contains(sub)) {
-                    continue;
-                }
-
-                if (sub.matches(dest.getActiveMQDestination())) {
-                    rc.add(sub);
-                    dest.addSubscription(context, sub);
+                if (!checked.contains(sub) && sub.matches(dest.getActiveMQDestination())) {
+                    addDurableSubscriptionForDestination(context, dest, sub, rc);
                 }
             }
         }
         return rc;
+    }
+
+    private void addDurableSubscriptionForDestination(ConnectionContext context, Destination dest,
+            DurableTopicSubscription sub, List<Subscription> added) throws Exception {
+        // Newly registered durables have a subscriber context before activation.
+        boolean live = sub.isActive() || sub.getOfflineTimestamp() == -1;
+        if (tryAddSubscription(live ? sub.getContext() : context, dest, sub)) {
+            added.add(sub);
+        }
     }
 
     public ConsumerInfo createInactiveConsumerInfo(SubscriptionInfo info) {
