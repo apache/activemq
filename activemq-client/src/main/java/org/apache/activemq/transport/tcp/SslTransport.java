@@ -77,7 +77,7 @@ public class SslTransport extends TcpTransport implements TimeStampStream {
 
     /**
      * Prepares the socket and completes the initial TLS handshake on the startup
-     * thread for both outgoing and accepted connections.
+     * thread unless Auto protocol detection has already read application data.
      *
      * <p>{@link TcpTransport#doStart()} starts the command reader only after this
      * method succeeds, rather than letting the first read or a write on another
@@ -98,15 +98,19 @@ public class SslTransport extends TcpTransport implements TimeStampStream {
         boolean success = false;
         try {
             super.connect();
-            // AMQ-9569: an explicit handshake bypasses TcpBufferedOutputStream, leaving its
-            // write timestamp idle while JSSE waits for the peer. Report this interval so
-            // WriteTimeoutFilter can enforce soWriteTimeout. Start after TCP connection
-            // establishment so connectionTimeout remains responsible for that phase.
-            handshakeStart = System.currentTimeMillis();
-            try {
-                ((SSLSocket) socket).startHandshake();
-            } finally {
-                handshakeStart = -1;
+            // Prefetched application bytes mean Auto detection already completed TLS.
+            // Calling startHandshake again would initiate another TLS exchange.
+            if (initBuffer == null || initBuffer.readSize == 0) {
+                // AMQ-9569: an explicit handshake bypasses TcpBufferedOutputStream, leaving its
+                // write timestamp idle while JSSE waits for the peer. Report this interval so
+                // WriteTimeoutFilter can enforce soWriteTimeout. Start after TCP connection
+                // establishment so connectionTimeout remains responsible for that phase.
+                handshakeStart = System.currentTimeMillis();
+                try {
+                    ((SSLSocket) socket).startHandshake();
+                } finally {
+                    handshakeStart = -1;
+                }
             }
             success = true;
         } finally {
