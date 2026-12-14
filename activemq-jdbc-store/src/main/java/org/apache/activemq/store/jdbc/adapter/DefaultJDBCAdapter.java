@@ -39,6 +39,7 @@ import org.apache.activemq.store.jdbc.JDBCAdapter;
 import org.apache.activemq.store.jdbc.JDBCMessageIdScanListener;
 import org.apache.activemq.store.jdbc.JDBCMessageRecoveryListener;
 import org.apache.activemq.store.jdbc.JDBCPersistenceAdapter;
+import org.apache.activemq.store.jdbc.SharedSubscriptionJDBCAdapter;
 import org.apache.activemq.store.jdbc.JdbcMemoryTransactionStore;
 import org.apache.activemq.store.jdbc.Statements;
 import org.apache.activemq.store.jdbc.TransactionContext;
@@ -59,11 +60,13 @@ import org.slf4j.LoggerFactory;
  *
  *
  */
-public class DefaultJDBCAdapter implements JDBCAdapter {
+public class DefaultJDBCAdapter implements JDBCAdapter, SharedSubscriptionJDBCAdapter {
     private static final Logger LOG = LoggerFactory.getLogger(DefaultJDBCAdapter.class);
     public static final int MAX_ROWS = org.apache.activemq.ActiveMQPrefetchPolicy.MAX_PREFETCH_SIZE;
     private static final String FAILURE_MESSAGE = "Failure was: %s Message: %s SQLState: %s Vendor code: %s";
     protected Statements statements;
+    // whether the optional shared subscription column exists; null until checked
+    private volatile Boolean sharedSubscriptionColumnPresent;
     private boolean batchStatements = true;
     //This is deprecated and should be removed in a future release
     protected boolean batchStatments = true;
@@ -83,6 +86,7 @@ public class DefaultJDBCAdapter implements JDBCAdapter {
         // Check to see if the table already exists. If it does, then don't log warnings during startup.
         // Need to run the scripts anyways since they may contain ALTER statements that upgrade a previous version of the table
         boolean messageTableAlreadyExists = messageTableAlreadyExists(transactionContext);
+        sharedSubscriptionColumnPresent = null;
 
         for (String createStatement : this.statements.getCreateSchemaStatements()) {
             // This will fail usually since the tables will be
@@ -141,6 +145,7 @@ public class DefaultJDBCAdapter implements JDBCAdapter {
     @Override
     public void doDropTables(TransactionContext c) throws SQLException, IOException {
         Statement s = null;
+        sharedSubscriptionColumnPresent = null;
         try {
             s = c.getConnection().createStatement();
             String[] dropStatments = this.statements.getDropSchemaStatements();
@@ -736,7 +741,10 @@ public class DefaultJDBCAdapter implements JDBCAdapter {
         PreparedStatement s = null;
         ResultSet rs = null;
         try {
-            s = c.getConnection().prepareStatement(this.statements.getFindDurableSubStatement());
+            final boolean sharedColumn = doCheckSharedSubscriptionColumn(c);
+            s = c.getConnection().prepareStatement(sharedColumn
+                    ? this.statements.getFindDurableSubWithSharedStatement()
+                    : this.statements.getFindDurableSubStatement());
             s.setString(1, destination.getQualifiedName());
             s.setString(2, clientId);
             s.setString(3, subscriptionName);
@@ -751,6 +759,9 @@ public class DefaultJDBCAdapter implements JDBCAdapter {
             subscription.setSelector(rs.getString(1));
             subscription.setSubscribedDestination(ActiveMQDestination.createDestination(rs.getString(2),
                     ActiveMQDestination.QUEUE_TYPE));
+            if (sharedColumn) {
+                readSharedColumn(subscription, rs.getInt(3));
+            }
             return subscription;
         } finally {
             close(rs);
@@ -764,7 +775,10 @@ public class DefaultJDBCAdapter implements JDBCAdapter {
         PreparedStatement s = null;
         ResultSet rs = null;
         try {
-            s = c.getConnection().prepareStatement(this.statements.getFindAllDurableSubsStatement());
+            final boolean sharedColumn = doCheckSharedSubscriptionColumn(c);
+            s = c.getConnection().prepareStatement(sharedColumn
+                    ? this.statements.getFindAllDurableSubsWithSharedStatement()
+                    : this.statements.getFindAllDurableSubsStatement());
             s.setString(1, destination.getQualifiedName());
             rs = s.executeQuery();
             ArrayList<SubscriptionInfo> rc = new ArrayList<SubscriptionInfo>();
@@ -776,11 +790,77 @@ public class DefaultJDBCAdapter implements JDBCAdapter {
                 subscription.setClientId(rs.getString(3));
                 subscription.setSubscribedDestination(ActiveMQDestination.createDestination(rs.getString(4),
                         ActiveMQDestination.QUEUE_TYPE));
+                if (sharedColumn) {
+                    readSharedColumn(subscription, rs.getInt(5));
+                }
                 rc.add(subscription);
             }
             return rc.toArray(new SubscriptionInfo[rc.size()]);
         } finally {
             close(rs);
+            close(s);
+        }
+    }
+
+    /**
+     * The shared subscription column is optional. A database whose tables are
+     * not managed by the broker may not have it, and then the store works as
+     * it did before the column existed.
+     */
+    @Override
+    public boolean doCheckSharedSubscriptionColumn(TransactionContext c) throws SQLException, IOException {
+        Boolean present = sharedSubscriptionColumnPresent;
+        if (present != null) {
+            return present;
+        }
+        // a failed statement can spoil a transaction that is in progress, so only look outside of one
+        if (!c.getConnection().getAutoCommit()) {
+            return false;
+        }
+        Statement s = null;
+        ResultSet rs = null;
+        try {
+            s = c.getConnection().createStatement();
+            rs = s.executeQuery(this.statements.getFindSharedSubscriptionColumnStatement());
+            present = Boolean.TRUE;
+        } catch (SQLException e) {
+            present = Boolean.FALSE;
+            LOG.info("Column {} was not found in {}, so shared durable subscriptions cannot be stored. Add it with: ALTER TABLE {} ADD {} {}",
+                    Statements.SHARED_SUBSCRIPTION_COLUMN, this.statements.getFullAckTableName(),
+                    this.statements.getFullAckTableName(), Statements.SHARED_SUBSCRIPTION_COLUMN,
+                    this.statements.getSequenceDataType());
+            LOG.debug("Shared subscription column check failed", e);
+        } finally {
+            close(rs);
+            closeStatement(s);
+        }
+        sharedSubscriptionColumnPresent = present;
+        return present;
+    }
+
+    private static void readSharedColumn(SubscriptionInfo subscription, int value) {
+        subscription.setShared(value == Statements.SHARED_WITH_CLIENT_ID || value == Statements.SHARED_WITHOUT_CLIENT_ID);
+        subscription.setUserSpecifiedClientId(value == Statements.SHARED_WITH_CLIENT_ID);
+    }
+
+    @Override
+    public void doSetSubscriptionShared(TransactionContext c, ActiveMQDestination destination, String clientId,
+            String subscriptionName, boolean shared, boolean userSpecifiedClientId) throws SQLException, IOException {
+        PreparedStatement s = null;
+        try {
+            s = c.getConnection().prepareStatement(this.statements.getUpdateDurableSubSharedStatement());
+            int value = 0;
+            if (shared) {
+                value = userSpecifiedClientId ? Statements.SHARED_WITH_CLIENT_ID : Statements.SHARED_WITHOUT_CLIENT_ID;
+            }
+            s.setInt(1, value);
+            s.setString(2, destination.getQualifiedName());
+            s.setString(3, clientId);
+            s.setString(4, subscriptionName);
+            if (s.executeUpdate() < 1) {
+                throw new IOException("Could not update durable subscription for: " + clientId);
+            }
+        } finally {
             close(s);
         }
     }

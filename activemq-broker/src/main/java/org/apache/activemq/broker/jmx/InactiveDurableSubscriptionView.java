@@ -22,6 +22,7 @@ import javax.management.openmbean.TabularData;
 
 import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.ConnectionContext;
+import org.apache.activemq.broker.region.SharedDurableTopicSubscription;
 import org.apache.activemq.broker.region.Subscription;
 import org.apache.activemq.command.ConsumerInfo;
 import org.apache.activemq.command.RemoveSubscriptionInfo;
@@ -109,6 +110,11 @@ public class InactiveDurableSubscriptionView extends DurableSubscriptionView imp
     protected ConsumerInfo getConsumerInfo() {
         // when inactive, consumer info is stale
         return null;
+    }
+
+    @Override
+    public boolean isShared() {
+        return subscription instanceof SharedDurableTopicSubscription || subscriptionInfo.isShared();
     }
 
     /**

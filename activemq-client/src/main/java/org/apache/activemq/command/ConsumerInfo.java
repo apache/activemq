@@ -58,6 +58,9 @@ public class ConsumerInfo extends BaseCommand implements TransientInitializer {
     protected transient int currentPrefetchSize;
     // if true, the consumer will not send range
     protected boolean noRangeAcks;
+    protected boolean shared;
+    protected boolean durable;
+    protected boolean userSpecifiedClientId;
     // acks.
 
     protected BooleanExpression additionalPredicate;
@@ -105,6 +108,9 @@ public class ConsumerInfo extends BaseCommand implements TransientInitializer {
         info.priority = priority;
         info.brokerPath = brokerPath;
         info.networkSubscription = networkSubscription;
+        info.shared = shared;
+        info.durable = durable;
+        info.userSpecifiedClientId = userSpecifiedClientId;
         if (networkConsumerIds != null) {
             if (info.networkConsumerIds==null){
                 info.networkConsumerIds=new ArrayList<ConsumerId>();
@@ -113,8 +119,51 @@ public class ConsumerInfo extends BaseCommand implements TransientInitializer {
         }
     }
 
+    /**
+     * A consumer that is not shared is durable when it has a subscription
+     * name, whatever the durable flag says. A shared consumer always has a
+     * subscription name, so it is durable only when the durable flag is set.
+     *
+     * @openwire:property version=13
+     */
     public boolean isDurable() {
+        if (shared) {
+            return durable;
+        }
         return subscriptionName != null;
+    }
+
+    public void setDurable(boolean durable) {
+        this.durable = durable;
+    }
+
+    /**
+     * Whether this consumer joins a Jakarta Messaging shared subscription,
+     * where the consumers of one subscription name share its messages.
+     *
+     * @openwire:property version=13
+     */
+    public boolean isShared() {
+        return shared;
+    }
+
+    public void setShared(boolean shared) {
+        this.shared = shared;
+    }
+
+    /**
+     * Whether the connection's client id was set by the application rather
+     * than generated. A shared subscription only belongs to a client id that
+     * the application chose.
+     *
+     * @openwire:property version=13
+     */
+    public boolean isUserSpecifiedClientId() {
+        return userSpecifiedClientId;
+    }
+
+    public void setUserSpecifiedClientId(boolean userSpecifiedClientId) {
+        this.userSpecifiedClientId = userSpecifiedClientId;
     }
 
     @Override

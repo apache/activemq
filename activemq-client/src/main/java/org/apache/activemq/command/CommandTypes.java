@@ -35,6 +35,9 @@ public interface CommandTypes {
     // What is the first version that BROKER_SUBSCRIPTION_INFO is supported
     byte PROTOCOL_VERSION_DURABLE_SYNC = 12;
 
+    // What is the first version that carries the shared subscription flags
+    byte PROTOCOL_VERSION_SHARED_SUBSCRIPTION = 13;
+
     // A marshaling layer can use this type to specify a null object.
     byte NULL = 0;
 

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    Licensed to the Apache Software Foundation (ASF) under one or more
+    contributor license agreements.  See the NOTICE file distributed with
+    this work for additional information regarding copyright ownership.
+    The ASF licenses this file to You under the Apache License, Version 2.0
+    (the "License"); you may not use this file except in compliance with
+    the License.  You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+-->
+<!--
+    Broker settings that matter for Jakarta Messaging shared topic subscriptions.
+
+    Clients reach shared subscriptions over OpenWire v13, so remote clients set
+    wireFormat.version=13 on their connection URL and on the transport connector.
+-->
+<beans
+  xmlns="http://www.springframework.org/schema/beans"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.springframework.org/schema/beans http://www.springframework.org/schema/beans/spring-beans-2.0.xsd
+  http://activemq.apache.org/schema/core http://activemq.apache.org/schema/core/activemq-core.xsd">
+
+  <!-- storeOpenWireVersion 13 is needed for shared durable subscriptions on a
+       persistent store. topicSubscriptionUpgradeEnabled lets an unshared durable
+       subscription become a shared one. The opposite direction has its own
+       switch, topicSubscriptionDowngradeEnabled, which is left off here. -->
+  <broker xmlns="http://activemq.apache.org/schema/core"
+      brokerName="sharedSubscriptionXBeanBroker"
+      useJmx="false"
+      persistent="false"
+      storeOpenWireVersion="13"
+      topicSubscriptionUpgradeEnabled="true">
+
+    <transportConnectors>
+      <transportConnector uri="tcp://localhost:0" />
+    </transportConnectors>
+
+  </broker>
+
+</beans>

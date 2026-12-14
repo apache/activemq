@@ -24,6 +24,8 @@ import javax.management.ObjectName;
 
 import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.ConnectionContext;
+import org.apache.activemq.broker.region.SharedDurableTopicSubscription;
+import org.apache.activemq.broker.region.SharedTopicSubscription;
 import org.apache.activemq.broker.region.Subscription;
 import org.apache.activemq.command.ActiveMQDestination;
 import org.apache.activemq.command.ActiveMQQueue;
@@ -255,6 +257,23 @@ public class SubscriptionView implements SubscriptionViewMBean {
     public boolean isDurable() {
         ConsumerInfo info = getConsumerInfo();
         return info != null ? info.isDurable() : false;
+    }
+
+    @Override
+    public boolean isShared() {
+        ConsumerInfo info = getConsumerInfo();
+        return info != null ? info.isShared() : false;
+    }
+
+    @Override
+    public int getSharedConsumerCount() {
+        if (subscription instanceof SharedDurableTopicSubscription) {
+            return ((SharedDurableTopicSubscription) subscription).getConsumerCount();
+        }
+        if (subscription instanceof SharedTopicSubscription) {
+            return ((SharedTopicSubscription) subscription).getConsumerCount();
+        }
+        return 0;
     }
 
     /**

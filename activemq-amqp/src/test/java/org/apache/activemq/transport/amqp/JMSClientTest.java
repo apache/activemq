@@ -1293,6 +1293,20 @@ public class JMSClientTest extends JMSClientTestSupport {
         }
     }
 
+    @Test(timeout=30000)
+    public void testSharedSubscriptionOptionsNotApplicable() throws Exception {
+        connection = createConnection();
+        Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        for (String option : new String[] {"consumer.shared=true", "consumer.durable=true", "consumer.userSpecifiedClientId=true"}) {
+            Topic topic = session.createTopic(getDestinationName() + "?" + option);
+            try {
+                session.createConsumer(topic);
+                fail("Should have failed to create consumer with " + option);
+            } catch (JMSException jmsEx) {
+            }
+        }
+    }
+
     protected void receiveMessages(MessageConsumer consumer) throws Exception {
         for (int i = 0; i < 10; i++) {
             Message message = consumer.receive(1000);

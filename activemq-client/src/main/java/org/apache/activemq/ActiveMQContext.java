@@ -97,6 +97,7 @@ public class ActiveMQContext implements JMSContext {
         if(connectionCounter.get() == 0l) {
             throw new JMSRuntimeException("Context already closed");
         }
+        ActiveMQSession.validateSessionMode(sessionMode);
 
         connectionCounter.incrementAndGet();
         return new ActiveMQContext(activemqConnection, sessionMode, connectionCounter);
@@ -447,7 +448,15 @@ public class ActiveMQContext implements JMSContext {
         if (topic == null) {
             throw new InvalidDestinationRuntimeException("Topic cannot be null");
         }
-        throw new UnsupportedOperationException("createSharedDurableConsumer(topic, name) is not supported");
+        activemqConnection.checkSharedSubscriptionSupport();
+        try {
+            if(getAutoStart()) {
+                start();
+            }
+            return new ActiveMQConsumer(this, activemqSession.createSharedDurableConsumer(topic, name));
+        } catch (JMSException e) {
+            throw JMSExceptionSupport.convertToJMSRuntimeException(e);
+        }
     }
 
     @Override
@@ -456,7 +465,15 @@ public class ActiveMQContext implements JMSContext {
         if (topic == null) {
             throw new InvalidDestinationRuntimeException("Topic cannot be null");
         }
-        throw new UnsupportedOperationException("createSharedDurableConsumer(topic, name, messageSelector) is not supported");
+        activemqConnection.checkSharedSubscriptionSupport();
+        try {
+            if(getAutoStart()) {
+                start();
+            }
+            return new ActiveMQConsumer(this, activemqSession.createSharedDurableConsumer(topic, name, messageSelector));
+        } catch (JMSException e) {
+            throw JMSExceptionSupport.convertToJMSRuntimeException(e);
+        }
     }
 
     @Override
@@ -465,7 +482,15 @@ public class ActiveMQContext implements JMSContext {
         if (topic == null) {
             throw new InvalidDestinationRuntimeException("Topic cannot be null");
         }
-        throw new UnsupportedOperationException("createSharedConsumer(topic, sharedSubscriptionName) is not supported");
+        activemqConnection.checkSharedSubscriptionSupport();
+        try {
+            if(getAutoStart()) {
+                start();
+            }
+            return new ActiveMQConsumer(this, activemqSession.createSharedConsumer(topic, sharedSubscriptionName));
+        } catch (JMSException e) {
+            throw JMSExceptionSupport.convertToJMSRuntimeException(e);
+        }
     }
 
     @Override
@@ -474,7 +499,15 @@ public class ActiveMQContext implements JMSContext {
         if (topic == null) {
             throw new InvalidDestinationRuntimeException("Topic cannot be null");
         }
-        throw new UnsupportedOperationException("createSharedConsumer(topic, sharedSubscriptionName, messageSelector) is not supported");
+        activemqConnection.checkSharedSubscriptionSupport();
+        try {
+            if(getAutoStart()) {
+                start();
+            }
+            return new ActiveMQConsumer(this, activemqSession.createSharedConsumer(topic, sharedSubscriptionName, messageSelector));
+        } catch (JMSException e) {
+            throw JMSExceptionSupport.convertToJMSRuntimeException(e);
+        }
     }
 
     @Override

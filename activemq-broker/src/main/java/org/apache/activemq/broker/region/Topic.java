@@ -178,7 +178,13 @@ public class Topic extends BaseDestination implements Task {
         } else {
             DurableTopicSubscription dsub = (DurableTopicSubscription) sub;
             super.addSubscription(context, sub);
-            sub.add(context, this);
+            try {
+                sub.add(context, this);
+            } catch (Exception e) {
+                // it was counted as a consumer of this topic
+                super.removeSubscription(context, sub, 0);
+                throw e;
+            }
             if(dsub.isActive()) {
                 synchronized (consumers) {
                     boolean hasSubscription = false;
@@ -223,13 +229,21 @@ public class Topic extends BaseDestination implements Task {
     public void deleteSubscription(ConnectionContext context, SubscriptionKey key) throws Exception {
         if (topicStore != null) {
             topicStore.deleteSubscription(key.clientId, key.subscriptionName);
-            DurableTopicSubscription removed = durableSubscribers.remove(key);
-            if (removed != null) {
-                destinationStatistics.getConsumers().decrement();
-                // deactivate and remove
-                removed.deactivate(false, 0l);
-                consumers.remove(removed);
-            }
+            detachDurableSubscription(key);
+        }
+    }
+
+    /**
+     * Takes a durable subscription off this topic and leaves its entry in the
+     * store, with the messages waiting for it, in place.
+     */
+    void detachDurableSubscription(SubscriptionKey key) throws Exception {
+        DurableTopicSubscription removed = durableSubscribers.remove(key);
+        if (removed != null) {
+            destinationStatistics.getConsumers().decrement();
+            // deactivate and remove
+            removed.deactivate(false, 0l);
+            consumers.remove(removed);
         }
     }
 
@@ -311,6 +325,10 @@ public class Topic extends BaseDestination implements Task {
                 info.setNoLocal(subscription.getConsumerInfo().isNoLocal());
                 // This destination is an actual destination id.
                 info.setSubscribedDestination(subscription.getConsumerInfo().getDestination());
+                if (subscription instanceof SharedDurableTopicSubscription) {
+                    info.setShared(true);
+                    info.setUserSpecifiedClientId(subscription.getConsumerInfo().isUserSpecifiedClientId());
+                }
                 // This destination might be a pattern
                 synchronized (consumers) {
                     consumers.add(subscription);
@@ -328,7 +346,7 @@ public class Topic extends BaseDestination implements Task {
                         try {
                             msgContext.setMessageReference(message);
                             if (subscription.matches(message, msgContext)) {
-                                subscription.add(message);
+                                subscription.addFromStore(message);
                             }
                         } catch (IOException e) {
                             LOG.error("Failed to recover this message {}", message, e);

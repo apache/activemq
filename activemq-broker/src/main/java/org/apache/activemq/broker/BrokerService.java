@@ -210,6 +210,8 @@ public class BrokerService implements Service {
     private final AtomicBoolean preShutdownHooksInvoked = new AtomicBoolean(false);
     private BrokerPlugin[] plugins;
     private boolean keepDurableSubsActive = true;
+    private boolean topicSubscriptionUpgradeEnabled;
+    private boolean topicSubscriptionDowngradeEnabled;
     private boolean enableMessageExpirationOnActiveDurableSubs = false;
     private boolean useVirtualTopics = true;
     private boolean useMirroredQueues = false;
@@ -1734,6 +1736,38 @@ public class BrokerService implements Service {
         this.shutdownOnMasterFailure = shutdownOnMasterFailure;
     }
 
+    public boolean isTopicSubscriptionUpgradeEnabled() {
+        return topicSubscriptionUpgradeEnabled;
+    }
+
+    /**
+     * Whether an unshared durable topic subscription becomes a shared one
+     * when a shared consumer asks for the same name and client identifier.
+     * When false, which is the default, that request is rejected as Jakarta
+     * Messaging requires. A subscription with an active consumer is never
+     * converted.
+     */
+    public void setTopicSubscriptionUpgradeEnabled(boolean topicSubscriptionUpgradeEnabled) {
+        this.topicSubscriptionUpgradeEnabled = topicSubscriptionUpgradeEnabled;
+    }
+
+    public boolean isTopicSubscriptionDowngradeEnabled() {
+        return topicSubscriptionDowngradeEnabled;
+    }
+
+    /**
+     * Whether a shared durable topic subscription becomes an unshared one
+     * when an ordinary durable subscriber asks for the same name and client
+     * identifier. When false, which is the default, that request is rejected
+     * as Jakarta Messaging requires. A subscription with active consumers is
+     * never converted. A client on a wire format older than OpenWire v13 can
+     * only ask for an unshared subscription, so leave this off where such
+     * clients must not take over a shared subscription.
+     */
+    public void setTopicSubscriptionDowngradeEnabled(boolean topicSubscriptionDowngradeEnabled) {
+        this.topicSubscriptionDowngradeEnabled = topicSubscriptionDowngradeEnabled;
+    }
+
     public boolean isKeepDurableSubsActive() {
         return keepDurableSubsActive;
     }
@@ -2482,6 +2516,8 @@ public class BrokerService implements Service {
         }
         destinationFactory.setRegionBroker(regionBroker);
         regionBroker.setKeepDurableSubsActive(keepDurableSubsActive);
+        regionBroker.setTopicSubscriptionUpgradeEnabled(topicSubscriptionUpgradeEnabled);
+        regionBroker.setTopicSubscriptionDowngradeEnabled(topicSubscriptionDowngradeEnabled);
         regionBroker.getDestinationStatistics().setEnabled(enableStatistics);
         openTransactionLimitExceeded.setEnabled(enableStatistics);
         regionBroker.setAllowTempAutoCreationOnSend(isAllowTempAutoCreationOnSend());

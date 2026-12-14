@@ -34,6 +34,7 @@ import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.ConnectionContext;
 import org.apache.activemq.broker.TransportConnector;
 import org.apache.activemq.broker.region.Subscription;
+import org.apache.activemq.broker.region.TopicRegion;
 import org.apache.activemq.command.*;
 import org.apache.activemq.network.NetworkConnector;
 import org.apache.activemq.util.BrokerSupport;
@@ -610,6 +611,12 @@ public class BrokerView implements BrokerViewMBean {
         context.setBroker(safeGetBroker());
         context.setClientId(clientId);
         brokerService.getBroker().removeSubscription(context, info);
+    }
+
+    @Override
+    public String[] downgradeSharedDurableSubscribers() throws Exception {
+        List<String> report = ((TopicRegion) safeGetBroker().getTopicRegion()).downgradeSharedDurableSubscriptions();
+        return report.toArray(new String[report.size()]);
     }
 
     @Override

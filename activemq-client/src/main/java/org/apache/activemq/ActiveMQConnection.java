@@ -102,12 +102,14 @@ import org.apache.activemq.transport.ResponseCallback;
 import org.apache.activemq.transport.Transport;
 import org.apache.activemq.transport.TransportListener;
 import org.apache.activemq.transport.failover.FailoverTransport;
+import org.apache.activemq.util.ConsumerInfoOptions;
 import org.apache.activemq.util.IdGenerator;
 import org.apache.activemq.util.IntrospectionSupport;
 import org.apache.activemq.util.JMSExceptionSupport;
 import org.apache.activemq.util.LongSequenceGenerator;
 import org.apache.activemq.util.ServiceSupport;
 import org.apache.activemq.util.ThreadPoolUtils;
+import org.apache.activemq.wireformat.WireFormat;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -147,6 +149,10 @@ public class ActiveMQConnection implements Connection, TopicConnection, QueueCon
      * This strictly rejects non-standard property types such as Character, Map, and List.
      */
     private boolean strictCompliance = false;
+    private boolean deferPrefetchUntilStarted = false;
+    private final AtomicBoolean everStarted = new AtomicBoolean(false);
+    // set when the client identifier came from the connection factory configuration
+    private boolean adminConfiguredClientID = false;
 
     private boolean disableTimeStampsByDefault;
     private boolean optimizedMessageDispatch = true;
@@ -205,6 +211,8 @@ public class ActiveMQConnection implements Connection, TopicConnection, QueueCon
     // Assume that protocol is the latest. Change to the actual protocol
     // version when a WireFormatInfo is received.
     private final AtomicInteger protocolVersion = new AtomicInteger(CommandTypes.PROTOCOL_VERSION);
+    // set once the peer's WireFormatInfo has been received
+    private volatile boolean wireFormatNegotiated;
     private final AtomicLong maxFrameSize = new AtomicLong(Long.MAX_VALUE);
     private final long timeCreated;
     private final ConnectionAudit connectionAudit = new ConnectionAudit();
@@ -463,6 +471,12 @@ public class ActiveMQConnection implements Connection, TopicConnection, QueueCon
             throw new IllegalStateException("The clientID has already been set");
         }
 
+        // The specification forbids overriding an administratively configured client
+        // identifier; ActiveMQ has always allowed it, so enforce under strict compliance.
+        if (this.adminConfiguredClientID && this.strictCompliance) {
+            throw new IllegalStateException("The clientID was administratively configured and cannot be changed");
+        }
+
         if (this.isConnectionInfoSentToBroker) {
             throw new IllegalStateException("Setting clientID on a used Connection is not allowed");
         }
@@ -479,6 +493,7 @@ public class ActiveMQConnection implements Connection, TopicConnection, QueueCon
     public void setDefaultClientID(String clientID) throws JMSException {
         this.info.setClientId(clientID);
         this.userSpecifiedClientID = true;
+        this.adminConfiguredClientID = true;
     }
 
     /**
@@ -579,6 +594,7 @@ public class ActiveMQConnection implements Connection, TopicConnection, QueueCon
     public void start() throws JMSException {
         checkClosedOrFailed();
         ensureConnectionInfoSent();
+        everStarted.set(true);
         if (started.compareAndSet(false, true)) {
             for (Iterator<ActiveMQSession> i = sessions.iterator(); i.hasNext();) {
                 ActiveMQSession session = i.next();
@@ -620,6 +636,10 @@ public class ActiveMQConnection implements Connection, TopicConnection, QueueCon
      */
     @Override
     public void stop() throws JMSException {
+        for (final ActiveMQSession session : sessions) {
+            session.checkNotInCompletionListenerCallback("stop");
+            session.checkNotInMessageListenerCallback("stop");
+        }
         doStop(true);
     }
 
@@ -688,6 +708,10 @@ public class ActiveMQConnection implements Connection, TopicConnection, QueueCon
      */
     @Override
     public void close() throws JMSException {
+        for (final ActiveMQSession session : sessions) {
+            session.checkNotInCompletionListenerCallback("close");
+            session.checkNotInMessageListenerCallback("close");
+        }
         try {
             // If we were running, lets stop first.
             if (!closed.get() && !transportFailed.get()) {
@@ -1057,6 +1081,25 @@ public class ActiveMQConnection implements Connection, TopicConnection, QueueCon
         this.strictCompliance = strictCompliance;
     }
 
+    public boolean isDeferPrefetchUntilStarted() {
+        return deferPrefetchUntilStarted;
+    }
+
+    /**
+     * See {@link ActiveMQConnectionFactory#setDeferPrefetchUntilStarted(boolean)}.
+     */
+    public void setDeferPrefetchUntilStarted(boolean deferPrefetchUntilStarted) {
+        this.deferPrefetchUntilStarted = deferPrefetchUntilStarted;
+    }
+
+    /**
+     * @return true once {@link #start()} has been called at least once,
+     *         regardless of later {@link #stop()} calls.
+     */
+    public boolean isEverStarted() {
+        return everStarted.get();
+    }
+
     public boolean isExclusiveConsumer() {
         return exclusiveConsumer;
     }
@@ -1337,7 +1380,7 @@ public class ActiveMQConnection implements Connection, TopicConnection, QueueCon
         // Allows the options on the destination to configure the consumerInfo
         if (consumerInfo.getDestination().getOptions() != null) {
             Map<String, String> options = new HashMap<>(consumerInfo.getDestination().getOptions());
-            IntrospectionSupport.setProperties(consumerInfo, options, "consumer.");
+            ConsumerInfoOptions.setProperties(consumerInfo, options, "consumer.");
         }
 
         return new ActiveMQConnectionConsumer(this, sessionPool, consumerInfo);
@@ -1564,6 +1607,21 @@ public class ActiveMQConnection implements Connection, TopicConnection, QueueCon
         if (closed.get()) {
             throw new ConnectionClosedException();
         }
+    }
+
+    /**
+     * Validates this connection's credentials with the broker using a throwaway
+     * ConnectionInfo that is removed again immediately. The connection's own
+     * ConnectionInfo is left unsent, so setClientID() remains possible afterwards
+     * as the specification requires. Used by the factory under strictCompliance
+     * so createConnection fails fast with JMSSecurityException on bad credentials.
+     */
+    protected void authenticate() throws JMSException {
+        var probe = info.copy();
+        probe.setConnectionId(new ConnectionId(info.getConnectionId().getValue() + ":auth"));
+        probe.setClientId(clientIdGenerator.generateId());
+        syncSendPacket(probe, getConnectResponseTimeout());
+        asyncSendPacket(probe.createRemoveCommand());
     }
 
     /**
@@ -2026,6 +2084,7 @@ public class ActiveMQConnection implements Connection, TopicConnection, QueueCon
 
     protected void onWireFormatInfo(WireFormatInfo info) {
         protocolVersion.set(info.getVersion());
+        wireFormatNegotiated = true;
 
         long tmpMaxFrameSize = 0;
         try {
@@ -2308,6 +2367,7 @@ public class ActiveMQConnection implements Connection, TopicConnection, QueueCon
         rsi.setConnectionId(getConnectionInfo().getConnectionId());
         rsi.setSubscriptionName(name);
         rsi.setClientId(getConnectionInfo().getClientId());
+        rsi.setClientIdGenerated(!userSpecifiedClientID);
         syncSendPacket(rsi);
     }
 
@@ -2409,6 +2469,36 @@ public class ActiveMQConnection implements Connection, TopicConnection, QueueCon
 
     public int getProtocolVersion() {
         return protocolVersion.get();
+    }
+
+    /**
+     * The shared subscription flags only exist on the wire from OpenWire v13.
+     * An older wire format drops them, and the broker would then create an
+     * ordinary durable subscription instead of a shared one, so the shared
+     * subscription methods must not run over it. A transport that hands
+     * commands over by reference, as the vm transport does unless it is asked
+     * to marshal, has no wire format and carries the flags intact.
+     *
+     * @throws UnsupportedOperationException if this connection cannot carry
+     *         the shared subscription flags to the broker
+     */
+    void checkSharedSubscriptionSupport() {
+        final int version;
+        if (wireFormatNegotiated) {
+            version = protocolVersion.get();
+        } else {
+            final WireFormat wireFormat = transport.getWireFormat();
+            if (wireFormat == null) {
+                return;
+            }
+            version = wireFormat.getVersion();
+        }
+        if (version < CommandTypes.PROTOCOL_VERSION_SHARED_SUBSCRIPTION) {
+            throw new UnsupportedOperationException("Shared subscriptions require OpenWire version "
+                + CommandTypes.PROTOCOL_VERSION_SHARED_SUBSCRIPTION + " but this connection uses version " + version
+                + ". Set wireFormat.version=" + CommandTypes.PROTOCOL_VERSION_SHARED_SUBSCRIPTION
+                + " on the client URL and on the broker transport connector.");
+        }
     }
 
     public int getProducerWindowSize() {

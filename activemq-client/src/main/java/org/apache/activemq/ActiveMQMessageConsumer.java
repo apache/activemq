@@ -46,6 +46,7 @@ import org.apache.activemq.command.ActiveMQMessage;
 import org.apache.activemq.command.ActiveMQObjectMessage;
 import org.apache.activemq.command.ActiveMQStreamMessage;
 import org.apache.activemq.command.ActiveMQTempDestination;
+import org.apache.activemq.command.ConsumerControl;
 import org.apache.activemq.command.CommandTypes;
 import org.apache.activemq.command.ConsumerId;
 import org.apache.activemq.command.ConsumerInfo;
@@ -61,6 +62,7 @@ import org.apache.activemq.management.StatsImpl;
 import org.apache.activemq.selector.SelectorParser;
 import org.apache.activemq.transaction.Synchronization;
 import org.apache.activemq.util.Callback;
+import org.apache.activemq.util.ConsumerInfoOptions;
 import org.apache.activemq.util.IntrospectionSupport;
 import org.apache.activemq.util.JMSExceptionSupport;
 import org.apache.activemq.util.ThreadPoolUtils;
@@ -156,6 +158,9 @@ public class ActiveMQMessageConsumer implements MessageAvailableConsumer, StatsC
     private final String selector;
     private boolean synchronizationRegistered;
     private final AtomicBoolean started = new AtomicBoolean(false);
+    // Configured prefetch withheld until the connection first starts; zero when
+    // no deferral is pending. See ActiveMQConnectionFactory#setDeferPrefetchUntilStarted.
+    private volatile int deferredPrefetchSize;
 
     private MessageAvailableListener availableListener;
 
@@ -200,6 +205,22 @@ public class ActiveMQMessageConsumer implements MessageAvailableConsumer, StatsC
             String name, String selector, int prefetch,
             int maximumPendingMessageCount, boolean noLocal, boolean browser,
             boolean dispatchAsync, MessageListener messageListener) throws JMSException {
+        this(session, consumerId, dest, name, selector, prefetch, maximumPendingMessageCount, noLocal, browser,
+            dispatchAsync, messageListener, false, false);
+    }
+
+    /**
+     * Creates a consumer that may join a shared subscription. The flags have
+     * to be on the ConsumerInfo before it is sent, which happens in here.
+     *
+     * @param shared whether the consumer joins the shared subscription called name
+     * @param sharedDurable whether that shared subscription is durable
+     */
+    ActiveMQMessageConsumer(ActiveMQSession session, ConsumerId consumerId, ActiveMQDestination dest,
+            String name, String selector, int prefetch,
+            int maximumPendingMessageCount, boolean noLocal, boolean browser,
+            boolean dispatchAsync, MessageListener messageListener,
+            boolean shared, boolean sharedDurable) throws JMSException {
         if (dest == null) {
             throw new InvalidDestinationException("Don't understand null destinations");
         } else if (dest.getPhysicalName() == null) {
@@ -241,6 +262,11 @@ public class ActiveMQMessageConsumer implements MessageAvailableConsumer, StatsC
         this.info.setExclusive(this.session.connection.isExclusiveConsumer());
         this.info.setClientId(this.session.connection.getClientID());
         this.info.setSubscriptionName(name);
+        if (shared) {
+            this.info.setShared(true);
+            this.info.setDurable(sharedDurable);
+            this.info.setUserSpecifiedClientId(this.session.connection.isUserSpecifiedClientID());
+        }
         this.info.setPrefetchSize(prefetch);
         this.info.setCurrentPrefetchSize(prefetch);
         this.info.setMaximumPendingMessageLimit(maximumPendingMessageCount);
@@ -253,7 +279,7 @@ public class ActiveMQMessageConsumer implements MessageAvailableConsumer, StatsC
         if (dest.getOptions() != null) {
             Map<String, Object> options = IntrospectionSupport.extractProperties(
                 new HashMap<String, Object>(dest.getOptions()), "consumer.");
-            IntrospectionSupport.setProperties(this.info, options);
+            ConsumerInfoOptions.setProperties(this.info, options);
             if (options.size() > 0) {
                 String msg = "There are " + options.size()
                     + " consumer options that couldn't be set on the consumer."
@@ -295,6 +321,21 @@ public class ActiveMQMessageConsumer implements MessageAvailableConsumer, StatsC
                         || this.nonBlockingRedelivery
                         || session.connection.isMessagePrioritySupported();
         this.consumerExpiryCheckEnabled = session.connection.isConsumerExpiryCheckEnabled();
+        // Register queue consumers created before the connection has ever been
+        // started with zero prefetch so the broker does not push messages into a
+        // consumer that cannot deliver them; such messages would park in the held
+        // dispatch channel and starve running consumers. The configured prefetch
+        // is restored when the connection starts.
+        if (this.session.connection.isDeferPrefetchUntilStarted()
+            && !this.session.connection.isEverStarted()
+            && dest.isQueue()
+            && !browser
+            && this.info.getPrefetchSize() > 0) {
+            this.deferredPrefetchSize = this.info.getPrefetchSize();
+            this.info.setPrefetchSize(0);
+            this.info.setCurrentPrefetchSize(0);
+        }
+
         if (messageListener != null) {
             setMessageListener(messageListener);
         }
@@ -399,7 +440,7 @@ public class ActiveMQMessageConsumer implements MessageAvailableConsumer, StatsC
      * @return true if this is a durable topic subscriber
      */
     public boolean isDurableSubscriber() {
-        return info.getSubscriptionName() != null && info.getDestination().isTopic();
+        return info.isDurable() && info.getDestination().isTopic();
     }
 
     /**
@@ -450,7 +491,7 @@ public class ActiveMQMessageConsumer implements MessageAvailableConsumer, StatsC
     @Override
     public void setMessageListener(MessageListener listener) throws JMSException {
         checkClosed();
-        if (info.getPrefetchSize() == 0) {
+        if (info.getPrefetchSize() == 0 && deferredPrefetchSize == 0) {
             throw new JMSException("Illegal prefetch size of zero. This setting is not supported for asynchronous consumers please set a value of at least 1");
         }
         if (listener != null) {
@@ -668,7 +709,7 @@ public class ActiveMQMessageConsumer implements MessageAvailableConsumer, StatsC
         while (timeout > 0) {
 
             MessageDispatch md;
-            if (info.getPrefetchSize() == 0) {
+            if (isPullConsumer()) {
                 md = dequeue(-1); // We let the broker let us know when we timeout.
             } else {
                 md = dequeue(timeout);
@@ -700,7 +741,7 @@ public class ActiveMQMessageConsumer implements MessageAvailableConsumer, StatsC
         sendPullCommand(-1);
 
         MessageDispatch md;
-        if (info.getPrefetchSize() == 0) {
+        if (isPullConsumer()) {
             md = dequeue(-1); // We let the broker let us know when we
             // timeout.
         } else {
@@ -815,7 +856,7 @@ public class ActiveMQMessageConsumer implements MessageAvailableConsumer, StatsC
         sendPullCommand(timeout);
         while (timeout > 0) {
             MessageDispatch md;
-            if (info.getPrefetchSize() == 0) {
+            if (isPullConsumer()) {
                 md = dequeue(-1);
             } else {
                 md = dequeue(timeout);
@@ -872,7 +913,7 @@ public class ActiveMQMessageConsumer implements MessageAvailableConsumer, StatsC
         sendPullCommand(-1);
 
         MessageDispatch md;
-        if (info.getPrefetchSize() == 0) {
+        if (isPullConsumer()) {
             md = dequeue(-1);
         } else {
             md = dequeue(0);
@@ -1132,7 +1173,9 @@ public class ActiveMQMessageConsumer implements MessageAvailableConsumer, StatsC
      */
     protected void sendPullCommand(long timeout) throws JMSException {
         clearDeliveredList();
-        if (info.getCurrentPrefetchSize() == 0 && unconsumedMessages.isEmpty()) {
+        // A consumer whose prefetch is deferred until connection start is not a
+        // pull consumer; a pull here could steal a message into the held channel.
+        if (info.getCurrentPrefetchSize() == 0 && deferredPrefetchSize == 0 && unconsumedMessages.isEmpty()) {
             MessagePull messagePull = new MessagePull();
             messagePull.configure(info);
             messagePull.setTimeout(timeout);
@@ -1672,7 +1715,12 @@ public class ActiveMQMessageConsumer implements MessageAvailableConsumer, StatsC
                             try {
                                 boolean expired = isConsumerExpiryCheckEnabled() && message.isExpired();
                                 if (!expired) {
-                                    listener.onMessage(message);
+                                    session.messageListenerThread.set(Thread.currentThread());
+                                    try {
+                                        listener.onMessage(message);
+                                    } finally {
+                                        session.messageListenerThread.set(null);
+                                    }
                                 }
                                 afterMessageIsConsumed(md, expired);
                             } catch (RuntimeException e) {
@@ -1703,7 +1751,7 @@ public class ActiveMQMessageConsumer implements MessageAvailableConsumer, StatsC
 
                                     // Pull consumer needs to check if pull timed out and send
                                     // a new pull command if not.
-                                    if (info.getCurrentPrefetchSize() == 0) {
+                                    if (info.getCurrentPrefetchSize() == 0 && deferredPrefetchSize == 0) {
                                         unconsumedMessages.enqueue(null);
                                     }
                                 }
@@ -1846,9 +1894,39 @@ public class ActiveMQMessageConsumer implements MessageAvailableConsumer, StatsC
         if (unconsumedMessages.isClosed()) {
             return;
         }
+        restoreDeferredPrefetch();
         started.set(true);
         unconsumedMessages.start();
         session.executor.wakeup();
+    }
+
+    /**
+     * A pull consumer relies on the broker to answer each MessagePull, including
+     * signalling the receive timeout. A consumer whose prefetch is merely deferred
+     * until the connection starts carries prefetch zero on the wire but sends no
+     * pulls, so it must use client-side timeouts like any push consumer.
+     */
+    private boolean isPullConsumer() {
+        return info.getPrefetchSize() == 0 && deferredPrefetchSize == 0;
+    }
+
+    /**
+     * Restores the configured prefetch that was withheld while the connection
+     * had never been started and tells the broker so it re-credits this
+     * consumer and dispatches any pending messages.
+     */
+    private void restoreDeferredPrefetch() throws JMSException {
+        var prefetch = deferredPrefetchSize;
+        if (prefetch > 0) {
+            deferredPrefetchSize = 0;
+            info.setPrefetchSize(prefetch);
+            info.setCurrentPrefetchSize(prefetch);
+            var control = new ConsumerControl();
+            control.setConsumerId(info.getConsumerId());
+            control.setDestination(info.getDestination());
+            control.setPrefetch(prefetch);
+            session.asyncSendPacket(control);
+        }
     }
 
     public void stop() {

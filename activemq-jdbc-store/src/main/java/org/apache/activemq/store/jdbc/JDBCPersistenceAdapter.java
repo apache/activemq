@@ -46,6 +46,7 @@ import org.apache.activemq.command.ProducerId;
 import org.apache.activemq.openwire.OpenWireFormat;
 import org.apache.activemq.store.MessageStore;
 import org.apache.activemq.store.PersistenceAdapter;
+import org.apache.activemq.store.SharedSubscriptionAware;
 import org.apache.activemq.store.TopicMessageStore;
 import org.apache.activemq.store.TransactionStore;
 import org.apache.activemq.store.jdbc.adapter.DefaultJDBCAdapter;
@@ -72,7 +73,7 @@ import org.slf4j.LoggerFactory;
  * @org.apache.xbean.XBean element="jdbcPersistenceAdapter"
  *
  */
-public class JDBCPersistenceAdapter extends DataSourceServiceSupport implements PersistenceAdapter {
+public class JDBCPersistenceAdapter extends DataSourceServiceSupport implements PersistenceAdapter, SharedSubscriptionAware {
 
     private static final Logger LOG = LoggerFactory.getLogger(JDBCPersistenceAdapter.class);
     private static final FactoryFinder<JDBCAdapter> adapterFactoryFinder = new FactoryFinder<>(
@@ -615,6 +616,34 @@ public class JDBCPersistenceAdapter extends DataSourceServiceSupport implements 
 
     public void setUseExternalMessageReferences(boolean useExternalMessageReferences) {
         this.useExternalMessageReferences = useExternalMessageReferences;
+    }
+
+    /**
+     * Subscriptions are kept in table columns here, not marshalled, so the
+     * shared flag depends on an optional column and not on the store wire
+     * format version.
+     */
+    @Override
+    public boolean isPersistShared() {
+        TransactionContext c = null;
+        try {
+            final JDBCAdapter jdbcAdapter = getAdapter();
+            if (!(jdbcAdapter instanceof SharedSubscriptionJDBCAdapter)) {
+                return false;
+            }
+            c = getTransactionContext();
+            return ((SharedSubscriptionJDBCAdapter) jdbcAdapter).doCheckSharedSubscriptionColumn(c);
+        } catch (SQLException | IOException e) {
+            LOG.warn("Could not check for the shared subscription column: {}", e.toString());
+            return false;
+        } finally {
+            if (c != null) {
+                try {
+                    c.close();
+                } catch (IOException ignored) {
+                }
+            }
+        }
     }
 
     public boolean isCreateTablesOnStartup() {

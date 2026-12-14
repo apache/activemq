@@ -156,19 +156,29 @@ public class DurableTopicSubscription extends PrefetchSubscription implements Us
 
             LOG.debug("Activating {}", this);
             if (!keepDurableSubsActive) {
-                for (Destination destination : durableDestinations.values()) {
-                    Topic topic = (Topic) destination;
-                    add(context, topic);
-                    topic.activate(context, this);
-                }
-
                 // On Activation we should update the configuration based on our new consumer info.
+                // The policy may replace the cursor, so it comes before the topics fill the cursor.
+                final PendingMessageCursor cursor = pending;
                 ActiveMQDestination dest = this.info.getDestination();
                 if (dest != null && regionBroker.getDestinationPolicy() != null) {
                     PolicyEntry entry = regionBroker.getDestinationPolicy().getEntryFor(dest);
                     if (entry != null) {
                         entry.configure(broker, usageManager, this);
                     }
+                }
+                if (pending != cursor) {
+                    // the new cursor does not know the topics the subscription is already on
+                    synchronized (pendingLock) {
+                        for (Destination destination : destinations) {
+                            pending.add(context, destination);
+                        }
+                    }
+                }
+
+                for (Destination destination : durableDestinations.values()) {
+                    Topic topic = (Topic) destination;
+                    add(context, topic);
+                    topic.activate(context, this);
                 }
             }
 
@@ -286,6 +296,15 @@ public class DurableTopicSubscription extends PrefetchSubscription implements Us
         if (!active.get() && !keepDurableSubsActive) {
             return;
         }
+        super.add(node);
+    }
+
+    /**
+     * Takes a message that a topic recovered from the store for this
+     * subscription. The topic does that while it activates the subscription,
+     * which is before the subscription counts as active.
+     */
+    void addFromStore(MessageReference node) throws Exception {
         super.add(node);
     }
 

@@ -31,6 +31,7 @@ import org.apache.activemq.broker.ConnectionContext;
 import org.apache.activemq.broker.region.cursors.PendingMessageCursor;
 import org.apache.activemq.broker.region.cursors.VMPendingMessageCursor;
 import org.apache.activemq.command.ConsumerControl;
+import org.apache.activemq.command.ConsumerId;
 import org.apache.activemq.command.ConsumerInfo;
 import org.apache.activemq.command.Message;
 import org.apache.activemq.command.MessageAck;
@@ -214,6 +215,9 @@ public abstract class PrefetchSubscription extends AbstractSubscription {
                 boolean inAckRange = false;
                 List<MessageReference> removeList = new ArrayList<MessageReference>();
                 for (final MessageReference node : dispatched) {
+                    if (!isDispatchedTo(ack.getConsumerId(), node)) {
+                        continue;
+                    }
                     MessageId messageId = node.getMessageId();
                     if (ack.getFirstMessageId() == null
                             || ack.getFirstMessageId().equals(messageId)) {
@@ -294,6 +298,9 @@ public abstract class PrefetchSubscription extends AbstractSubscription {
                 boolean inAckRange = false;
                 for (Iterator<MessageReference> iter = dispatched.iterator(); iter.hasNext(); index++) {
                     final MessageReference node = iter.next();
+                    if (!isDispatchedTo(ack.getConsumerId(), node)) {
+                        continue;
+                    }
                     Destination nodeDest = (Destination) node.getRegionDestination();
                     MessageId messageId = node.getMessageId();
                     if (ack.getFirstMessageId() == null || ack.getFirstMessageId().equals(messageId)) {
@@ -354,6 +361,9 @@ public abstract class PrefetchSubscription extends AbstractSubscription {
                 boolean inAckRange = false;
                 List<MessageReference> removeList = new ArrayList<MessageReference>();
                 for (final MessageReference node : dispatched) {
+                    if (!isDispatchedTo(ack.getConsumerId(), node)) {
+                        continue;
+                    }
                     MessageId messageId = node.getMessageId();
                     if (ack.getFirstMessageId() == null
                             || ack.getFirstMessageId().equals(messageId)) {
@@ -445,6 +455,9 @@ public abstract class PrefetchSubscription extends AbstractSubscription {
         boolean checkFoundStart = false;
         boolean checkFoundEnd = false;
         for (MessageReference node : dispatched) {
+            if (!isDispatchedTo(ack.getConsumerId(), node)) {
+                continue;
+            }
 
             if (firstAckedMsg == null) {
                 checkFoundStart = true;
@@ -475,6 +488,14 @@ public abstract class PrefetchSubscription extends AbstractSubscription {
                     + ") differs from count in dispatched-list (" + checkCount
                     + ")");
         }
+    }
+
+    /**
+     * Whether a dispatched message is with the consumer that sent an ack. A
+     * ranged ack covers only those messages.
+     */
+    protected boolean isDispatchedTo(ConsumerId consumerId, MessageReference node) {
+        return true;
     }
 
     /**
@@ -876,7 +897,8 @@ public abstract class PrefetchSubscription extends AbstractSubscription {
         getSubscriptionStatistics().getInflightMessageSize().addSize(node.getSize());
     }
 
-    private void decrementPrefetchCounter(final MessageReference node) {
+    // called with the dispatch lock held, when an ack takes a message off the dispatched list
+    protected void decrementPrefetchCounter(final MessageReference node) {
         ((Destination)node.getRegionDestination()).getDestinationStatistics().getInflight().decrement();
         getSubscriptionStatistics().getInflightMessageSize().addSize(-node.getSize());
     }
