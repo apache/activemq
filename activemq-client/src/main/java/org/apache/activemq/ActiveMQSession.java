@@ -26,11 +26,19 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import jakarta.jms.BytesMessage;
+import jakarta.jms.CompletionListener;
 import jakarta.jms.Destination;
 import jakarta.jms.IllegalStateException;
 import jakarta.jms.InvalidDestinationException;
@@ -58,7 +66,6 @@ import jakarta.jms.TopicSession;
 import jakarta.jms.TopicSubscriber;
 import jakarta.jms.TransactionRolledBackException;
 
-import org.apache.activemq.selector.SelectorParser;
 import org.apache.activemq.blob.BlobDownloader;
 import org.apache.activemq.blob.BlobTransferPolicy;
 import org.apache.activemq.blob.BlobUploader;
@@ -235,6 +242,27 @@ public class ActiveMQSession implements Session, QueueSession, TopicSession, Sta
     private MessageTransformer transformer;
     private BlobTransferPolicy blobTransferPolicy;
     private long lastDeliveredSequenceId = -2;
+
+    // Single-threaded executor for async send: ensures one CompletionListener callback at a time
+    // and that callbacks are invoked in the same order as the corresponding send calls
+    // per Jakarta Messaging 3.1 spec section 7.3.8
+    private final ExecutorService asyncSendExecutor = Executors.newSingleThreadExecutor(
+        r -> new Thread(r, "ActiveMQ async-send"));
+
+    // Tracks the thread currently executing a CompletionListener callback for this session.
+    // Session-scoped (instance field) so checks only apply to this session's own callbacks,
+    // not to callbacks from other sessions running on the same thread.
+    final AtomicReference<Thread> completionListenerThread = new AtomicReference<>();
+
+    // Marks a thread running any session's CompletionListener; only used to avoid waiting on nested sends
+    private static final ThreadLocal<Boolean> IN_COMPLETION_LISTENER = ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+    // CompletionListener callbacks queued or running, guarded by pendingCompletionListenersLock
+    private final Object pendingCompletionListenersLock = new Object();
+    private int pendingCompletionListeners;
+
+    // Tracks the thread currently executing a MessageListener.onMessage() callback for this session.
+    final AtomicReference<Thread> messageListenerThread = new AtomicReference<>();
 
     /**
      * Construct the Session
@@ -577,6 +605,7 @@ public class ActiveMQSession implements Session, QueueSession, TopicSession, Sta
     @Override
     public void commit() throws JMSException {
         checkClosed();
+        checkNotInCompletionListenerCallback("commit");
         if (!getTransacted()) {
             throw new jakarta.jms.IllegalStateException("Not a transacted session");
         }
@@ -598,6 +627,7 @@ public class ActiveMQSession implements Session, QueueSession, TopicSession, Sta
     @Override
     public void rollback() throws JMSException {
         checkClosed();
+        checkNotInCompletionListenerCallback("rollback");
         if (!getTransacted()) {
             throw new jakarta.jms.IllegalStateException("Not a transacted session");
         }
@@ -637,6 +667,8 @@ public class ActiveMQSession implements Session, QueueSession, TopicSession, Sta
      */
     @Override
     public void close() throws JMSException {
+        checkNotInCompletionListenerCallback("close");
+        checkNotInMessageListenerCallback("close");
         if (!closed) {
             if (getTransactionContext().isInXATransaction()) {
                 if (!synchronizationRegistered) {
@@ -725,6 +757,15 @@ public class ActiveMQSession implements Session, QueueSession, TopicSession, Sta
         if (!closed) {
 
             try {
+                // Shutdown async send executor and wait for any in-progress callbacks to finish
+                // per Jakarta Messaging 3.1 spec section 7.3.4
+                asyncSendExecutor.shutdown();
+                try {
+                    asyncSendExecutor.awaitTermination(60, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    LOG.debug("Interrupted while waiting for async send executor to terminate", e);
+                }
                 executor.close();
 
                 for (Iterator<ActiveMQMessageConsumer> iter = consumers.iterator(); iter.hasNext();) {
@@ -812,6 +853,7 @@ public class ActiveMQSession implements Session, QueueSession, TopicSession, Sta
     public void recover() throws JMSException {
 
         checkClosed();
+        checkNotInCompletionListenerCallback("recover");
         if (getTransacted()) {
             throw new IllegalStateException("This session is transacted");
         }
@@ -1054,7 +1096,12 @@ public class ActiveMQSession implements Session, QueueSession, TopicSession, Sta
                     }
 
                     LOG.trace("{} onMessage({})", this, message.getMessageId());
-                    messageListener.onMessage(message);
+                    messageListenerThread.set(Thread.currentThread());
+                    try {
+                        messageListener.onMessage(message);
+                    } finally {
+                        messageListenerThread.set(null);
+                    }
 
                 } catch (Throwable e) {
                     if (!isClosed()) {
@@ -1388,21 +1435,12 @@ public class ActiveMQSession implements Session, QueueSession, TopicSession, Sta
     @Override
     public MessageConsumer createSharedConsumer(Topic topic, String sharedSubscriptionName) throws JMSException {
         checkClosed();
-        if (topic == null) {
-            throw new InvalidDestinationException("Topic cannot be null");
-        }
         throw new UnsupportedOperationException("createSharedConsumer(Topic, sharedSubscriptionName) is not supported");
     }
 
     @Override
     public MessageConsumer createSharedConsumer(Topic topic, String sharedSubscriptionName, String messageSelector) throws JMSException {
         checkClosed();
-        if (topic == null) {
-            throw new InvalidDestinationException("Topic cannot be null");
-        }
-        if (messageSelector != null && !messageSelector.trim().isEmpty()) {
-            SelectorParser.parse(messageSelector);
-        }
         throw new UnsupportedOperationException("createSharedConsumer(Topic, sharedSubscriptionName, messageSelector) is not supported");
     }
 
@@ -1421,21 +1459,12 @@ public class ActiveMQSession implements Session, QueueSession, TopicSession, Sta
     @Override
     public MessageConsumer createSharedDurableConsumer(Topic topic, String name) throws JMSException {
         checkClosed();
-        if (topic == null) {
-            throw new InvalidDestinationException("Topic cannot be null");
-        }
         throw new UnsupportedOperationException("createSharedDurableConsumer(Topic, name) is not supported");
     }
 
     @Override
     public MessageConsumer createSharedDurableConsumer(Topic topic, String name, String messageSelector) throws JMSException {
         checkClosed();
-        if (topic == null) {
-            throw new InvalidDestinationException("Topic cannot be null");
-        }
-        if (messageSelector != null && !messageSelector.trim().isEmpty()) {
-            SelectorParser.parse(messageSelector);
-        }
         throw new UnsupportedOperationException("createSharedDurableConsumer(Topic, name, messageSelector) is not supported");
     }
 
@@ -2360,6 +2389,235 @@ public class ActiveMQSession implements Session, QueueSession, TopicSession, Sta
 
         if (deliveryTimeMethod != null) {
             foreignMessage.setJMSDeliveryTime(deliveryTime);
+        }
+    }
+
+    /**
+     * Sends a message with a CompletionListener for async notification per Jakarta Messaging 3.1 spec section 7.3.
+     * <p>
+     * The wire-level send is performed synchronously (inside sendMutex to preserve ordering). The
+     * CompletionListener is then invoked on a dedicated single-threaded executor, ensuring:
+     * <ul>
+     *   <li>Callbacks are not called on the sender's thread (spec 7.3.8)</li>
+     *   <li>Only one callback executes at a time (spec 7.3.8)</li>
+     *   <li>Callbacks are in the same order as the corresponding send calls (spec 7.3.8)</li>
+     * </ul>
+     * The sender thread blocks until the send completes and the callback has been invoked.
+     */
+    protected void send(ActiveMQMessageProducer producer, ActiveMQDestination destination, Message message,
+                        int deliveryMode, int priority, long timeToLive,
+                        boolean disableMessageID, boolean disableMessageTimestamp,
+                        MemoryUsage producerWindow, int sendTimeout,
+                        CompletionListener completionListener) throws JMSException {
+
+        checkClosed();
+        if (destination.isTemporary() && connection.isDeleted(destination)) {
+            throw new InvalidDestinationException("Cannot publish to a deleted Destination: " + destination);
+        }
+
+        final ActiveMQMessage msg;
+        final Message originalMessage = message;
+        JMSException sendException = null;
+
+        synchronized (sendMutex) {
+            doStartTransaction();
+            if (transactionContext.isRollbackOnly()) {
+                throw new IllegalStateException("transaction marked rollback only");
+            }
+            final TransactionId txid = transactionContext.getTransactionId();
+            final long sequenceNumber = producer.getMessageSequence();
+
+            // Set the "JMS" header fields on the original message, see 1.1 spec section 3.4.11
+            message.setJMSDeliveryMode(deliveryMode);
+            final long timeStamp = System.currentTimeMillis();
+            final long expiration = timeToLive > 0 ? timeToLive + timeStamp : 0L;
+
+            if (!(message instanceof ActiveMQMessage)) {
+                setForeignMessageDeliveryTime(message, timeStamp);
+            } else {
+                message.setJMSDeliveryTime(timeStamp);
+            }
+            if (!disableMessageTimestamp && !producer.getDisableMessageTimestamp()) {
+                message.setJMSTimestamp(timeStamp);
+            } else {
+                message.setJMSTimestamp(0L);
+            }
+            message.setJMSExpiration(expiration);
+            message.setJMSPriority(priority);
+            message.setJMSRedelivered(false);
+
+            // Transform to our own message format
+            ActiveMQMessage amqMsg = ActiveMQMessageTransformation.transformMessage(message, connection);
+            amqMsg.setDestination(destination);
+            amqMsg.setMessageId(new MessageId(producer.getProducerInfo().getProducerId(), sequenceNumber));
+
+            // Propagate the message id and destination back to the original message
+            if (amqMsg != message) {
+                message.setJMSMessageID(amqMsg.getMessageId().toString());
+                message.setJMSDestination(destination);
+            }
+            amqMsg.setBrokerPath(null);
+            amqMsg.setTransactionId(txid);
+
+            // Always copy when sending async so the user can safely modify the message after send()
+            // returns without affecting the in-flight message
+            msg = (ActiveMQMessage) amqMsg.copy();
+            msg.setConnection(connection);
+            msg.onSend();
+            msg.setProducerId(msg.getMessageId().getProducerId());
+
+            if (LOG.isTraceEnabled()) {
+                LOG.trace(getSessionId() + " async sending message: " + msg);
+            }
+
+            // Perform the wire-level send synchronously while holding sendMutex.
+            // This ensures messages are delivered to the broker in send order.
+            // Capture any send failure so the callback can be invoked outside sendMutex,
+            // preventing a deadlock if the CompletionListener calls producer.send().
+            try {
+                this.connection.syncSendPacket(msg);
+            } catch (JMSException sendEx) {
+                sendException = sendEx;
+            }
+        }
+
+        // Both success and error callbacks are invoked outside sendMutex to avoid deadlock.
+        // A CompletionListener is allowed to call producer.send() which would re-acquire sendMutex.
+        final JMSException failure = sendException;
+        final Future<?> future = submitCompletionListener(() -> {
+            if (failure != null) {
+                completionListener.onException(originalMessage, failure);
+            } else {
+                completionListener.onCompletion(originalMessage);
+            }
+        });
+
+        // A send made from a callback must not wait: its own callback is queued behind the running
+        // one, on this session or on another session whose callback may be waiting for this one
+        if (!IN_COMPLETION_LISTENER.get()) {
+            awaitAsyncSendFuture(future);
+        }
+    }
+
+    /**
+     * Queues a CompletionListener callback on the session's callback executor. Callbacks run one at a
+     * time in send order, and never on the thread that called send (spec 7.3.8).
+     */
+    private Future<?> submitCompletionListener(final Runnable callback) {
+        final Runnable invocation = () -> {
+            completionListenerThread.set(Thread.currentThread());
+            IN_COMPLETION_LISTENER.set(Boolean.TRUE);
+            try {
+                callback.run();
+            } catch (final RuntimeException e) {
+                LOG.warn("CompletionListener threw an exception", e);
+            } finally {
+                IN_COMPLETION_LISTENER.remove();
+                completionListenerThread.set(null);
+                releasePendingCompletionListener();
+            }
+        };
+        synchronized (pendingCompletionListenersLock) {
+            pendingCompletionListeners++;
+        }
+        try {
+            if (Thread.currentThread() == completionListenerThread.get()) {
+                // sent from a callback of this session, which may be running on the executor thread itself
+                return asyncSendExecutor.submit(() -> runOnNewThread(invocation));
+            }
+            return asyncSendExecutor.submit(invocation);
+        } catch (final RejectedExecutionException e) {
+            releasePendingCompletionListener();
+            throw e;
+        }
+    }
+
+    private void releasePendingCompletionListener() {
+        synchronized (pendingCompletionListenersLock) {
+            pendingCompletionListeners--;
+            pendingCompletionListenersLock.notifyAll();
+        }
+    }
+
+    /**
+     * Blocks until every queued CompletionListener callback of this session has returned, as
+     * MessageProducer.close() requires, giving up after the same 60 seconds as session close.
+     */
+    void awaitCompletionListeners() {
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        synchronized (pendingCompletionListenersLock) {
+            while (pendingCompletionListeners > 0) {
+                final long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    LOG.warn("Session {} stopped waiting for {} CompletionListener callbacks",
+                        getSessionId(), pendingCompletionListeners);
+                    return;
+                }
+                try {
+                    TimeUnit.NANOSECONDS.timedWait(pendingCompletionListenersLock, remaining);
+                } catch (final InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }
+    }
+
+    /**
+     * Runs the callback on a new thread and waits for it, so callbacks stay serialized on the executor.
+     */
+    private void runOnNewThread(final Runnable invocation) {
+        final Thread thread = new Thread(invocation, "ActiveMQ async-send callback");
+        thread.setDaemon(true);
+        thread.start();
+        boolean interrupted = false;
+        while (thread.isAlive()) {
+            try {
+                thread.join();
+            } catch (final InterruptedException e) {
+                // keep waiting, a second callback must not start while this one runs
+                interrupted = true;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private void awaitAsyncSendFuture(final Future<?> future) throws JMSException {
+        try {
+            future.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new JMSException("Async send interrupted while waiting for CompletionListener");
+        } catch (ExecutionException e) {
+            // Should not happen since we catch all exceptions inside the submitted task
+            LOG.warn("Unexpected error executing CompletionListener", e.getCause());
+        }
+    }
+
+    /**
+     * Throws {@link jakarta.jms.IllegalStateException} if the current thread is executing a
+     * CompletionListener callback for this session. Jakarta Messaging 3.1 spec section 7.3.4 requires it
+     * for close, commit and rollback; ActiveMQ also applies it to recover, which the spec does not require.
+     * The check is session-scoped: callbacks from other sessions on the same thread are unaffected.
+     */
+    void checkNotInCompletionListenerCallback(final String operation) throws jakarta.jms.IllegalStateException {
+        if (Thread.currentThread() == completionListenerThread.get()) {
+            throw new jakarta.jms.IllegalStateException(
+                "Cannot call " + operation + "() from within a CompletionListener callback");
+        }
+    }
+
+    /**
+     * Throws {@link jakarta.jms.IllegalStateException} if the current thread is executing a
+     * MessageListener.onMessage() callback for this session, per Jakarta Messaging spec section 4.4.
+     * The check is session-scoped: callbacks from other sessions on the same thread are unaffected.
+     */
+    void checkNotInMessageListenerCallback(final String operation) throws jakarta.jms.IllegalStateException {
+        if (Thread.currentThread() == messageListenerThread.get()) {
+            throw new jakarta.jms.IllegalStateException(
+                "Cannot call " + operation + "() from within a MessageListener callback");
         }
     }
 }
