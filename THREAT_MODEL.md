@@ -345,12 +345,15 @@ and §10 for the recommended deployment posture.
    present valid credentials (or a valid TLS client cert, per config).
    *Violation symptom:* an unauthenticated connection performs
    authenticated-only operations. *(documented — authentication docs)*
-2. **Destination authorization.** Given a configured authorization plugin, a
-   principal may only `read`/`write`/`admin` destinations permitted by its
-   group's `authorizationEntry` set (wildcards included), and advisory-topic
-   access follows the documented rules. *Violation symptom:* a principal
-   consumes from / produces to / creates a destination outside its granted
-   scope. *(documented — authorization docs)*
+2. **Destination authorization.** Given a configured authorization plugin, the
+   broker enforces destination `read`/`write`/`admin` permissions from the
+   principal's group `authorizationEntry` set (wildcards included). Advisory-topic
+   access follows the documented rules. For consumers, the broker checks `read`
+   permission at creation, even on an existing connection; it does not
+   re-authorize existing consumers after a runtime read ACL change (see §9).
+   *Violation symptom:* a new consumer is admitted, a message is produced, or
+   a destination is created despite the applicable ACL denying that operation.
+   *(documented — authorization docs, `SECURITY.md`)*
 3. **Deserialization allow-listing for `ObjectMessage`.** With the default (or
    a narrowed) `SERIALIZABLE_PACKAGES` list, the broker and client refuse to
    deserialize classes outside the allow-list, blocking arbitrary-gadget
@@ -413,6 +416,11 @@ and §10 for the recommended deployment posture.
 - **No protection for operators against themselves.** The broker trusts actors
   already granted broker administrator rights. A client without those rights
   remains untrusted, even if it is authenticated. *(documented — `SECURITY.md`)*
+- **No automatic revocation of existing consumers on a runtime read ACL change.**
+  A consumer that was authorized when created may continue to receive newly
+  published messages while its connection remains open. This is by design, not
+  a bypass of the ACL check for new consumers. See §10 and
+  [`SECURITY.md`](./SECURITY.md#revoking-destination-read-access). *(documented)*
 - **No unbounded-resource defense by default.** Without `maxUncommittedCount`,
   `maxDestinations`, `maxFrameSize` / `maxInflatedDataSize`
   (and connection/memory limits) set, a client can drive the broker to OOM;
@@ -524,6 +532,10 @@ following. This is a contract, not a how-to.
     TLS transports with two-way authentication where supported. Broker
     authentication does not authenticate multicast discovery.
     *(documented — `SECURITY.md`)*
+14. **Close connections to revoke read access for existing consumers.** Once
+    a runtime read ACL change takes effect, close all connections carrying
+    affected consumers to stop delivery. Account for other sessions sharing
+    those connections. *(documented — `SECURITY.md`)*
 ---
 
 ## §11 Known misuse patterns
