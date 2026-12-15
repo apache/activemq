@@ -63,11 +63,19 @@ Users are expected to secure their environments
 
 11. Normal users need permission to create advisory topics but should generally **not** be given permission to read/write to those topics as those messages are meant for admins. A notable exception is for temporary destination advisory topics. For more information see the authorization section [here](https://activemq.apache.org/components/classic/documentation/security#authorization).
 
-12. Specify maxUncommittedCount (Broker) and maxDestinations (PolicyEntry) to prevent DoS attacks.
+12. **Set resource limits to reduce denial-of-service risk.** Use `maxDestinations`
+    on a `PolicyEntry` to limit destination creation and `maxUncommittedCount`
+    on the broker to limit pending sends in a single transaction.
 
-    Also specify maxOpenLocalTransactionsPerConnection (Broker) to cap how many local transactions a single connection may hold open at once, and maxOpenTransactions (Broker) for a broker-wide cap on local and XA transactions across all connections. XA transactions count only toward maxOpenTransactions, because a branch can be joined from several connections and a prepared one outlives its connection; set maxOpenTransactions if clients use XA. Both default to -1, which disables the check; 0 permits no client transactions. The recommended starting value for the per-connection limit is 1000, and operators need to adjust it to their environment: it must stay above the number of local transactions a legitimate client holds open at once on one connection, for example a pooled connection shared by many transacted sessions. The per-connection default is expected to become 1000 in 7.0. The limits apply to transactions that clients begin. Transactions the broker starts itself (prepared XA transactions recovered at startup, and the local transaction a virtual topic with transactedSend uses for its fan-out) are counted toward maxOpenTransactions but are never refused.
+    Set `maxOpenLocalTransactionsPerConnection` to cap open local transactions per
+    connection. Start at 1,000 and adjust for legitimate peak concurrency,
+    including pooled connections. Set `maxOpenTransactions` to cap open local and
+    XA transactions across the broker, including prepared XA branches. XA
+    transactions count only toward the broker-wide limit.
 
-    OpenWire over the HTTP tunnel (`http://`, `https://`) sends a refused begin, like any other broker error, to the client as XML. On Java 17 and later, both the broker and the client JVM need `--add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/java.util=ALL-UNNAMED` to write and read the exception. `bin/activemq` sets them for the broker; embedded brokers and client applications must add them. Without them the HTTP connection fails instead, and its other open transactions are rolled back.
+    Both open-transaction limits default to `-1` (disabled); `0` rejects all
+    client transaction starts in the applicable scope. Broker-internal
+    transactions count toward the broker-wide limit but are not rejected by it.
 
 13. Administrators are expected to change the default password (and optionally the default 'admin' user id)
 
@@ -108,12 +116,45 @@ Plain HTTP provides no transport encryption or integrity protection. For secure
 messaging, use a TLS-enabled transport such as `ssl://`, preferably with two-way
 TLS.
 
+OpenWire over the HTTP tunnel (`http://` or `https://`) sends broker errors,
+including rejected transaction starts, as XML. On Java 17 and later, both the
+broker and client JVMs need these options to write and read the exceptions:
+
+```text
+--add-opens java.base/java.lang=ALL-UNNAMED
+--add-opens java.base/java.util=ALL-UNNAMED
+```
+
+`bin/activemq` sets these options for the broker. Set them explicitly for
+embedded brokers and client applications. Without them, the HTTP connection
+fails instead, and its other open transactions are rolled back.
+
 Reports that depend on an untrusted participant injecting or altering traffic on
 these trusted-only networks are outside the supported security model. This
 includes forged discovery announcements that direct outbound requests (SSRF),
 trigger embedded broker creation, or exhaust resources through those actions.
 This exclusion does not cover independent authentication or authorization
 bypasses, or failures of configured TLS or other security controls.
+
+### Restricting wildcard and composite destinations
+
+The optional `wildcardAuthorizationPlugin` supplements destination ACLs. It
+controls which wildcard and composite destinations clients and network bridges
+may use to produce or consume messages or to create destinations. For each
+kind independently, no rules means no restriction from this plugin; once rules
+exist, unmatched requests are denied. Single concrete destinations are unaffected.
+
+The broker identifies durable subscriptions by client ID and subscription name,
+not by a persisted authenticated identity. A wildcard durable can match new
+topics while its subscriber is offline. After a restart, the broker cannot
+determine the subscriber's read permissions from the stored subscription alone.
+Allow wildcard topic subscriptions only where the permitted roles can read every
+matching topic, including topics created later. Otherwise, require explicit topic
+subscriptions.
+
+When changing these rules or topic ACLs, review existing durable subscriptions
+and account for advisory subscriptions used by JMS clients and network bridges.
+See the [example configuration](assembly/src/release/examples/conf/activemq-wildcard-authorization.xml).
 
 ## ActiveMQ Security Improvement Project
 
