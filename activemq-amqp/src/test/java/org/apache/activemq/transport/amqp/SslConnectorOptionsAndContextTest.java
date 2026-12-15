@@ -127,6 +127,21 @@ public class SslConnectorOptionsAndContextTest {
     }
 
     /**
+     * verifyHostName is applied to the accepted socket or engine later than the
+     * other options and has to leave them as they are.
+     */
+    @Test(timeout = 60000)
+    public void testVerifyHostNameKeepsOtherTransportOptions() throws Exception {
+        var connector = addConnector(HARDENED + "&transport.verifyHostName=true", sslContext(KEYSTORE));
+        broker.start();
+        broker.waitUntilStarted();
+
+        assertThrows(IOException.class, () -> handshake(connector, null));
+        // the certificate is trusted but names localhost, the connection comes from 127.0.0.1
+        assertThrows(IOException.class, () -> handshake(connector, keyManagers(KEYSTORE)));
+    }
+
+    /**
      * Confirms current behavior: an unknown {@code transport.} option is silently
      * dropped and the connector still binds with the valid options applied.
      * If option validation is ever tightened this test must change with it.
