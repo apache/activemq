@@ -128,6 +128,7 @@ public class TransportConnector implements Connector, BrokerServiceAware {
         rc.setName(getName());
         rc.setTaskRunnerFactory(getTaskRunnerFactory());
         rc.setUri(getUri());
+        rc.setSslContext(getSslContext());
         rc.setBrokerService(brokerService);
         rc.setUpdateClusterClients(isUpdateClusterClients());
         rc.setRebalanceClusterClients(isRebalanceClusterClients());
