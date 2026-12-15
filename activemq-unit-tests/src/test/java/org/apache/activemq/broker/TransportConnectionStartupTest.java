@@ -37,6 +37,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
+import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 
 import org.apache.activemq.broker.region.RegionBroker;
@@ -74,6 +75,7 @@ public class TransportConnectionStartupTest {
         CountDownLatch socketClosed = new CountDownLatch(1);
         SocketException handshakeFailure = new SocketException("SSL socket closed");
         SSLSocket socket = mock(SSLSocket.class);
+        when(socket.getSSLParameters()).thenReturn(new SSLParameters());
         when(socket.getInputStream()).thenReturn(InputStream.nullInputStream());
         when(socket.getOutputStream()).thenReturn(OutputStream.nullOutputStream());
         doAnswer(invocation -> {

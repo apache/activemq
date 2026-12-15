@@ -25,6 +25,7 @@ import java.io.OutputStream;
 import java.security.cert.X509Certificate;
 
 import javax.management.remote.JMXPrincipal;
+import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
 
 import junit.framework.TestCase;
@@ -102,6 +103,19 @@ public class SslTransportTest extends TestCase {
 
         assertEquals("Received certificate distinguished name did not match the one transmitted.", certDistinguishedName, receivedCert.getSubjectDN().getName());
 
+    }
+
+    public void testVerifyHostNamePreservesRequiredClientAuthentication() throws Exception {
+        try (SSLSocket socket = (SSLSocket) SSLContext.getDefault().getSocketFactory().createSocket()) {
+            socket.setNeedClientAuth(true);
+            SslTransport transport = new SslTransport(new OpenWireFormat(), socket);
+            transport.setVerifyHostName(true);
+
+            transport.initialiseSocket(socket);
+
+            assertTrue("Hostname verification must not clear required client authentication", socket.getNeedClientAuth());
+            assertEquals("HTTPS", socket.getSSLParameters().getEndpointIdentificationAlgorithm());
+        }
     }
 
     public void testHandshakeErrorClosesSocketBeforeReadingCommands() throws Exception {

@@ -53,6 +53,7 @@ import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLEngineResult;
 import javax.net.ssl.SSLEngineResult.HandshakeStatus;
 import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLServerSocketFactory;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSessionContext;
@@ -280,6 +281,7 @@ public abstract class SslTransportHandshakeFailureTestSupport {
                 SSLSocket sslSocket = mock(SSLSocket.class);
                 socket = sslSocket;
                 when(sslSocket.getSession()).thenReturn(session);
+                when(sslSocket.getSSLParameters()).thenReturn(new SSLParameters());
                 when(sslSocket.getInputStream()).thenReturn(input);
                 when(sslSocket.getOutputStream()).thenReturn(new ByteArrayOutputStream());
                 doAnswer(invocation -> {

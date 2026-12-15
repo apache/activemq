@@ -196,7 +196,8 @@ public class SslTransport extends TcpTransport implements TimeStampStream {
 
         // Lets try to configure the SSL SNI field.  Handy in case your using
         // a single proxy to route to different messaging apps.
-        final SSLParameters sslParams = new SSLParameters();
+        // Start from the parameters the socket has, setSSLParameters replaces them all.
+        final SSLParameters sslParams = ((SSLSocket) this.socket).getSSLParameters();
         if (remoteLocation != null) {
             sslParams.setServerNames(Collections.singletonList(new SNIHostName(remoteLocation.getHost())));
         }
