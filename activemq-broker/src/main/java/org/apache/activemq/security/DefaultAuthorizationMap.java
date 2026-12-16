@@ -33,7 +33,7 @@ import org.apache.activemq.filter.DestinationMapEntry;
  *
  *
  */
-public class DefaultAuthorizationMap extends DestinationMap implements AuthorizationMap {
+public class DefaultAuthorizationMap extends DestinationMap implements AuthorizationMap, WildcardPublishAuthorization {
 
     public static final String DEFAULT_GROUP_CLASS = "org.apache.activemq.jaas.GroupPrincipal";
 
@@ -130,6 +130,12 @@ public class DefaultAuthorizationMap extends DestinationMap implements Authoriza
             answer.addAll(entry.getWriteACLs());
         }
         return answer;
+    }
+
+    @Override
+    public synchronized boolean isAuthorizedToWriteToPattern(ActiveMQDestination destination, SecurityContext securityContext) {
+        return (defaultEntry != null && securityContext.isInOneOf(defaultEntry.getWriteACLs()))
+                || hasCoveringEntry(destination, entry -> securityContext.isInOneOf(((AuthorizationEntry) entry).getWriteACLs()));
     }
 
     public AuthorizationEntry getEntryFor(ActiveMQDestination destination) {

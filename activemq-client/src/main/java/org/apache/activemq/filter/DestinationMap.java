@@ -16,6 +16,7 @@
  */
 package org.apache.activemq.filter;
 
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -23,6 +24,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.SortedSet;
 import java.util.TreeSet;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import org.apache.activemq.command.ActiveMQDestination;
@@ -193,6 +195,59 @@ public class DestinationMap {
         Set answer = new HashSet();
         getRootNode(key).appendMatchingValues(answer, paths, 0, deep);
         return answer;
+    }
+
+    /** Returns whether a single entry grants access to the entire non-composite pattern. */
+    public synchronized boolean hasCoveringEntry(ActiveMQDestination pattern, Predicate<Object> grantsAccess) {
+        String[] paths = pattern.getDestinationPaths();
+        int prefixLength = 0;
+        while (prefixLength < paths.length && !ANY_DESCENDENT.equals(paths[prefixLength])) {
+            prefixLength++;
+        }
+        // A terminal '>' also matches its prefix, except for the empty destination.
+        int minLength = prefixLength < paths.length && (prefixLength == 0 || prefixLength != paths.length - 1)
+                ? prefixLength + 1 : prefixLength;
+        return hasCoveringEntry(getRootNode(pattern), paths, 0, prefixLength, minLength, grantsAccess);
+    }
+
+    private static boolean hasCoveringEntry(DestinationNode node, String[] paths, int depth, int prefixLength,
+                                            int minLength, Predicate<Object> grantsAccess) {
+        if (node == null) {
+            return false;
+        }
+        DestinationNode tail = node.getChild(ANY_DESCENDENT);
+        if (tail != null && (hasGrant(tail.getValues(), grantsAccess)
+                || (depth < minLength && hasDescendantGrant(tail, grantsAccess)))) {
+            return true;
+        }
+        if (depth == minLength) {
+            return prefixLength == paths.length && hasGrant(node.getValues(), grantsAccess);
+        }
+
+        // A literal ACL segment cannot contain a wildcard segment of the publish pattern.
+        if (depth < prefixLength && !ANY_CHILD.equals(paths[depth])
+                && hasCoveringEntry(node.getChild(paths[depth]), paths, depth + 1, prefixLength, minLength, grantsAccess)) {
+            return true;
+        }
+        return hasCoveringEntry(node.getChild(ANY_CHILD), paths, depth + 1, prefixLength, minLength, grantsAccess);
+    }
+
+    private static boolean hasGrant(Collection<?> values, Predicate<Object> grantsAccess) {
+        for (Object value : values) {
+            if (grantsAccess.test(value)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasDescendantGrant(DestinationNode node, Predicate<Object> grantsAccess) {
+        for (DestinationNode child : node.getChildren()) {
+            if (hasGrant(child.getValues(), grantsAccess) || hasDescendantGrant(child, grantsAccess)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
