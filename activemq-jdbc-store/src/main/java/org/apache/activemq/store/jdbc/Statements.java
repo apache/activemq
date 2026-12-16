@@ -33,8 +33,8 @@ public class Statements {
     protected String sequenceDataType = "BIGINT";
     protected String longDataType = "BIGINT";
     protected String stringIdDataType = "VARCHAR(250)";
-    // the owner is always a hash of 64 hex digits
-    protected String xidOwnerDataType = "VARCHAR(64)";
+    // always two hashes of 64 hex digits, see JdbcMemoryTransactionStore
+    protected String xidOwnerDataType = "VARCHAR(128)";
     protected boolean useExternalMessageReferences;
 
     private String tablePrefix = "";
@@ -859,7 +859,7 @@ public class Statements {
     }
 
     /**
-     * The type of the XID_OWNER columns. It needs room for 64 ASCII characters, and does not
+     * The type of the XID_OWNER columns. It needs room for 128 ASCII characters, and does not
      * depend on the type of the other string columns.
      */
     public void setXidOwnerDataType(String xidOwnerDataType) {
