@@ -24,8 +24,6 @@ import org.apache.activemq.command.TransactionInfo;
 import org.apache.activemq.command.XATransactionId;
 import org.apache.activemq.store.kahadb.KahaDBPersistenceAdapter;
 import org.apache.activemq.util.IOHelper;
-import org.junit.experimental.categories.Category;
-import org.apache.activemq.test.annotations.ParallelTest;
 
 /**
  * Recovers from a KahaDB store captured before the prepare record carried a user id. The
@@ -34,7 +32,6 @@ import org.apache.activemq.test.annotations.ParallelTest;
  * not scoped, so a named user, as a transaction manager on a broker with authentication
  * would be, can recover and complete it.
  */
-@Category(ParallelTest.class)
 public class XARecoveryOldFormatJournalTest extends BrokerTestSupport {
 
     @Override
@@ -50,6 +47,7 @@ public class XARecoveryOldFormatJournalTest extends BrokerTestSupport {
         broker.setUseJmx(false);
         broker.setPersistent(true);
         broker.setScopeXaTransactionsByUser(true);
+        broker.setPlugins(new BrokerPlugin[] {new XARecoveryUserScopeBrokerTest.AuthenticateAnyUserPlugin()});
         var kaha = new KahaDBPersistenceAdapter();
         kaha.setDirectory(store);
         kaha.setJournalMaxFileLength(16 * 1024);

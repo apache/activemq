@@ -1129,7 +1129,7 @@ public class DefaultJDBCAdapter implements JDBCAdapter {
             s = c.getConnection().prepareStatement(this.statements.getFindAckXidOwnersStatement());
             rs = s.executeQuery();
             while (rs.next()) {
-                byte[] encodedXid = Base64.getDecoder().decode(rs.getString(1));
+                byte[] encodedXid = parseBase64Binary(rs.getString(1));
                 jdbcMemoryTransactionStore.recoverAckXidOwner(encodedXid, rs.getString(2));
             }
         } catch (SQLException e) {

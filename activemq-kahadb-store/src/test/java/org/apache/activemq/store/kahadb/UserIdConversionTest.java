@@ -24,17 +24,15 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.List;
 
 import org.apache.activemq.command.XATransactionId;
 import org.apache.activemq.store.kahadb.data.KahaCommitCommand;
 import org.apache.activemq.store.kahadb.data.KahaPrepareCommand;
 import org.apache.activemq.store.kahadb.disk.journal.Location;
+import org.apache.activemq.util.HexSupport;
 import org.junit.Test;
-import org.junit.experimental.categories.Category;
 
-@Category(ParallelTest.class)
 public class UserIdConversionTest {
 
     /**
@@ -94,7 +92,7 @@ public class UserIdConversionTest {
         }
         MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
         for (int i = 0; i < 1000; i++) {
-            owners.add(HexFormat.of().formatHex(sha256.digest(("user" + i).getBytes(StandardCharsets.UTF_8))));
+            owners.add(HexSupport.toHexFromBytes(sha256.digest(("user" + i).getBytes(StandardCharsets.UTF_8))));
         }
         return owners;
     }

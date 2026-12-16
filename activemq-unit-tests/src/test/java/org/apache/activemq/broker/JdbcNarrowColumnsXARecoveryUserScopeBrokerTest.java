@@ -18,14 +18,11 @@ package org.apache.activemq.broker;
 
 import org.apache.activemq.store.jdbc.Statements;
 import org.apache.activemq.store.jdbc.adapter.InformixJDBCAdapter;
-import org.junit.experimental.categories.Category;
-import org.apache.activemq.test.annotations.ParallelTest;
 
 /**
  * The user scoping tests with the string columns of the Informix dialect, the narrowest ones.
  * The other Informix column types do not exist in Derby.
  */
-@Category(ParallelTest.class)
 public class JdbcNarrowColumnsXARecoveryUserScopeBrokerTest extends JdbcXARecoveryUserScopeBrokerTest {
 
     @Override

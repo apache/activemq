@@ -24,15 +24,12 @@ import org.apache.activemq.command.ActiveMQQueue;
 import org.apache.activemq.store.kahadb.FilteredKahaDBPersistenceAdapter;
 import org.apache.activemq.store.kahadb.KahaDBPersistenceAdapter;
 import org.apache.activemq.store.kahadb.MultiKahaDBPersistenceAdapter;
-import org.junit.experimental.categories.Category;
-import org.apache.activemq.test.annotations.ParallelTest;
 
 /**
  * The user scoping tests on mKahaDB, with each prepared branch sending to queues kept in two
  * different stores. Recovery reports such a branch once per store, so a restart has to
  * recover the named branch from both without the owner check rejecting the second report.
  */
-@Category(ParallelTest.class)
 public class mKahaDBXARecoveryUserScopeBrokerTest extends XARecoveryUserScopeBrokerTest {
 
     @Override

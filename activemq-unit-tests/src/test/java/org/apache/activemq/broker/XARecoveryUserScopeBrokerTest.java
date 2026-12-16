@@ -19,9 +19,10 @@ package org.apache.activemq.broker;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.security.MessageDigest;
+import java.security.Principal;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import javax.transaction.xa.XAException;
@@ -34,35 +35,60 @@ import org.apache.activemq.command.ConsumerInfo;
 import org.apache.activemq.command.DataArrayResponse;
 import org.apache.activemq.command.Message;
 import org.apache.activemq.command.MessageAck;
+import org.apache.activemq.command.SessionInfo;
 import org.apache.activemq.command.TransactionInfo;
 import org.apache.activemq.command.XATransactionId;
+import org.apache.activemq.security.SecurityContext;
+import org.apache.activemq.util.HexSupport;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LogEvent;
 import org.apache.logging.log4j.core.Logger;
 import org.apache.logging.log4j.core.appender.AbstractAppender;
 import org.apache.logging.log4j.core.config.Property;
-import org.junit.experimental.categories.Category;
-import org.apache.activemq.test.annotations.ParallelTest;
 
 /**
  * When scopeXaTransactionsByUser is enabled, recovery and completion of prepared XA
  * transactions are limited to the user that prepared them. A prepared branch outlives its
  * connection and is resumable by a later connection from the same user, including across a
  * broker restart, while a different user neither sees it nor can complete it: commit,
- * rollback and forget report XAER_NOTA. With no authenticated user (null) the branches still
- * work end to end, and a branch with no recorded owner is not scoped. Subclasses run these
- * tests on the other stores.
+ * rollback and forget report XAER_NOTA. On a broker without authentication every connection has
+ * access to every branch, whatever user name it sends, and a branch with no recorded owner is
+ * not scoped. Subclasses run these tests on the other stores.
  */
-@Category(ParallelTest.class)
 public class XARecoveryUserScopeBrokerTest extends BrokerRestartTestSupport {
 
     protected ConnectionInfo lastConnectionInfo;
+    private SessionInfo lastSessionInfo;
+    private ConsumerInfo durable;
+    /** Takes effect with the next start of the broker. */
+    protected boolean authentication = true;
+
+    /** Authenticates every connection as the user that it names. */
+    static class AuthenticateAnyUserPlugin implements BrokerPlugin {
+        @Override
+        public Broker installPlugin(Broker broker) {
+            return new BrokerFilter(broker) {
+                @Override
+                public void addConnection(ConnectionContext context, ConnectionInfo info) throws Exception {
+                    context.setSecurityContext(new SecurityContext(info.getUserName()) {
+                        @Override
+                        public Set<Principal> getPrincipals() {
+                            return Set.of();
+                        }
+                    });
+                    super.addConnection(context, info);
+                }
+            };
+        }
+    }
 
     @Override
     protected void configureBroker(BrokerService broker) throws Exception {
         super.configureBroker(broker);
-        broker.setScopeXaTransactionsByUser(true);
+        if (authentication) {
+            broker.setPlugins(new BrokerPlugin[] {new AuthenticateAnyUserPlugin()});
+        }
         broker.setPersistent(true);
     }
 
@@ -138,39 +164,9 @@ public class XARecoveryUserScopeBrokerTest extends BrokerRestartTestSupport {
         var queue = new ActiveMQQueue("ACKS.QUEUE");
         var topic = new ActiveMQTopic("ACKS.TOPIC");
 
-        var tom = createConnection();
-        var tomInfo = createConnectionInfo();
-        tomInfo.setUserName("tom");
-        tomInfo.setClientId("tom-client");
-        tom.send(tomInfo);
-        var sessionInfo = createSessionInfo(tomInfo);
-        tom.send(sessionInfo);
-        var producerInfo = createProducerInfo(sessionInfo);
-        tom.send(producerInfo);
-        var durable = createConsumerInfo(sessionInfo, topic);
-        durable.setSubscriptionName("durable");
-        tom.send(durable);
-
-        for (ActiveMQDestination destination : new ActiveMQDestination[] {queue, topic}) {
-            var message = createMessage(producerInfo, destination);
-            message.setPersistent(true);
-            tom.request(message);
-        }
-        var queueConsumer = createConsumerInfo(sessionInfo, queue);
-        tom.send(queueConsumer);
-
-        // one branch acknowledges a queue message and a durable subscription message
-        var txid = createXATransaction(sessionInfo);
-        tom.send(createBeginTransaction(tomInfo, txid));
-        for (int i = 0; i < 2; i++) {
-            Message message = receiveMessage(tom);
-            assertNotNull(message);
-            ConsumerInfo consumer = message.getDestination().isTopic() ? durable : queueConsumer;
-            MessageAck ack = createAck(consumer, message, 1, MessageAck.STANDARD_ACK_TYPE);
-            ack.setTransactionId(txid);
-            tom.send(ack);
-        }
-        tom.request(createPrepareTransaction(tomInfo, txid));
+        var tom = subscribe("tom", topic);
+        sendTo(tom, queue, topic);
+        var txid = prepareAcks(tom, queue);
 
         restartBroker();
 
@@ -189,7 +185,70 @@ public class XARecoveryUserScopeBrokerTest extends BrokerRestartTestSupport {
                 broker.getDestination(queue).getDestinationStatistics().getMessages().getCount());
     }
 
-    public void testUnauthenticatedUserWorksWhenEnabled() throws Exception {
+    /** The user names are what the clients are configured with, the broker has not checked them. */
+    public void testUserNamesDoNotMatterWithoutAuthentication() throws Exception {
+        authentication = false;
+        restartBroker();
+
+        var tom = connectionForUser("tom");
+        var committed = prepare(tom, lastConnectionInfo);
+        var rolledBack = prepare(tom, lastConnectionInfo);
+        var forgotten = prepare(tom, lastConnectionInfo);
+        var bob = connectionForUser("bob");
+        var bobInfo = lastConnectionInfo;
+        assertEquals("bob recovers the transactions", 3, recoverCount(bob, bobInfo));
+        bob.request(createCommitTransaction2Phase(bobInfo, committed));
+        bob.request(new TransactionInfo(bobInfo.getConnectionId(), forgotten, TransactionInfo.FORGET));
+
+        restartBroker();
+
+        for (String user : new String[] {"tom", null}) {
+            var connection = connectionForUser(user);
+            assertEquals(user + " recovers the transaction", 1, recoverCount(connection, lastConnectionInfo));
+        }
+        var bobAgain = connectionForUser("bob");
+        assertEquals("bob recovers the transaction", 1, recoverCount(bobAgain, lastConnectionInfo));
+        bobAgain.request(createRollbackTransaction(lastConnectionInfo, rolledBack));
+        assertEquals(0, recoverCount(bobAgain, lastConnectionInfo));
+        assertEquals(0, broker.getAdminView().getInvalidXATransactionOwnerIdCount());
+        assertMessagesOnDestination(1);
+    }
+
+    /** Nobody could complete the prepared branches otherwise. */
+    public void testAuthenticationIsTurnedOff() throws Exception {
+        var xid = prepare(connectionForUser("tom"), lastConnectionInfo);
+
+        authentication = false;
+        restartBroker();
+
+        for (String user : new String[] {null, "tom", "bob"}) {
+            var connection = connectionForUser(user);
+            assertEquals(user + " recovers the transaction", 1, recoverCount(connection, lastConnectionInfo));
+        }
+        var bob = connectionForUser("bob");
+        bob.request(createCommitTransaction2Phase(lastConnectionInfo, xid));
+        assertEquals(0, recoverCount(bob, lastConnectionInfo));
+        assertMessagesOnDestination(1);
+    }
+
+    /** The user name of a branch from before was not checked, so it does not make anybody the owner. */
+    public void testAuthenticationIsTurnedOn() throws Exception {
+        authentication = false;
+        restartBroker();
+        var xid = prepare(connectionForUser("tom"), lastConnectionInfo);
+
+        authentication = true;
+        restartBroker();
+
+        var bob = connectionForUser("bob");
+        assertEquals("bob recovers the transaction", 1, recoverCount(bob, lastConnectionInfo));
+        bob.request(createCommitTransaction2Phase(lastConnectionInfo, xid));
+        assertEquals(0, recoverCount(bob, lastConnectionInfo));
+        assertMessagesOnDestination(1);
+    }
+
+    /** The login modules accept the connection and no user is known. */
+    public void testUnknownUserWorksWhenEnabled() throws Exception {
         var anon = connectionForUser(null);
         var anonInfo = lastConnectionInfo;
         var xid = prepare(anon, anonInfo);
@@ -441,7 +500,51 @@ public class XARecoveryUserScopeBrokerTest extends BrokerRestartTestSupport {
     protected static String sha256(String text) throws Exception {
         var characters = new ByteArrayOutputStream();
         new DataOutputStream(characters).writeChars(text);
-        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(characters.toByteArray()));
+        return HexSupport.toHexFromBytes(MessageDigest.getInstance("SHA-256").digest(characters.toByteArray()));
+    }
+
+    /** A connection with a durable subscription, which keeps its client id with every user. */
+    protected StubConnection subscribe(String user, ActiveMQTopic topic) throws Exception {
+        var connection = createConnection();
+        lastConnectionInfo = createConnectionInfo();
+        lastConnectionInfo.setUserName(user);
+        lastConnectionInfo.setClientId("client");
+        connection.send(lastConnectionInfo);
+        lastSessionInfo = createSessionInfo(lastConnectionInfo);
+        connection.send(lastSessionInfo);
+        durable = createConsumerInfo(lastSessionInfo, topic);
+        durable.setSubscriptionName("durable");
+        connection.request(durable);
+        return connection;
+    }
+
+    protected void sendTo(StubConnection connection, ActiveMQDestination... destinations) throws Exception {
+        var producerInfo = createProducerInfo(lastSessionInfo);
+        connection.send(producerInfo);
+        for (ActiveMQDestination destination : destinations) {
+            var message = createMessage(producerInfo, destination);
+            message.setPersistent(true);
+            connection.request(message);
+        }
+    }
+
+    /** One branch acknowledges a message of the queue and one of the durable subscription. */
+    protected XATransactionId prepareAcks(StubConnection connection, ActiveMQQueue queue) throws Exception {
+        var connectionInfo = lastConnectionInfo;
+        var queueConsumer = createConsumerInfo(lastSessionInfo, queue);
+        connection.send(queueConsumer);
+        var txid = createXATransaction(lastSessionInfo);
+        connection.send(createBeginTransaction(connectionInfo, txid));
+        for (int i = 0; i < 2; i++) {
+            Message message = receiveMessage(connection);
+            assertNotNull(message);
+            ConsumerInfo consumer = message.getDestination().isTopic() ? durable : queueConsumer;
+            MessageAck ack = createAck(consumer, message, 1, MessageAck.STANDARD_ACK_TYPE);
+            ack.setTransactionId(txid);
+            connection.send(ack);
+        }
+        connection.request(createPrepareTransaction(connectionInfo, txid));
+        return txid;
     }
 
     protected StubConnection connectionForUser(String user) throws Exception {

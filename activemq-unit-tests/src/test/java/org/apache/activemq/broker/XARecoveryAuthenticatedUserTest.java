@@ -34,19 +34,16 @@ import org.apache.activemq.command.XATransactionId;
 import org.apache.activemq.jaas.GuestLoginModule;
 import org.apache.activemq.jaas.PropertiesLoginModule;
 import org.apache.activemq.security.JaasAuthenticationPlugin;
-import org.apache.activemq.test.annotations.ParallelTest;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
-import org.junit.experimental.categories.Category;
 
 /**
  * A prepared XA transaction belongs to the user that the login modules authenticated, not to the
  * user name that the client sent. Everybody who is logged in as guest is the same user, whatever
  * name they sent, and shares the transactions of guest. They do not get those of the user that
- * they named. OAuth2XARecoveryTest covers users that are taken from a token.
+ * they named.
  */
-@Category(ParallelTest.class)
 public class XARecoveryAuthenticatedUserTest {
 
     private static final String BROKER = "XARecoveryAuthenticatedUserTest";

@@ -16,29 +16,33 @@
  */
 package org.apache.activemq.broker;
 
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.io.File;
+import java.security.MessageDigest;
 import java.util.Map;
 import java.util.TreeMap;
 
 import org.apache.activemq.command.ActiveMQDestination;
 import org.apache.activemq.command.ActiveMQQueue;
+import org.apache.activemq.command.ActiveMQTopic;
+import org.apache.activemq.command.XATransactionId;
 import org.apache.activemq.store.jdbc.DataSourceServiceSupport;
 import org.apache.activemq.store.jdbc.JDBCPersistenceAdapter;
 import org.apache.activemq.store.jdbc.Statements;
+import org.apache.activemq.util.HexSupport;
 import org.apache.activemq.util.IOHelper;
 import org.apache.derby.jdbc.EmbeddedXADataSource;
-import org.junit.experimental.categories.Category;
-import org.apache.activemq.test.annotations.ParallelTest;
 
 /**
  * The user scoping tests on the JDBC store, which records the owner of a prepared branch in
  * the optional XID_OWNER column of its message and ack rows.
  */
-@Category(ParallelTest.class)
 public class JdbcXARecoveryUserScopeBrokerTest extends XARecoveryUserScopeBrokerTest {
 
     protected EmbeddedXADataSource dataSource;
     private boolean createTablesOnStartup = true;
+    private boolean olderBroker;
 
     @Override
     protected void setUp() throws Exception {
@@ -61,6 +65,10 @@ public class JdbcXARecoveryUserScopeBrokerTest extends XARecoveryUserScopeBroker
         jdbc.setDataSource(dataSource);
         jdbc.setCreateTablesOnStartup(createTablesOnStartup);
         configureStatements(jdbc.getStatements());
+        if (olderBroker) {
+            // it neither reads nor writes the owner, as when it does not find the column
+            jdbc.getStatements().setXidOwnerColumnCheckStatements(new String[] {"SELECT NO_SUCH_COLUMN FROM ACTIVEMQ_MSGS"});
+        }
         broker.setPersistenceAdapter(jdbc);
     }
 
@@ -109,8 +117,55 @@ public class JdbcXARecoveryUserScopeBrokerTest extends XARecoveryUserScopeBroker
         assertEquals(0, recoverCount(tomAgain, tomInfo));
     }
 
+    public void testOwnerOfAnEarlierBranchAfterADowngrade() throws Exception {
+        checkOwnerOfAnEarlierBranch(false);
+    }
+
+    public void testOwnerOfAnEarlierBranchCompletedByAnOlderBroker() throws Exception {
+        checkOwnerOfAnEarlierBranch(true);
+    }
+
+    /**
+     * A row can be used by one branch after the other: an acknowledged message that is delivered
+     * again after a rollback, and a durable subscription. An older broker does not change the
+     * owner that is already there, which is the one of the earlier branch.
+     */
+    private void checkOwnerOfAnEarlierBranch(boolean completedByOlderBroker) throws Exception {
+        var queue = new ActiveMQQueue("EARLIER.QUEUE");
+        var topic = new ActiveMQTopic("EARLIER.TOPIC");
+        var tom = subscribe("tom", topic);
+        sendTo(tom, queue, topic);
+        var tomXid = prepareAcks(tom, queue);
+        if (!completedByOlderBroker) {
+            tom.request(createRollbackTransaction(lastConnectionInfo, tomXid));
+        }
+
+        olderBroker = true;
+        restartBroker();
+
+        if (completedByOlderBroker) {
+            var tomAgain = connectionForUser("tom");
+            tomAgain.request(createRollbackTransaction(lastConnectionInfo, tomXid));
+        }
+        var bobXid = prepareAcks(subscribe("bob", topic), queue);
+
+        olderBroker = false;
+        restartBroker();
+
+        // the older broker has not recorded an owner, so the branch is not scoped
+        for (String user : new String[] {"tom", "bob"}) {
+            var connection = connectionForUser(user);
+            assertEquals(user + " recovers the transaction", 1, recoverCount(connection, lastConnectionInfo));
+        }
+        var bob = connectionForUser("bob");
+        bob.request(createCommitTransaction2Phase(lastConnectionInfo, bobXid));
+        assertEquals(0, recoverCount(bob, lastConnectionInfo));
+        assertEquals("the acknowledged queue message is gone", 0,
+                broker.getDestination(queue).getDestinationStatistics().getMessages().getCount());
+    }
+
     /** The owner always has the same length, so the column does not depend on the other string columns. */
-    public void testOwnerColumnHoldsTheHash() throws Exception {
+    public void testOwnerColumnHoldsTheHashes() throws Exception {
         // the database can be left over from an earlier run, let the broker add the columns again
         restartBroker(() -> {
             try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
@@ -121,9 +176,9 @@ public class JdbcXARecoveryUserScopeBrokerTest extends XARecoveryUserScopeBroker
         var users = new String[] {"tom", "", "u".repeat(200), "\u65e5\u672c", "tom?", "tom\ud800"};
         var expected = new TreeMap<String, Integer>();
         for (String user : users) {
-            prepare(connectionForUser(user), lastConnectionInfo);
+            var xid = prepare(connectionForUser(user), lastConnectionInfo);
             // a row for each of the two queues
-            expected.put(sha256(user), 2);
+            expected.put(sha256(user) + sha256(xid), 2);
         }
 
         var recorded = new TreeMap<String, Integer>();
@@ -131,7 +186,7 @@ public class JdbcXARecoveryUserScopeBrokerTest extends XARecoveryUserScopeBroker
             for (String table : new String[] {"ACTIVEMQ_MSGS", "ACTIVEMQ_ACKS"}) {
                 try (var columns = connection.getMetaData().getColumns(null, null, table, "XID_OWNER")) {
                     assertTrue(table, columns.next());
-                    assertEquals(table, 64, columns.getInt("COLUMN_SIZE"));
+                    assertEquals(table, 128, columns.getInt("COLUMN_SIZE"));
                 }
                 try (var columns = connection.getMetaData().getColumns(null, null, table, "XID")) {
                     assertTrue(table, columns.next());
@@ -145,6 +200,16 @@ public class JdbcXARecoveryUserScopeBrokerTest extends XARecoveryUserScopeBroker
             }
         }
         assertEquals((Map<String, Integer>) expected, recorded);
+    }
+
+    private static String sha256(XATransactionId xid) throws Exception {
+        var bytes = new ByteArrayOutputStream();
+        var data = new DataOutputStream(bytes);
+        data.writeInt(xid.getFormatId());
+        data.writeInt(xid.getGlobalTransactionId().length);
+        data.write(xid.getGlobalTransactionId());
+        data.write(xid.getBranchQualifier());
+        return HexSupport.toHexFromBytes(MessageDigest.getInstance("SHA-256").digest(bytes.toByteArray()));
     }
 
     protected int xidColumnSize() {
