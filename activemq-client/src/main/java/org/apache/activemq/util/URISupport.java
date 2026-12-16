@@ -200,7 +200,8 @@ public class URISupport {
      */
     public static URI applyParameters(URI uri, Map<String, String> queryParameters, String optionPrefix) throws URISyntaxException {
         if (queryParameters != null && !queryParameters.isEmpty()) {
-            StringBuilder newQuery = uri.getRawQuery() != null ? new StringBuilder(uri.getRawQuery()) : new StringBuilder() ;
+            String query = hasBrackets(uri) ? getOptions(uri) : uri.getRawQuery();
+            StringBuilder newQuery = query != null ? new StringBuilder(query) : new StringBuilder() ;
             for ( Map.Entry<String, String> param: queryParameters.entrySet()) {
                 if (param.getKey().startsWith(optionPrefix)) {
                     if (newQuery.length()!=0) {
@@ -213,6 +214,29 @@ public class URISupport {
             uri = createURIWithQuery(uri, newQuery.toString());
         }
         return uri;
+    }
+
+    private static boolean hasBrackets(URI uri) {
+        return stripPrefix(uri.getRawSchemeSpecificPart().trim(), "//").trim().startsWith("(");
+    }
+
+    /**
+     * Returns the options of a URI as text. For a composite one, such as failover:(tcp://host)?option, they are
+     * behind the brackets, where {@link URI#getQuery()} does not find them.
+     *
+     * @param uri
+     * 		The URI whose options are wanted.
+     *
+     * @return the text after the question mark, or null without one.
+     * @throws URISyntaxException if a bracket is not closed.
+     */
+    public static String getOptions(URI uri) throws URISyntaxException {
+        if (!hasBrackets(uri)) {
+            return uri.getQuery();
+        }
+        String ssp = stripPrefix(uri.getRawSchemeSpecificPart().trim(), "//").trim();
+        int questionMark = ssp.indexOf('?', indexOfParenthesisMatch(ssp, 0));
+        return questionMark < 0 ? null : ssp.substring(questionMark + 1);
     }
 
     @SuppressWarnings("unchecked")

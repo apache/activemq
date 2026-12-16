@@ -17,9 +17,11 @@
 package org.apache.activemq.broker.jmx;
 
 import java.io.IOException;
+import java.security.cert.X509Certificate;
 import java.util.Set;
 
 import javax.management.ObjectName;
+import javax.net.ssl.SSLSession;
 
 import org.apache.activemq.broker.Connection;
 import org.apache.activemq.broker.TransportConnection;
@@ -212,5 +214,61 @@ public class ConnectionView implements ConnectionViewMBean {
             return (info != null) ? info.toString() : "WireFormatInfo not available";
         }
         return "WireFormatInfo not available";
+    }
+
+    @Override
+    public boolean isSsl() {
+        return connection.getConnector() != null && connection.getConnector().isSsl();
+    }
+
+    @Override
+    public String getSslProtocol() {
+        SSLSession session = SslView.session(connection);
+        return session != null ? session.getProtocol() : null;
+    }
+
+    @Override
+    public String getSslCipherSuite() {
+        SSLSession session = SslView.session(connection);
+        return session != null ? session.getCipherSuite() : null;
+    }
+
+    @Override
+    public String getSslKeyExchange() {
+        return SslView.keyExchange(connection);
+    }
+
+    @Override
+    public String getSslRequestedServerName() {
+        return SslView.requestedServerName(SslView.session(connection));
+    }
+
+    @Override
+    public boolean isSslClientCertificate() {
+        return SslView.clientCertificate(connection) != null;
+    }
+
+    @Override
+    public String getSslClientSubject() {
+        X509Certificate certificate = SslView.clientCertificate(connection);
+        return certificate != null ? certificate.getSubjectX500Principal().getName() : null;
+    }
+
+    @Override
+    public String getSslClientIssuer() {
+        X509Certificate certificate = SslView.clientCertificate(connection);
+        return certificate != null ? certificate.getIssuerX500Principal().getName() : null;
+    }
+
+    @Override
+    public String getSslClientSerialNumber() {
+        X509Certificate certificate = SslView.clientCertificate(connection);
+        return certificate != null ? certificate.getSerialNumber().toString(16) : null;
+    }
+
+    @Override
+    public Long getSslClientCertificateExpiry() {
+        X509Certificate certificate = SslView.clientCertificate(connection);
+        return certificate != null ? certificate.getNotAfter().getTime() : null;
     }
 }

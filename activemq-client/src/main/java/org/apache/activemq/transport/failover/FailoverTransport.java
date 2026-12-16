@@ -1437,10 +1437,20 @@ public class FailoverTransport implements CompositeTransport {
     private URI addExtraQueryOptions(URI uri) {
         try {
             if( nestedExtraQueryOptions!=null && !nestedExtraQueryOptions.isEmpty() ) {
-                if( uri.getQuery() == null ) {
-                    uri = URISupport.createURIWithQuery(uri, nestedExtraQueryOptions);
+                String extraQueryOptions = nestedExtraQueryOptions;
+                Map<String, String> options = URISupport.parseQuery(nestedExtraQueryOptions);
+                if (options.entrySet().removeAll(URISupport.parseParameters(uri).entrySet())) {
+                    // the address has some itself, with all of them it stays equal to the one in the list
+                    extraQueryOptions = URISupport.createQueryString(options);
+                }
+                if (extraQueryOptions.isEmpty()) {
+                    return uri;
+                }
+                String query = URISupport.getOptions(uri);
+                if( query == null ) {
+                    uri = URISupport.createURIWithQuery(uri, extraQueryOptions);
                 } else {
-                    uri = URISupport.createURIWithQuery(uri, uri.getQuery()+"&"+nestedExtraQueryOptions);
+                    uri = URISupport.createURIWithQuery(uri, query+"&"+extraQueryOptions);
                 }
             }
         } catch (URISyntaxException e) {

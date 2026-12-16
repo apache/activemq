@@ -53,6 +53,8 @@ public class SslTransport extends TcpTransport implements TimeStampStream {
     private Boolean verifyHostName = null;
     // Read by WriteTimeoutFilter's polling thread; -1 means no initial handshake is active.
     private volatile long handshakeStart = -1;
+    private String[] namedGroups;
+    private boolean requirePostQuantumKeyExchange;
 
     /**
      * Connect to a remote node such as a Broker.
@@ -112,6 +114,7 @@ public class SslTransport extends TcpTransport implements TimeStampStream {
                     handshakeStart = -1;
                 }
             }
+            setSslSession(((SSLSocket) socket).getSession());
             success = true;
         } finally {
             if (!success && socket != null) {
@@ -211,6 +214,8 @@ public class SslTransport extends TcpTransport implements TimeStampStream {
         }
 
         super.initialiseSocket(sock);
+        SslParameterSupport.checkOptionNames(remoteLocation, "");
+        SslParameterSupport.apply((SSLSocket) sock, namedGroups, requirePostQuantumKeyExchange);
     }
 
     /**
@@ -250,6 +255,37 @@ public class SslTransport extends TcpTransport implements TimeStampStream {
 
     public void setVerifyHostName(Boolean verifyHostName) {
         this.verifyHostName = verifyHostName;
+    }
+
+    /**
+     * TLS named groups (key exchange algorithms) to offer, in preference order, such as
+     * {@code X25519MLKEM768,x25519}. The order of the connecting side decides, on a
+     * connector the list only limits what is accepted. A list of only post-quantum
+     * groups limits the connection to TLSv1.3. Inside failover:( ) or static:( )
+     * write the comma as %2C.
+     *
+     * <p>Needs SSLParameters.setNamedGroups of Java 20 and later, and the TLS
+     * implementation of Java itself. A group that it does not support is refused, except
+     * for a known post-quantum one when another group is left.
+     */
+    public void setNamedGroups(String namedGroups) {
+        this.namedGroups = SslParameterSupport.parseNamedGroups(namedGroups);
+    }
+
+    /**
+     * Offer only post-quantum key exchange, so a peer without it is refused. Not needed
+     * to use it: a Java version that has it negotiates it with a peer that has it too.
+     * Needs Java 20 or later, also where an update of Java 17 negotiates it.
+     *
+     * <p>With failover write it on every address, or once as
+     * {@code nested.requirePostQuantumKeyExchange}. Both cover the addresses that a broker
+     * sends to its clients. For a network connector write it on each URI inside static:( )
+     * or masterslave:( ).
+     *
+     * @param requirePostQuantumKeyExchange true or false as text, anything else is refused
+     */
+    public void setRequirePostQuantumKeyExchange(String requirePostQuantumKeyExchange) {
+        this.requirePostQuantumKeyExchange = SslParameterSupport.parseRequired(requirePostQuantumKeyExchange);
     }
 
     /**

@@ -191,6 +191,31 @@ public class URISupportTest {
         verifyParams(URISupport.parseParameters(uri));
     }
 
+    /** java.net.URI finds no query behind the brackets, so the options there were replaced */
+    @Test
+    public void testApplyParametersKeepsTheOptionsOfACompositeURI() throws Exception {
+        Map<String,String> parameters = Map.of("discovered.timeout", "3000", "other", "1");
+        for (String location : new String[] {"failover:(tcp://a:1?x=1,tcp://b:2)", "failover://(tcp://a:1?x=1,tcp://b:2)"}) {
+            URI uri = URISupport.applyParameters(new URI(location + "?randomize=false&nested.y=2"), parameters, "discovered.");
+            assertEquals(location, Map.of("randomize", "false", "nested.y", "2", "timeout", "3000"), URISupport.parseParameters(uri));
+            assertEquals(location, 2, URISupport.parseComposite(uri).getComponents().length);
+            assertEquals(location, Map.of("x", "1"), URISupport.parseParameters(URISupport.parseComposite(uri).getComponents()[0]));
+
+            uri = URISupport.applyParameters(new URI(location), parameters, "discovered.");
+            assertEquals(location, Map.of("timeout", "3000"), URISupport.parseParameters(uri));
+        }
+    }
+
+    @Test
+    public void testGetOptions() throws Exception {
+        assertEquals("a=b&c=d", URISupport.getOptions(new URI("tcp://host:1?a=b&c=d")));
+        assertNull(URISupport.getOptions(new URI("tcp://host:1")));
+        assertEquals("a=b", URISupport.getOptions(new URI("failover:(tcp://host:1?x=1)?a=b")));
+        assertEquals("a=b", URISupport.getOptions(new URI("failover://(tcp://host:1?x=1)?a=b")));
+        assertNull(URISupport.getOptions(new URI("failover:(tcp://host:1?x=1)")));
+        assertNull(URISupport.getOptions(new URI("failover://(tcp://host:1?x=1)")));
+    }
+
     private void verifyParams(Map<String,String> parameters) {
         assertEquals(parameters.get("proxyHost"), "localhost");
         assertEquals(parameters.get("proxyPort"), "80");

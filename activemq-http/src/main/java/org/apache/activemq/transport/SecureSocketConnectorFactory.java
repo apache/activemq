@@ -17,9 +17,11 @@
 package org.apache.activemq.transport;
 
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLEngine;
 
 import org.apache.activemq.broker.SslContext;
 import org.apache.activemq.transport.http.BlockingQueueTransport;
+import org.apache.activemq.transport.tcp.SslParameterSupport;
 import org.apache.activemq.util.IntrospectionSupport;
 import org.eclipse.jetty.server.Connector;
 import org.eclipse.jetty.server.HttpConfiguration;
@@ -75,7 +77,14 @@ public class SecureSocketConnectorFactory extends SocketConnectorFactory {
 
         SslContextFactory.Server factory;
         if (contextFactory == null) {
-            factory = new SslContextFactory.Server();
+            factory = new SslContextFactory.Server() {
+                // Jetty calls this for every engine, and for one when the connector starts
+                @Override
+                public void customize(SSLEngine sslEngine) {
+                    super.customize(sslEngine);
+                    SslParameterSupport.apply(sslEngine, getTransportOptions());
+                }
+            };
             if (context != null) {
                 // Should not be using this method since it does not use all of the values
                 // from the passed SslContext instance.....
@@ -117,6 +126,8 @@ public class SecureSocketConnectorFactory extends SocketConnectorFactory {
             }
             factory.setNeedClientAuth(needClientAuth);
             factory.setWantClientAuth(wantClientAuth);
+        } else if (SslParameterSupport.isRequested(getTransportOptions())) {
+            throw new IllegalArgumentException("namedGroups and requirePostQuantumKeyExchange cannot be applied to a supplied SslContextFactory");
         } else {
             factory = contextFactory;
         }

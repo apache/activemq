@@ -17,18 +17,26 @@
 package org.apache.activemq.transport;
 
 import java.io.File;
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.URI;
+import java.security.cert.X509Certificate;
+import java.util.List;
 import java.util.Map;
 
+import org.apache.activemq.transport.tcp.SslParameterSupport;
 import org.apache.activemq.util.InetAddressUtil;
 import org.apache.activemq.util.IntrospectionSupport;
 import org.eclipse.jetty.ee11.servlet.security.ConstraintMapping;
 import org.eclipse.jetty.ee11.servlet.security.ConstraintSecurityHandler;
+import org.eclipse.jetty.io.ssl.SslHandshakeListener;
 import org.eclipse.jetty.security.Constraint;
 import org.eclipse.jetty.server.Connector;
 import org.eclipse.jetty.server.Server;
+import org.eclipse.jetty.server.SslConnectionFactory;
+import org.eclipse.jetty.util.component.ContainerLifeCycle;
 import org.eclipse.jetty.util.resource.ResourceFactory;
+import org.eclipse.jetty.util.ssl.SslContextFactory;
 import org.eclipse.jetty.xml.XmlConfiguration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -89,6 +97,10 @@ abstract public class WebTransportServerSupport extends TransportServerSupport {
             setConnectorProperty("Port", Integer.TYPE, bindAddress.getPort());
             server.addConnector(connector);
         } else {
+            if (SslParameterSupport.isRequested(getTransportOptions())) {
+                // it is used as it is, so nothing would apply them
+                throw new IllegalArgumentException("namedGroups and requirePostQuantumKeyExchange cannot be applied to a connector of the Jetty configuration");
+            }
             LOG.info("Using Jetty configured connector");
             connector = server.getConnectors()[0];
             for (Connector c : server.getConnectors()) {
@@ -100,12 +112,38 @@ abstract public class WebTransportServerSupport extends TransportServerSupport {
             setConnectorProperty("Port", Integer.TYPE, bindAddress.getPort());
             server.addConnector(connector);
         }
+        if (isSslServer() && connector instanceof ContainerLifeCycle) {
+            // Jetty keeps a failed handshake to itself, the other transports report theirs
+            ((ContainerLifeCycle) connector).addBean(new SslHandshakeListener() {
+                @Override
+                public void handshakeFailed(Event event, Throwable failure) {
+                    onAcceptError(new IOException("TLS handshake with " + event.getEndPoint().getRemoteSocketAddress() + " failed: " + failure.getMessage(), failure));
+                }
+            });
+        }
         if (addr.isAnyLocalAddress()) {
             host = InetAddressUtil.getLocalHostName();
         }
         URI boundUri = new URI(bind.getScheme(), bind.getUserInfo(), host, bindAddress.getPort(), bind.getPath(), bind.getQuery(), bind.getFragment());
         setConnectURI(boundUri);
         return boundUri;
+    }
+
+    @Override
+    public String getClientCertificateMode() {
+        SslContextFactory.Server factory = sslContextFactory();
+        return factory != null ? clientCertificateMode(factory.getNeedClientAuth(), factory.getWantClientAuth()) : null;
+    }
+
+    @Override
+    public List<X509Certificate> getServerCertificates() {
+        SslContextFactory.Server factory = sslContextFactory();
+        return factory != null ? factory.getAliases().stream().map(alias -> factory.getX509(alias).getCertificate()).toList() : List.of();
+    }
+
+    private SslContextFactory.Server sslContextFactory() {
+        SslConnectionFactory factory = connector != null ? connector.getConnectionFactory(SslConnectionFactory.class) : null;
+        return factory != null ? factory.getSslContextFactory() : null;
     }
 
     protected void configureTraceMethod(ConstraintSecurityHandler securityHandler,
