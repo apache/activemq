@@ -293,18 +293,21 @@ public class BrokerView implements BrokerViewMBean {
     @Override
     public void resetStatistics() {
         safeGetBroker().getDestinationStatistics().reset();
+        brokerService.resetInvalidXATransactionOwnerIdCount();
         brokerService.resetOpenTransactionLimitExceededCount();
     }
 
     @Override
     public void enableStatistics() {
         safeGetBroker().getDestinationStatistics().setEnabled(true);
+        brokerService.setInvalidXATransactionOwnerIdStatisticEnabled(true);
         brokerService.setOpenTransactionLimitExceededStatisticEnabled(true);
     }
 
     @Override
     public void disableStatistics() {
         safeGetBroker().getDestinationStatistics().setEnabled(false);
+        brokerService.setInvalidXATransactionOwnerIdStatisticEnabled(false);
         brokerService.setOpenTransactionLimitExceededStatisticEnabled(false);
     }
 
@@ -741,6 +744,11 @@ public class BrokerView implements BrokerViewMBean {
     @Override
     public int getCurrentOpenTransactionCount() {
         return brokerService.getCurrentOpenTransactionCount();
+    }
+
+    @Override
+    public long getInvalidXATransactionOwnerIdCount() {
+        return brokerService.getInvalidXATransactionOwnerIdCount();
     }
 
     @Override

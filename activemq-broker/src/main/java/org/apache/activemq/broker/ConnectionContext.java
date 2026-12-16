@@ -64,6 +64,7 @@ public class ConnectionContext {
     private boolean clientMaster = true;
     private ConnectionState connectionState;
     private XATransactionId xid;
+    private final AtomicBoolean xaOwnerMismatchWarned = new AtomicBoolean();
 
     public ConnectionContext() {
         this.messageEvaluationContext = new NonCachedMessageEvaluationContext();
@@ -78,6 +79,16 @@ public class ConnectionContext {
         setClientId(info.getClientId());
         setUserName(info.getUserName());
         setConnectionId(info.getConnectionId());
+    }
+
+    /**
+     * Used by the TransactionBroker to warn once per connection about requests for another
+     * user's XA transaction.
+     *
+     * @return true the first time it is called
+     */
+    boolean markXaOwnerMismatchWarned() {
+        return xaOwnerMismatchWarned.compareAndSet(false, true);
     }
 
     public ConnectionContext copy() {
