@@ -250,6 +250,7 @@ maintainer stance below is what licenses that call.
 | --- | --- | --- | --- |
 | Authentication plugin (JAAS / `SimpleAuthenticationPlugin`) | **disabled** in sample `activemq.xml` | With it off, all clients are anonymous | Dev-convenience; operator must enable — *(documented, `SECURITY.md`)* |
 | Authorization plugin (`authorizationPlugin` / `authorizationEntry`) | **disabled** in sample config | With it off, any connected client can use any destination | Dev-convenience; operator must enable — *(documented)* |
+| Wildcard and composite authorization (`wildcardAuthorizationPlugin`) | **disabled** in sample config | Restricts use of wildcard and composite destinations independently when rules exist for that kind | Enable and scope rules alongside ordinary destination ACLs — see [`SECURITY.md`](./SECURITY.md#restricting-wildcard-and-composite-destinations) |
 | Enabled transport connectors | only OpenWire `tcp://0.0.0.0:61616` enabled; AMQP/STOMP/MQTT/WS commented out | Each enabled connector is a new untrusted surface | Operator opts in per protocol — *(documented, default config)* |
 | `wireFormat.maxFrameSize` | `10485760` (10 MB) in default OpenWire URI | Caps a single frame; unset → unbounded-frame OOM | Operator-tunable; OOM when unset is out of model — *(documented, `SECURITY.md`)* |
 | `maxInflatedDataSize` | operator-set | Caps decompressed payload; unset → decompression-bomb OOM | Operator must set; OOM when unset is out of model — *(documented, `SECURITY.md`)* |
@@ -351,8 +352,15 @@ and §10 for the recommended deployment posture.
    access follows the documented rules. For consumers, the broker checks `read`
    permission at creation, even on an existing connection; it does not
    re-authorize existing consumers after a runtime read ACL change (see §9).
+   When `wildcardAuthorizationPlugin` governs a destination kind, it also
+   checks whether the requested wildcard or composite is allowed for producing,
+   consuming, or destination creation, including sends that select a destination
+   per message. The plugin does not establish ownership of durable subscriptions
+   or revalidate each topic already associated with a durable subscription.
+   Reusing a client ID does not grant destination read permission.
    *Violation symptom:* a new consumer is admitted, a message is produced, or
-   a destination is created despite the applicable ACL denying that operation.
+   a destination is created despite the applicable ACL or plugin rule denying
+   that operation.
    *(documented — authorization docs, `SECURITY.md`)*
 3. **Deserialization allow-listing for `ObjectMessage`.** With the default (or
    a narrowed) `SERIALIZABLE_PACKAGES` list, the broker and client refuse to
