@@ -16,6 +16,7 @@
  */
 package org.apache.activemq.security;
 
+import java.util.Collections;
 import java.util.Set;
 
 import org.apache.activemq.command.ActiveMQDestination;
@@ -29,7 +30,7 @@ import org.apache.activemq.filter.DestinationMap;
  * 
  * 
  */
-public class SimpleAuthorizationMap implements AuthorizationMap {
+public class SimpleAuthorizationMap implements AuthorizationMap, WildcardPublishAuthorization {
 
     private DestinationMap writeACLs;
     private DestinationMap readACLs;
@@ -100,6 +101,12 @@ public class SimpleAuthorizationMap implements AuthorizationMap {
     @SuppressWarnings("unchecked")
     public Set<Object> getWriteACLs(ActiveMQDestination destination) {
         return writeACLs.get(destination);
+    }
+
+    @Override
+    public boolean isAuthorizedToWriteToPattern(ActiveMQDestination destination, SecurityContext securityContext) {
+        return writeACLs.hasCoveringEntry(destination,
+                principal -> securityContext.isInOneOf(Collections.singleton(principal)));
     }
 
     public DestinationMap getAdminACLs() {
