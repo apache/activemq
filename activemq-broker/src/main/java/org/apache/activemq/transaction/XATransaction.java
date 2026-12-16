@@ -17,6 +17,9 @@
 package org.apache.activemq.transaction;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import javax.transaction.xa.XAException;
 import javax.transaction.xa.XAResource;
 import org.apache.activemq.TransactionContext;
@@ -25,6 +28,7 @@ import org.apache.activemq.command.ConnectionId;
 import org.apache.activemq.command.TransactionId;
 import org.apache.activemq.command.XATransactionId;
 import org.apache.activemq.store.TransactionStore;
+import org.apache.activemq.util.HexSupport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -39,12 +43,21 @@ public class XATransaction extends Transaction {
     private final XATransactionId xid;
     private final TransactionBroker broker;
     private final ConnectionId connectionId;
+    // The user that began the branch. Null without a user, and for a branch recovered at startup.
+    private final String owner;
+    // The owner of a recovered branch, in the form that toStoredOwner returns.
+    private String storedOwner;
 
     public XATransaction(TransactionStore transactionStore, XATransactionId xid, TransactionBroker broker, ConnectionId connectionId) {
+        this(transactionStore, xid, broker, connectionId, null);
+    }
+
+    public XATransaction(TransactionStore transactionStore, XATransactionId xid, TransactionBroker broker, ConnectionId connectionId, String owner) {
         this.transactionStore = transactionStore;
         this.xid = xid;
         this.broker = broker;
         this.connectionId = connectionId;
+        this.owner = owner;
         if (LOG.isDebugEnabled()) {
             LOG.debug("XA Transaction new/begin : " + xid);
         }
@@ -214,7 +227,7 @@ public class XATransaction extends Transaction {
             // We would record prepare here.
             doPrePrepare();
             setState(Transaction.PREPARED_STATE);
-            transactionStore.prepare(getTransactionId());
+            transactionStore.prepare(getTransactionId(), toStoredOwner(owner));
             preCommitTask.run();
             return XAResource.XA_OK;
         default:
@@ -226,6 +239,53 @@ public class XATransaction extends Transaction {
     private void setStateFinished() {
         setState(Transaction.FINISHED_STATE);
         broker.removeTransaction(this);
+    }
+
+    /**
+     * Whether the branch belongs to this user. A branch with no recorded owner belongs to
+     * everybody: it was prepared before owners were recorded, it was begun without a user, or
+     * the JDBC tables have no XID_OWNER column. A transaction manager that authenticates can
+     * then still recover it.
+     */
+    public boolean isOwnedBy(String user) {
+        if (owner != null) {
+            return owner.equals(user);
+        }
+        return storedOwner == null || storedOwner.equals(toStoredOwner(user));
+    }
+
+    /** The owner for a log message: the user name, or its hash when the branch was recovered at startup. */
+    public String getOwner() {
+        if (owner != null) {
+            return owner;
+        }
+        return storedOwner != null ? "sha256:" + storedOwner : null;
+    }
+
+    /** Sets the owner that the store recorded for a branch that is recovered at startup. */
+    public void setStoredOwner(String storedOwner) {
+        this.storedOwner = storedOwner;
+    }
+
+    /**
+     * The form in which the stores record the owner of a prepared branch: the SHA-256 hash of the
+     * UTF-16 code units of the user name, high byte first, as 64 lower case hex digits. Every name
+     * is hashed, so no user name can be taken for the stored form of another one.
+     */
+    private static String toStoredOwner(String user) {
+        if (user == null) {
+            return null;
+        }
+        // Not String.getBytes: with any charset it replaces half of a surrogate pair, so different
+        // names could become the same bytes, and their users the same owner.
+        ByteBuffer codeUnits = ByteBuffer.allocate(user.length() * Character.BYTES);
+        codeUnits.asCharBuffer().put(user);
+        try {
+            return HexSupport.toHexFromBytes(MessageDigest.getInstance("SHA-256").digest(codeUnits.array()));
+        } catch (NoSuchAlgorithmException e) {
+            // every Java platform has to provide it
+            throw new IllegalStateException(e);
+        }
     }
 
     public ConnectionId getConnectionId() {

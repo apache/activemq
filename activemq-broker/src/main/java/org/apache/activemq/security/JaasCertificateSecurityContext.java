@@ -23,6 +23,8 @@ import java.util.Set;
 
 import javax.security.auth.Subject;
 
+import org.apache.activemq.jaas.UserPrincipal;
+
 /**
  * Extends the SecurityContext to provide a username which is the
  * Distinguished Name from the certificate.
@@ -48,6 +50,16 @@ public class JaasCertificateSecurityContext extends SecurityContext {
             return certs[0].getSubjectDN().getName();
         }
         return super.getUserName();
+    }
+
+    /**
+     * The user that the login module chose for the certificate. With several user principals
+     * none of them is known to be that user, so it is the distinguished name then.
+     */
+    @Override
+    public String getAuthenticatedUserName() {
+        Set<UserPrincipal> users = subject.getPrincipals(UserPrincipal.class);
+        return users.size() == 1 ? users.iterator().next().getName() : getUserName();
     }
 
 }

@@ -111,6 +111,17 @@ public abstract class SecurityContext {
         return userName;
     }
 
+    /**
+     * The name of the user that was authenticated, for checks that compare users. With JAAS,
+     * {@link #getUserName()} can be another name. For a login with a user name it is the name
+     * that the client sent, while a login module that validates a token takes the user from the
+     * token, and a guest login has one user for every name. For a certificate it is the
+     * distinguished name, also when the login module takes the user from another field.
+     */
+    public String getAuthenticatedUserName() {
+        return getUserName();
+    }
+
     public ConcurrentMap<ActiveMQDestination, ActiveMQDestination> getAuthorizedWriteDests() {
         return authorizedWriteDests;
     }
