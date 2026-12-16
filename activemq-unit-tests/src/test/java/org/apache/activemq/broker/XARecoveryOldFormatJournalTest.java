@@ -50,6 +50,7 @@ public class XARecoveryOldFormatJournalTest extends BrokerTestSupport {
         broker.setUseJmx(false);
         broker.setPersistent(true);
         broker.setScopeXaTransactionsByUser(true);
+        broker.setPlugins(new BrokerPlugin[] {new XARecoveryUserScopeBrokerTest.AuthenticateAnyUserPlugin()});
         var kaha = new KahaDBPersistenceAdapter();
         kaha.setDirectory(store);
         kaha.setJournalMaxFileLength(16 * 1024);

@@ -239,7 +239,7 @@ public class TransactionBroker extends BrokerFilter {
         synchronized (xaTransactions) {
             for (Iterator<XATransaction> iter = xaTransactions.values().iterator(); iter.hasNext();) {
                 XATransaction tx = iter.next();
-                if (tx.isPrepared() && (!scopeByUser() || tx.isOwnedBy(authenticatedUser(context)))) {
+                if (tx.isPrepared() && isAvailable(tx, context)) {
                     LOG.debug("prepared transaction: {}", tx.getTransactionId());
                     txs.add(tx.getTransactionId());
                 }
@@ -413,7 +413,7 @@ public class TransactionBroker extends BrokerFilter {
             synchronized (xaTransactions) {
                 transaction = xaTransactions.get(xid);
             }
-            if (transaction != null && scopeByUser() && !((XATransaction) transaction).isOwnedBy(authenticatedUser(context))) {
+            if (transaction != null && !isAvailable((XATransaction) transaction, context)) {
                 getBrokerService().countInvalidXATransactionOwnerId();
                 logOwnerMismatch(context, (XATransaction) transaction);
                 // unknown to a different user, the same as a transaction that does not exist
@@ -441,18 +441,26 @@ public class TransactionBroker extends BrokerFilter {
         }
     }
 
-    private boolean scopeByUser() {
+    private boolean isAvailable(XATransaction transaction, ConnectionContext context) {
         BrokerService brokerService = getBrokerService();
-        return brokerService != null && brokerService.isScopeXaTransactionsByUser();
+        if (brokerService == null || !brokerService.isScopeXaTransactionsByUser()) {
+            return true;
+        }
+        if (context != null && context.getSecurityContext() == null) {
+            // Without authentication there are no users to tell apart. A branch can still have an
+            // owner, from before authentication was turned off.
+            return true;
+        }
+        return transaction.isOwnedBy(authenticatedUser(context));
     }
 
-    /** The user that the broker authenticated, which can have another name than the client sent. */
+    /**
+     * The user that the broker authenticated, or null without authentication. The user name in
+     * the context is the one that the client sent, which nobody has checked then.
+     */
     private static String authenticatedUser(ConnectionContext context) {
-        if (context == null) {
-            return null;
-        }
-        SecurityContext securityContext = context.getSecurityContext();
-        return securityContext != null ? securityContext.getAuthenticatedUserName() : context.getUserName();
+        SecurityContext securityContext = context != null ? context.getSecurityContext() : null;
+        return securityContext != null ? securityContext.getAuthenticatedUserName() : null;
     }
 
     /**

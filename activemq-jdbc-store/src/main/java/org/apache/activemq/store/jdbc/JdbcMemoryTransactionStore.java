@@ -17,6 +17,9 @@
 package org.apache.activemq.store.jdbc;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -41,6 +44,7 @@ import org.apache.activemq.store.TransactionRecoveryListener;
 import org.apache.activemq.store.memory.MemoryTransactionStore;
 import org.apache.activemq.util.ByteSequence;
 import org.apache.activemq.util.DataByteArrayInputStream;
+import org.apache.activemq.util.HexSupport;
 import org.apache.activemq.util.IOExceptionSupport;
 
 /**
@@ -92,7 +96,9 @@ public class JdbcMemoryTransactionStore extends MemoryTransactionStore {
                 cmd.run(ctx);
             }
 
-            recordOwner(ctx, tx, userId);
+            if (userId != null) {
+                recordOwner(ctx, tx, userId + hashOf((XATransactionId) txid));
+            }
 
             persistenceAdapter.commitTransaction(ctx);
 
@@ -116,8 +122,9 @@ public class JdbcMemoryTransactionStore extends MemoryTransactionStore {
 
     /**
      * Records the user that prepared the branch on its rows when the optional XID_OWNER column is
-     * present. It is written even without a user, so a row that a later branch flags again does
-     * not keep an earlier owner.
+     * present. The value is the owner followed by the hash of the XID. A row can be flagged again
+     * by a later branch and keep the value, as an older broker does not know the column and a
+     * branch without a user has nothing to record. It is not used for the later branch then.
      */
     private void recordOwner(ConnectionContext ctx, Tx tx, String owner) throws IOException {
         JDBCPersistenceAdapter jdbcPersistenceAdapter = (JDBCPersistenceAdapter) persistenceAdapter;
@@ -294,17 +301,38 @@ public class JdbcMemoryTransactionStore extends MemoryTransactionStore {
         tx.add(new CommitAddOutcome(null, message));
     }
 
-    /** The recorded owner of the prepared transaction that flagged the message row with this sequence. */
-    public void recoverMessageXidOwner(long sequence, String owner) {
+    /** The XID_OWNER of the message row with this sequence, which a prepared transaction has flagged. */
+    public void recoverMessageXidOwner(long sequence, String xidOwner) {
         TransactionId xid = recoveredXidBySequence.get(sequence);
         if (xid != null) {
-            recoveredOwners.put(xid, owner);
+            recoverOwner((XATransactionId) xid, xidOwner);
         }
     }
 
-    /** The recorded owner of the prepared transaction that flagged a durable subscription's ack row. */
-    public void recoverAckXidOwner(byte[] encodedXid, String owner) throws IOException {
-        recoveredOwners.put(new XATransactionId(encodedXid), owner);
+    /** The XID_OWNER of the ack row of a durable subscription, which a prepared transaction has flagged. */
+    public void recoverAckXidOwner(byte[] encodedXid, String xidOwner) throws IOException {
+        recoverOwner(new XATransactionId(encodedXid), xidOwner);
+    }
+
+    private void recoverOwner(XATransactionId xid, String xidOwner) {
+        String hash = hashOf(xid);
+        if (xidOwner.endsWith(hash)) {
+            recoveredOwners.put(xid, xidOwner.substring(0, xidOwner.length() - hash.length()));
+        }
+    }
+
+    /** The SHA-256 hash of the XID, 64 hex digits. */
+    private static String hashOf(XATransactionId xid) {
+        byte[] globalId = xid.getGlobalTransactionId();
+        byte[] branch = xid.getBranchQualifier();
+        ByteBuffer bytes = ByteBuffer.allocate(2 * Integer.BYTES + globalId.length + branch.length)
+                .putInt(xid.getFormatId()).putInt(globalId.length).put(globalId).put(branch);
+        try {
+            return HexSupport.toHexFromBytes(MessageDigest.getInstance("SHA-256").digest(bytes.array()));
+        } catch (NoSuchAlgorithmException e) {
+            // every Java platform has to provide it
+            throw new IllegalStateException(e);
+        }
     }
 
     public void recoverAck(long id, byte[] xid, byte[] message) throws IOException {
