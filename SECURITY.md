@@ -156,6 +156,26 @@ When changing these rules or topic ACLs, review existing durable subscriptions
 and account for advisory subscriptions used by JMS clients and network bridges.
 See the [example configuration](assembly/src/release/examples/conf/activemq-wildcard-authorization.xml).
 
+### Wildcard publishing authorization
+
+`DefaultAuthorizationMap` (including the standard XML `<authorizationMap>`),
+`SimpleAuthorizationMap`, and Cached LDAP authorization maps require one write
+grant that covers the entire non-temporary wildcard publish pattern. Subclasses
+inherit this check in addition to their existing write ACL rules.
+
+For example, a user whose only write grant is `app.alice.>` can publish to
+`app.alice.*` but not to `app.*.jobs`. Two grants that only together cover a
+pattern do not allow it.
+
+Other `AuthorizationMap` implementations keep their existing write rules, and
+the broker does not enforce full-pattern coverage for them. Custom providers can
+implement `WildcardPublishAuthorization` to add that check to their write ACLs.
+The legacy `LDAPAuthorizationMap` does not need it, because it looks up the exact
+name of the destination.
+
+The check applies to new messages. A queue with a wildcard in its name that was
+filled before the upgrade still delivers its messages to matching consumers.
+
 ## ActiveMQ Security Improvement Project
 
 The Apache ActiveMQ team has initiated a security hardening project to move from a default configuration that is geared for developer testing and learning to a secured-by-default stance.
