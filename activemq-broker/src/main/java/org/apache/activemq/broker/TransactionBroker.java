@@ -23,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 import javax.jms.JMSException;
 import javax.jms.ResourceAllocationException;
@@ -39,6 +40,7 @@ import org.apache.activemq.command.MessageAck;
 import org.apache.activemq.command.ProducerInfo;
 import org.apache.activemq.command.TransactionId;
 import org.apache.activemq.command.XATransactionId;
+import org.apache.activemq.security.SecurityContext;
 import org.apache.activemq.state.ProducerState;
 import org.apache.activemq.store.TransactionRecoveryListener;
 import org.apache.activemq.store.TransactionStore;
@@ -50,6 +52,7 @@ import org.apache.activemq.util.IOExceptionSupport;
 import org.apache.activemq.util.WrappedException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.event.Level;
 
 /**
  * This broker filter handles the transaction related operations in the Broker
@@ -60,6 +63,10 @@ import org.slf4j.LoggerFactory;
 public class TransactionBroker extends BrokerFilter {
 
     private static final Logger LOG = LoggerFactory.getLogger(TransactionBroker.class);
+    // Control characters and the Unicode line and paragraph separators.
+    private static final Pattern CONTROL_CHARACTERS = Pattern.compile("[\\p{Cc}\\p{Zl}\\p{Zp}]");
+    // Long enough for an XID with a global id and a branch qualifier of 64 bytes each in hex.
+    private static final int MAX_LOGGED_CLIENT_TEXT = 320;
 
     // The prepared XA transactions.
     private TransactionStore transactionStore;
@@ -95,9 +102,22 @@ public class TransactionBroker extends BrokerFilter {
             consumerExchange.setConnectionContext(context);
             transactionStore.recover(new TransactionRecoveryListener() {
                 public void recover(XATransactionId xid, Message[] addedMessages, MessageAck[] aks) {
+                    recover(xid, addedMessages, aks, null);
+                }
+
+                public void recover(XATransactionId xid, Message[] addedMessages, MessageAck[] aks, String storedOwner) {
                     try {
                         beginTransaction(context, xid);
-                        XATransaction transaction = (XATransaction) getTransaction(context, xid, false);
+                        // A branch stored in several stores (mKahaDB) is reported once per
+                        // store. Look it up without the owner check: the recovery context has
+                        // no user, and the first report may already have set the owner.
+                        XATransaction transaction;
+                        synchronized (xaTransactions) {
+                            transaction = xaTransactions.get(xid);
+                        }
+                        if (storedOwner != null) {
+                            transaction.setStoredOwner(storedOwner);
+                        }
                         for (int i = 0; i < addedMessages.length; i++) {
                             forceDestinationWakeupOnCompletion(context, transaction, addedMessages[i].getDestination(), addedMessages[i]);
                         }
@@ -217,8 +237,8 @@ public class TransactionBroker extends BrokerFilter {
         List<TransactionId> txs = new ArrayList<TransactionId>();
         synchronized (xaTransactions) {
             for (Iterator<XATransaction> iter = xaTransactions.values().iterator(); iter.hasNext();) {
-                Transaction tx = iter.next();
-                if (tx.isPrepared()) {
+                XATransaction tx = iter.next();
+                if (tx.isPrepared() && (!scopeByUser() || tx.isOwnedBy(authenticatedUser(context)))) {
                     LOG.debug("prepared transaction: {}", tx.getTransactionId());
                     txs.add(tx.getTransactionId());
                 }
@@ -239,7 +259,8 @@ public class TransactionBroker extends BrokerFilter {
                 if (transaction != null) {
                     return;
                 }
-                transaction = new XATransaction(transactionStore, (XATransactionId)xid, this, context.getConnectionId());
+                transaction = new XATransaction(transactionStore, (XATransactionId) xid, this,
+                        context.getConnectionId(), authenticatedUser(context));
                 xaTransactions.put(xid, transaction);
             }
         } else {
@@ -378,6 +399,12 @@ public class TransactionBroker extends BrokerFilter {
             synchronized (xaTransactions) {
                 transaction = xaTransactions.get(xid);
             }
+            if (transaction != null && scopeByUser() && !((XATransaction) transaction).isOwnedBy(authenticatedUser(context))) {
+                getBrokerService().countInvalidXATransactionOwnerId();
+                logOwnerMismatch(context, (XATransaction) transaction);
+                // unknown to a different user, the same as a transaction that does not exist
+                throw XATransaction.newXAException("Transaction '" + xid + "' has not been started.", XAException.XAER_NOTA);
+            }
         } else {
             transaction = context.getTransactions().get(xid);
         }
@@ -396,6 +423,50 @@ public class TransactionBroker extends BrokerFilter {
         synchronized (xaTransactions) {
             xaTransactions.remove(xid);
         }
+    }
+
+    private boolean scopeByUser() {
+        BrokerService brokerService = getBrokerService();
+        return brokerService != null && brokerService.isScopeXaTransactionsByUser();
+    }
+
+    /** The user that the broker authenticated, which can have another name than the client sent. */
+    private static String authenticatedUser(ConnectionContext context) {
+        if (context == null) {
+            return null;
+        }
+        SecurityContext securityContext = context.getSecurityContext();
+        return securityContext != null ? securityContext.getAuthenticatedUserName() : context.getUserName();
+    }
+
+    /**
+     * Tells the operator what the client is not told. Only the first refusal on a connection
+     * is a warning, so a client that repeats the request does not fill the log. This is also
+     * what a transaction manager runs into when its user name was changed while it had
+     * prepared branches.
+     */
+    private void logOwnerMismatch(ConnectionContext context, XATransaction transaction) {
+        Level level = context == null || context.markXaOwnerMismatchWarned() ? Level.WARN : Level.DEBUG;
+        if (LOG.isEnabledForLevel(level)) {
+            Connection connection = context != null ? context.getConnection() : null;
+            LOG.atLevel(level).log("Refused access to XA transaction {}: it belongs to user {} and scopeXaTransactionsByUser"
+                            + " is enabled. User: {}, connection: {}, client id: {}, address: {}."
+                            + " Further refusals on this connection are logged at debug level.",
+                    forLog(transaction.getTransactionId()), forLog(transaction.getOwner()),
+                    forLog(authenticatedUser(context)),
+                    forLog(context != null ? context.getConnectionId() : null),
+                    forLog(context != null ? context.getClientId() : null),
+                    connection != null ? connection.getRemoteAddress() : null);
+        }
+    }
+
+    /** Client supplied text with line breaks and other control characters replaced, and cut to a limit. */
+    private static String forLog(Object clientText) {
+        String text = String.valueOf(clientText);
+        if (text.length() > MAX_LOGGED_CLIENT_TEXT) {
+            text = text.substring(0, MAX_LOGGED_CLIENT_TEXT) + "...";
+        }
+        return CONTROL_CHARACTERS.matcher(text).replaceAll("_");
     }
 
 }

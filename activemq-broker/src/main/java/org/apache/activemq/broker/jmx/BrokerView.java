@@ -250,16 +250,19 @@ public class BrokerView implements BrokerViewMBean {
     @Override
     public void resetStatistics() {
         safeGetBroker().getDestinationStatistics().reset();
+        brokerService.resetInvalidXATransactionOwnerIdCount();
     }
 
     @Override
     public void enableStatistics() {
         safeGetBroker().getDestinationStatistics().setEnabled(true);
+        brokerService.setInvalidXATransactionOwnerIdStatisticEnabled(true);
     }
 
     @Override
     public void disableStatistics() {
         safeGetBroker().getDestinationStatistics().setEnabled(false);
+        brokerService.setInvalidXATransactionOwnerIdStatisticEnabled(false);
     }
 
     @Override
@@ -561,6 +564,11 @@ public class BrokerView implements BrokerViewMBean {
     @Override
     public long getTotalMaxUncommittedExceededCount() {
         return safeGetBroker().getDestinationStatistics().getMaxUncommittedExceededCount().getCount();
-	}
+    }
+
+    @Override
+    public long getInvalidXATransactionOwnerIdCount() {
+        return brokerService.getInvalidXATransactionOwnerIdCount();
+    }
 
 }

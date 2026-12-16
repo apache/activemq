@@ -335,4 +335,7 @@ public interface BrokerViewMBean extends Service {
 
     @MBeanInfo(value="The total number of times that the max number of uncommitted count has been exceeded across all destinations")
     long getTotalMaxUncommittedExceededCount();
+
+    @MBeanInfo(value="The number of requests refused because the XA transaction belongs to a different user")
+    long getInvalidXATransactionOwnerIdCount();
 }

@@ -21,5 +21,16 @@ import org.apache.activemq.command.MessageAck;
 import org.apache.activemq.command.XATransactionId;
 
 public interface TransactionRecoveryListener {
+    // The default method comes first: the QDox parser that the xbean plugin uses
+    // to read these sources rejects an interface that ends with a default method.
+
+    /**
+     * Recover that also carries the owner that was recorded when the transaction was prepared,
+     * or null. Listeners that do not track the owner fall back to the three argument form.
+     */
+    default void recover(XATransactionId xid, Message[] addedMessages, MessageAck aks[], String owner) {
+        recover(xid, addedMessages, aks);
+    }
+
     void recover(XATransactionId xid, Message[] addedMessages, MessageAck aks[]);
 }

@@ -45,6 +45,7 @@ import org.apache.activemq.store.jdbc.JdbcMemoryTransactionStore;
 import org.apache.activemq.store.jdbc.Statements;
 import org.apache.activemq.store.jdbc.TransactionContext;
 import org.apache.activemq.util.DataByteArrayOutputStream;
+import org.apache.activemq.util.IOExceptionSupport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -66,6 +67,7 @@ public class DefaultJDBCAdapter implements JDBCAdapter {
     public static final int MAX_ROWS = org.apache.activemq.ActiveMQPrefetchPolicy.MAX_PREFETCH_SIZE;
     private static final String FAILURE_MESSAGE = "Failure was: %s Message: %s SQLState: %s Vendor code: %s";
     protected Statements statements;
+    private volatile boolean xidOwnerSupported;
     private boolean batchStatements = true;
     //This is deprecated and should be removed in a future release
     protected boolean batchStatments = true;
@@ -1031,6 +1033,109 @@ public class DefaultJDBCAdapter implements JDBCAdapter {
                 throw new IOException("Could not remove prepared transaction state from message add for sequenceId: " + sequence);
             }
         } finally {
+            close(s);
+        }
+    }
+
+    @Override
+    public void doCheckXidOwnerColumns(TransactionContext c) throws IOException {
+        boolean supported = true;
+        for (String check : this.statements.getXidOwnerColumnCheckStatements()) {
+            PreparedStatement s = null;
+            ResultSet rs = null;
+            try {
+                s = c.getConnection().prepareStatement(check);
+                rs = s.executeQuery();
+            } catch (SQLException e) {
+                LOG.debug("XID_OWNER column check failed: {}", check, e);
+                supported = false;
+                break;
+            } finally {
+                close(rs);
+                close(s);
+            }
+        }
+        xidOwnerSupported = supported;
+    }
+
+    @Override
+    public boolean isXidOwnerSupported() {
+        return xidOwnerSupported;
+    }
+
+    @Override
+    public void doSetMessageXidOwner(TransactionContext c, long[] sequences, String owner) throws IOException {
+        if (!xidOwnerSupported || sequences.length == 0) {
+            return;
+        }
+        PreparedStatement s = null;
+        try {
+            s = c.getConnection().prepareStatement(this.statements.getUpdateMessageXidOwnerStatement());
+            for (long sequence : sequences) {
+                s.setString(1, owner);
+                s.setLong(2, sequence);
+                s.addBatch();
+            }
+            s.executeBatch();
+        } catch (SQLException e) {
+            throw IOExceptionSupport.create("Failed to record the owner of a prepared transaction: " + e, e);
+        } finally {
+            close(s);
+        }
+    }
+
+    @Override
+    public void doSetLastAckXidOwner(TransactionContext c, ActiveMQDestination destination, String clientId,
+                                     String subscriptionName, Long priority, String owner) throws IOException {
+        if (!xidOwnerSupported) {
+            return;
+        }
+        PreparedStatement s = null;
+        try {
+            s = c.getConnection().prepareStatement(priority == null ?
+                    this.statements.getUpdateDurableLastAckXidOwnerStatement() :
+                    this.statements.getUpdateDurableLastAckWithPriorityXidOwnerStatement());
+            s.setString(1, owner);
+            s.setString(2, destination.getQualifiedName());
+            s.setString(3, clientId);
+            s.setString(4, subscriptionName);
+            if (priority != null) {
+                s.setLong(5, priority);
+            }
+            s.executeUpdate();
+        } catch (SQLException e) {
+            throw IOExceptionSupport.create("Failed to record the owner of a prepared transaction ack: " + e, e);
+        } finally {
+            close(s);
+        }
+    }
+
+    @Override
+    public void doRecoverXidOwners(TransactionContext c, JdbcMemoryTransactionStore jdbcMemoryTransactionStore) throws IOException {
+        if (!xidOwnerSupported) {
+            return;
+        }
+        PreparedStatement s = null;
+        ResultSet rs = null;
+        try {
+            s = c.getConnection().prepareStatement(this.statements.getFindMessageXidOwnersStatement());
+            rs = s.executeQuery();
+            while (rs.next()) {
+                jdbcMemoryTransactionStore.recoverMessageXidOwner(rs.getLong(1), rs.getString(2));
+            }
+            close(rs);
+            close(s);
+
+            s = c.getConnection().prepareStatement(this.statements.getFindAckXidOwnersStatement());
+            rs = s.executeQuery();
+            while (rs.next()) {
+                byte[] encodedXid = Base64.getDecoder().decode(rs.getString(1));
+                jdbcMemoryTransactionStore.recoverAckXidOwner(encodedXid, rs.getString(2));
+            }
+        } catch (SQLException e) {
+            throw IOExceptionSupport.create("Failed to read the owners of prepared transactions: " + e, e);
+        } finally {
+            close(rs);
             close(s);
         }
     }

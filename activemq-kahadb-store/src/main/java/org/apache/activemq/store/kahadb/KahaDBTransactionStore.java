@@ -226,8 +226,17 @@ public class KahaDBTransactionStore implements TransactionStore {
      */
     @Override
     public void prepare(TransactionId txid) throws IOException {
+        prepare(txid, null);
+    }
+
+    @Override
+    public void prepare(TransactionId txid, String userId) throws IOException {
         KahaTransactionInfo info = getTransactionInfo(txid);
-        theStore.store(new KahaPrepareCommand().setTransactionInfo(info), true, null, null);
+        KahaPrepareCommand command = new KahaPrepareCommand().setTransactionInfo(info);
+        if (userId != null) {
+            command.setUserId(UserIdConversion.toJournal(userId));
+        }
+        theStore.store(command, true, null, null);
     }
 
     @Override
@@ -302,7 +311,7 @@ public class KahaDBTransactionStore implements TransactionStore {
             ackList.toArray(acks);
             xid.setPreparedAcks(ackList);
             theStore.trackRecoveredAcks(ackList);
-            listener.recover(xid, addedMessages, acks);
+            listener.recover(xid, addedMessages, acks, theStore.preparedTransactionOwners.get(entry.getKey()));
         }
     }
 

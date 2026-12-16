@@ -98,6 +98,26 @@ public class JDBCTopicMessageStore extends JDBCMessageStore implements TopicMess
         }
     }
 
+    /**
+     * Records the owner of the prepared XA branch on the ack row that its acknowledgement of
+     * messageId flagged: the row for the message's priority when messages are prioritized.
+     */
+    void setXidOwner(ConnectionContext context, String clientId, String subscriptionName, MessageId messageId, String owner) throws IOException {
+        Long priority = null;
+        if (isPrioritizedMessages()) {
+            TransactionContext c = persistenceAdapter.getTransactionContext(context);
+            try {
+                priority = getCachedStoreSequenceId(c, destination, messageId)[1];
+            } catch (SQLException e) {
+                JDBCPersistenceAdapter.log("JDBC Failure: ", e);
+                throw IOExceptionSupport.create("Failed to find the ack priority for: " + clientId + ":" + subscriptionName + ". Reason: " + e, e);
+            } finally {
+                c.close();
+            }
+        }
+        persistenceAdapter.setLastAckXidOwner(context, destination, clientId, subscriptionName, priority, owner);
+    }
+
     public long[] getCachedStoreSequenceId(TransactionContext transactionContext, ActiveMQDestination destination, MessageId messageId) throws SQLException, IOException {
         long[] val = null;
         sequenceIdCacheSizeLock.readLock().lock();
