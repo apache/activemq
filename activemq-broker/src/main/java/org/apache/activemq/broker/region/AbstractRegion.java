@@ -273,6 +273,14 @@ public abstract class AbstractRegion implements Region {
         }
     }
 
+    void removeSubscriptionsForDestination(ConnectionContext context, Destination dest) throws Exception {
+        for (Subscription sub : subscriptions.values()) {
+            if (sub.matches(dest.getActiveMQDestination())) {
+                dest.removeSubscription(context, sub, 0l);
+            }
+        }
+    }
+
     @Override
     public void removeDestination(ConnectionContext context, ActiveMQDestination destination, long timeout) throws Exception {
         // No timeout.. then try to shut down right way, fails if there are
@@ -306,12 +314,7 @@ public abstract class AbstractRegion implements Region {
 
                 // timeout<0 or we timed out, we now force any remaining
                 // subscriptions to un-subscribe.
-                for (Iterator<Subscription> iter = subscriptions.values().iterator(); iter.hasNext();) {
-                    Subscription sub = iter.next();
-                    if (sub.matches(destination)) {
-                        dest.removeSubscription(context, sub, 0l);
-                    }
-                }
+                removeSubscriptionsForDestination(context, dest);
                 destinationMap.unsynchronizedRemove(destination, dest);
                 if (dest instanceof Queue){
                     ((Queue) dest).purge();
