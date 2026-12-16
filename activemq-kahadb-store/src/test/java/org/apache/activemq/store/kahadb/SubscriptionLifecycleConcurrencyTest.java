@@ -19,6 +19,7 @@ package org.apache.activemq.store.kahadb;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -31,6 +32,9 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import jakarta.jms.DeliveryMode;
+
+import org.apache.activemq.ActiveMQConnectionFactory;
 import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.command.ActiveMQTopic;
 import org.apache.activemq.command.SubscriptionInfo;
@@ -70,6 +74,57 @@ public class SubscriptionLifecycleConcurrencyTest {
     }
 
     @Test(timeout = 30000)
+    public void testDurableReceivesBacklogAfterLastSubscriptionIsRemoved() throws Exception {
+        assertDurableReceivesBacklogAfterLastSubscriptionIsRemoved(false);
+    }
+
+    @Test(timeout = 30000)
+    public void testKeepActiveDurableReceivesBacklogAfterLastSubscriptionIsRemoved() throws Exception {
+        assertDurableReceivesBacklogAfterLastSubscriptionIsRemoved(true);
+    }
+
+    private void assertDurableReceivesBacklogAfterLastSubscriptionIsRemoved(boolean keepDurableSubsActive) throws Exception {
+        var broker = new BrokerService();
+        broker.setBrokerName("subscription-lifecycle");
+        broker.setUseJmx(false);
+        broker.setAdvisorySupport(false);
+        broker.setKeepDurableSubsActive(keepDurableSubsActive);
+        broker.setDataDirectoryFile(temporaryFolder.getRoot());
+        var adapter = new KahaDBPersistenceAdapter();
+        adapter.setDirectory(temporaryFolder.newFolder("kahadb"));
+        adapter.setEnableSubscriptionStatistics(true);
+        broker.setPersistenceAdapter(adapter);
+
+        try {
+            broker.start();
+            broker.waitUntilStarted();
+            var factory = new ActiveMQConnectionFactory(broker.getVmConnectorURI());
+            try (var connection = factory.createConnection()) {
+                connection.setClientID("client");
+                connection.start();
+                try (var session = connection.createSession(); var producer = session.createProducer(topic)) {
+                    session.createDurableConsumer(topic, "initial").close();
+                    session.unsubscribe("initial");
+
+                    // Keep using the same broker topic and publish while the replacement is offline.
+                    session.createDurableConsumer(topic, "replacement").close();
+                    producer.setDeliveryMode(DeliveryMode.PERSISTENT);
+                    producer.send(session.createTextMessage("after unsubscribe"));
+
+                    try (var subscriber = session.createDurableConsumer(topic, "replacement")) {
+                        var message = subscriber.receive(2000);
+                        assertNotNull("The replacement must receive its persistent backlog", message);
+                        assertEquals("after unsubscribe", message.getBody(String.class));
+                    }
+                }
+            }
+        } finally {
+            broker.stop();
+            broker.waitUntilStopped();
+        }
+    }
+
+    @Test(timeout = 30000)
     public void testPersistentReplacementSurvivesConcurrentDeletionAndRecovery() throws Exception {
         File directory = temporaryFolder.newFolder("persistent");
         LookupGate gate = new LookupGate();
@@ -91,9 +146,11 @@ public class SubscriptionLifecycleConcurrencyTest {
         try {
             TopicMessageStore original = store.createTopicMessageStore(topic);
             original.addSubscription(subscription("initial", "subscription"), false);
-            // Deleting the last subscription evicts the cached store, but existing callers retain it.
             original.deleteSubscription("initial", "subscription");
+            // Explicit destination removal evicts the store even if an existing caller still holds it.
+            original.removeAllMessages(null);
             TopicMessageStore replacement = store.createTopicMessageStore(topic);
+            assertNotSame(original, replacement);
             replaceDuringDeletion(original, replacement, gate, () -> {
                 store.checkpoint(false);
                 unrelatedLifecycleCompletes(replacement);
