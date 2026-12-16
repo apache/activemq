@@ -283,7 +283,7 @@ triager uses to look up a specific reported sink.
 | Compressed payloads | inflated size | **yes** | set `maxInflatedDataSize` |
 | Any connector | destination name, headers, selector string | **yes** | authorization entries; treat selectors as filters not access control |
 | `ObjectMessage` body | serialized Java object graph | **yes** | allow-list packages; never `SERIALIZABLE_PACKAGES=*` in production |
-| `BlobMessage` | referenced URI | **yes** (from producer) | **client** validates URI before fetch |
+| `BlobMessage` | referenced URI | **yes** (from producer) | **client** trusts the data of the broker it connects to, so limit who may send with authorization entries; the built-in strategies only fetch, delete or follow a redirect below the upload URL, unless `useMessageUrlOnConsume=true`, `useUploadUrlOnConsume=true` or `allowedRedirectDomains` is set |
 | AMQP / MQTT / STOMP / WS | protocol-specific frames | **yes** (when enabled) | enable authn; per-protocol limits |
 | JAAS login | username / password / TLS cert | **yes** | correct login-module config; `reload=true` for live revocation |
 | Authorization | principal's group memberships | derived from trusted JAAS back-end | keep JAAS store authoritative |
