@@ -306,6 +306,18 @@ public class TopicRegion extends AbstractRegion {
         }
     }
 
+    @Override
+    void removeSubscriptionsForDestination(ConnectionContext context, Destination dest) throws Exception {
+        super.removeSubscriptionsForDestination(context, dest);
+        // A durable that was restored from the store is not in subscriptions until its client connects.
+        for (DurableTopicSubscription sub : durableSubscriptions.values()) {
+            if (subscriptions.get(sub.getConsumerInfo().getConsumerId()) != sub
+                    && sub.matches(dest.getActiveMQDestination())) {
+                dest.removeSubscription(context, sub, 0L);
+            }
+        }
+    }
+
     public ConsumerInfo createInactiveConsumerInfo(SubscriptionInfo info) {
         ConsumerInfo rc = new ConsumerInfo();
         rc.setSelector(info.getSelector());
