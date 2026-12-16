@@ -203,15 +203,20 @@ public class DurableTopicSubscription extends PrefetchSubscription implements Us
                 addedStoreSubscriptions.clear();
                 for (Destination destination : durableDestinations.values()) {
                     Topic topic = (Topic) destination;
-                    try {
-                        add(context, topic);
-                        topic.activate(context, this);
-                    } catch (DurableSubscriptionConflictException conflict) {
-                        if (!isWildcard()) {
-                            throw conflict;
+                    synchronized (topic.durableLifecycleLock) {
+                        if (topic.isDisposed()) {
+                            continue;
                         }
-                        topic.rollbackDurableAttachment(context, this, conflict);
-                        AbstractRegion.warnOnSkippedDurableSubscription(this, topic);
+                        try {
+                            add(context, topic);
+                            topic.activate(context, this);
+                        } catch (DurableSubscriptionConflictException conflict) {
+                            if (!isWildcard()) {
+                                throw conflict;
+                            }
+                            topic.rollbackDurableAttachment(context, this, conflict);
+                            AbstractRegion.warnOnSkippedDurableSubscription(this, topic);
+                        }
                     }
                 }
 

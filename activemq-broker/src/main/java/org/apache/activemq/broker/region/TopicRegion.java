@@ -444,6 +444,22 @@ public class TopicRegion extends AbstractRegion {
     }
 
     @Override
+    public void removeDestination(ConnectionContext context, ActiveMQDestination destination, long timeout) throws Exception {
+        Destination current;
+        while ((current = destinations.get(destination)) != null) {
+            Topic topic = current instanceof DestinationFilter filter ? filter.getAdaptor(Topic.class) : (Topic) current;
+            // Wait before taking destinationsLock: durable attachment can wait for dispatch,
+            // which may need the region lock to create another destination.
+            synchronized (topic.durableLifecycleLock) {
+                if (destinations.get(destination) == current) {
+                    super.removeDestination(context, destination, timeout);
+                    return;
+                }
+            }
+        }
+    }
+
+    @Override
     void removeSubscriptionsForDestination(ConnectionContext context, Destination dest) throws Exception {
         super.removeSubscriptionsForDestination(context, dest);
         // A durable that was restored from the store is not in subscriptions until its client connects.

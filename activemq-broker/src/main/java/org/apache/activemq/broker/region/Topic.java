@@ -86,6 +86,8 @@ public class Topic extends BaseDestination implements Task {
     private final TopicMessageStore topicStore;
     protected final CopyOnWriteArrayList<Subscription> consumers = new CopyOnWriteArrayList<Subscription>();
     private final ReentrantReadWriteLock dispatchLock = new ReentrantReadWriteLock();
+    // TopicRegion takes this before removing a published topic from the region.
+    final Object durableLifecycleLock = new Object();
     private DispatchPolicy dispatchPolicy = new SimpleDispatchPolicy();
     private SubscriptionRecoveryPolicy subscriptionRecoveryPolicy;
     private final ConcurrentMap<SubscriptionKey, DurableTopicSubscription> durableSubscribers = new ConcurrentHashMap<SubscriptionKey, DurableTopicSubscription>();
@@ -177,46 +179,45 @@ public class Topic extends BaseDestination implements Task {
                 }
             }
         } else {
-            DurableTopicSubscription dsub = (DurableTopicSubscription) sub;
-            super.addSubscription(context, sub);
-            try {
-                sub.add(context, this);
-            } catch (DurableSubscriptionConflictException conflict) {
-                dsub.removeDurableDestination(this);
-                try {
-                    super.removeSubscription(context, sub, sub.getConsumerInfo().getLastDeliveredSequenceId());
-                    sub.remove(context, this);
-                } catch (Exception cleanupFailure) {
-                    conflict.addSuppressed(cleanupFailure);
-                }
-                rollbackAddedStoreSubscription(dsub, conflict);
-                throw conflict;
-            }
-            if(dsub.isActive()) {
-                synchronized (consumers) {
-                    boolean hasSubscription = false;
-
-                    if (consumers.size() == 0) {
-                        hasSubscription = false;
-                    } else {
-                        for (Subscription currentSub : consumers) {
-                            if (currentSub.getConsumerInfo().isDurable()) {
-                                DurableTopicSubscription dcurrentSub = (DurableTopicSubscription) currentSub;
-                                if (dcurrentSub.getSubscriptionKey().equals(dsub.getSubscriptionKey())) {
-                                    hasSubscription = true;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-
-                    if (!hasSubscription) {
-                        consumers.add(sub);
-                    }
+            synchronized (durableLifecycleLock) {
+                if (!isDisposed()) {
+                    addDurableSubscription(context, (DurableTopicSubscription) sub);
                 }
             }
-            durableSubscribers.put(dsub.getSubscriptionKey(), dsub);
         }
+    }
+
+    private void addDurableSubscription(ConnectionContext context, DurableTopicSubscription sub) throws Exception {
+        super.addSubscription(context, sub);
+        try {
+            sub.add(context, this);
+        } catch (DurableSubscriptionConflictException conflict) {
+            sub.removeDurableDestination(this);
+            try {
+                super.removeSubscription(context, sub, sub.getConsumerInfo().getLastDeliveredSequenceId());
+                sub.remove(context, this);
+            } catch (Exception cleanupFailure) {
+                conflict.addSuppressed(cleanupFailure);
+            }
+            rollbackAddedStoreSubscription(sub, conflict);
+            throw conflict;
+        }
+        if (sub.isActive()) {
+            synchronized (consumers) {
+                boolean hasSubscription = false;
+                for (Subscription current : consumers) {
+                    if (current instanceof DurableTopicSubscription durable
+                            && durable.getSubscriptionKey().equals(sub.getSubscriptionKey())) {
+                        hasSubscription = true;
+                        break;
+                    }
+                }
+                if (!hasSubscription) {
+                    consumers.add(sub);
+                }
+            }
+        }
+        durableSubscribers.put(sub.getSubscriptionKey(), sub);
     }
 
     @Override

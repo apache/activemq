@@ -41,8 +41,15 @@ import jakarta.jms.MessageProducer;
 import jakarta.jms.Session;
 
 import org.apache.activemq.ActiveMQConnectionFactory;
+import org.apache.activemq.broker.Broker;
 import org.apache.activemq.broker.BrokerService;
+import org.apache.activemq.broker.ConnectionContext;
 import org.apache.activemq.broker.jmx.BrokerViewMBean;
+import org.apache.activemq.broker.region.Destination;
+import org.apache.activemq.broker.region.DestinationFilter;
+import org.apache.activemq.broker.region.DestinationInterceptor;
+import org.apache.activemq.broker.region.Subscription;
+import org.apache.activemq.command.ActiveMQDestination;
 import org.apache.activemq.command.ActiveMQTopic;
 import org.apache.activemq.command.ConsumerId;
 import org.apache.activemq.command.ConsumerInfo;
@@ -92,6 +99,8 @@ public class DurableSubscriptionKeyConflictTest {
     private final CountDownLatch rollbackStarted = new CountDownLatch(1);
     private final CountDownLatch finishRollback = new CountDownLatch(1);
     private volatile TopicCreationRace topicCreationRace;
+    private final ActiveMQTopic reconnectTopic = new ActiveMQTopic("reconnect.removed");
+    private final AtomicReference<Pause> pauseReconnect = new AtomicReference<>();
     private BrokerService broker;
     private KahaDBPersistenceAdapter adapter;
     private ActiveMQConnectionFactory factory;
@@ -110,6 +119,32 @@ public class DurableSubscriptionKeyConflictTest {
         broker.setBrokerName(BROKER_NAME);
         broker.setKeepDurableSubsActive(keepDurableSubsActive);
         broker.setAdvisorySupport(false);
+        broker.setDestinationInterceptors(new DestinationInterceptor[] {new DestinationInterceptor() {
+            @Override
+            public Destination intercept(Destination destination) {
+                if (!reconnectTopic.equals(destination.getActiveMQDestination())) {
+                    return destination;
+                }
+                return new DestinationFilter(destination) {
+                    @Override
+                    public void addSubscription(ConnectionContext context, Subscription subscription) throws Exception {
+                        Pause pause = pauseReconnect.getAndSet(null);
+                        if (pause != null) {
+                            pause.pause();
+                        }
+                        super.addSubscription(context, subscription);
+                    }
+                };
+            }
+
+            @Override
+            public void remove(Destination destination) {
+            }
+
+            @Override
+            public void create(Broker broker, ConnectionContext context, ActiveMQDestination destination) {
+            }
+        }});
         broker.setUseJmx(true);
         broker.getManagementContext().setCreateConnector(false);
         adapter = new KahaDBPersistenceAdapter() {
@@ -165,6 +200,7 @@ public class DurableSubscriptionKeyConflictTest {
             }
         };
         adapter.setDirectory(temporaryFolder.getRoot());
+        adapter.setEnableSubscriptionStatistics(true);
         adapter.setCheckpointInterval(0);
         adapter.setCleanupInterval(0);
         broker.setPersistenceAdapter(adapter);
@@ -447,6 +483,43 @@ public class DurableSubscriptionKeyConflictTest {
         }
     }
 
+    @Test(timeout = 30000)
+    public void testReconnectDoesNotAttachToRemovedTopic() throws Exception {
+        var own = new ActiveMQTopic("reconnect.own");
+        var wildcard = new ActiveMQTopic("reconnect.*");
+        broker.getDestination(own);
+        createOfflineSubscription(ownerClientId, reconnectTopic, ownerSubscription);
+        createOfflineSubscription(otherClientId, wildcard, otherSubscription);
+        try (Connection connection = connect(ownerClientId)) {
+            connection.createSession(false, Session.AUTO_ACKNOWLEDGE).unsubscribe(ownerSubscription);
+        }
+
+        var pause = new Pause();
+        pauseReconnect.set(pause);
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            var reconnect = executor.submit(() -> {
+                createOfflineSubscription(otherClientId, wildcard, otherSubscription);
+                return null;
+            });
+            pause.entered.get(5, TimeUnit.SECONDS);
+            // The scan has selected this instance, but has not reached Topic.addSubscription.
+            broker.getAdminView().removeTopic(reconnectTopic.getPhysicalName());
+            pause.resume.countDown();
+            reconnect.get(5, TimeUnit.SECONDS);
+            assertTrue("Reconnect must not recreate the removed store",
+                    !adapter.getDestinations().contains(reconnectTopic));
+
+            broker.getDestination(reconnectTopic);
+            createOfflineSubscription(otherClientId, wildcard, otherSubscription);
+            send(reconnectTopic, "recreated");
+            assertReceived(wildcard, "recreated");
+        } finally {
+            pause.resume.countDown();
+            executor.shutdownNow();
+        }
+    }
+
     private void assertGetsConflictingTopicOnceOwnerIsGone(ActiveMQTopic subscribed, ActiveMQTopic own,
             ActiveMQTopic conflicting) throws Exception {
         // Both can connect while the owner has the record, the other one without the topic.
@@ -501,7 +574,7 @@ public class DurableSubscriptionKeyConflictTest {
             entered.complete(Thread.currentThread());
             try {
                 if (!resume.await(10, TimeUnit.SECONDS)) {
-                    throw new IOException("Timed out waiting to resume topic creation race");
+                    throw new IOException("Timed out waiting to resume durable attachment");
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
