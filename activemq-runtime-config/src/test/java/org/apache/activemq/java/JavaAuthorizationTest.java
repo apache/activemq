@@ -160,6 +160,24 @@ public class JavaAuthorizationTest extends AbstractAuthorizationTest {
     }
 
     @Test
+    public void testModRmExistingWildcardProducer() throws Exception {
+        startBroker(new BrokerService());
+        javaConfigBroker.updateAuthorizationMap(buildWildcardUsersGuestsMap());
+
+        ActiveMQConnectionFactory factory = new ActiveMQConnectionFactory("vm://localhost?create=false");
+        factory.setAlwaysSyncSend(true);
+        try (Connection connection = factory.createConnection("user", "user")) {
+            Session session = connection.createSession();
+            MessageProducer producer = session.createProducer(session.createQueue("ALL.GUESTS.>"));
+            producer.send(session.createTextMessage());
+
+            javaConfigBroker.updateAuthorizationMap(buildUsersMap());
+
+            assertThrows(JMSSecurityException.class, () -> producer.send(session.createTextMessage()));
+        }
+    }
+
+    @Test
     public void testModAddExistingProducer() throws Exception {
         DefaultAuthorizationMap authorizationMap = buildUsersMap();
         BrokerService brokerService = new BrokerService();

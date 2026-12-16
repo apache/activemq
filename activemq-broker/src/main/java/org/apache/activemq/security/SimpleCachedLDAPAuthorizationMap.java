@@ -56,7 +56,7 @@ import org.apache.activemq.jaas.UserPrincipal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-public class SimpleCachedLDAPAuthorizationMap implements AuthorizationMap {
+public class SimpleCachedLDAPAuthorizationMap implements AuthorizationMap, WildcardPublishAuthorization {
 
     private static final Logger LOG = LoggerFactory.getLogger(SimpleCachedLDAPAuthorizationMap.class);
 
@@ -780,6 +780,12 @@ public class SimpleCachedLDAPAuthorizationMap implements AuthorizationMap {
         checkForUpdates();
         DefaultAuthorizationMap map = this.map.get();
         return map.getWriteACLs(destination);
+    }
+
+    @Override
+    public boolean isAuthorizedToWriteToPattern(ActiveMQDestination destination, SecurityContext securityContext) {
+        checkForUpdates();
+        return map.get().isAuthorizedToWriteToPattern(destination, securityContext);
     }
 
     /**
