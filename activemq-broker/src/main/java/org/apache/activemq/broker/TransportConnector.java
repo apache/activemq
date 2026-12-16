@@ -16,6 +16,7 @@
  */
 package org.apache.activemq.broker;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -30,6 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
 import javax.management.ObjectName;
+import javax.net.ssl.SSLException;
 
 import org.apache.activemq.broker.jmx.ManagedTransportConnector;
 import org.apache.activemq.broker.jmx.ManagementContext;
@@ -45,6 +47,7 @@ import org.apache.activemq.transport.TransportServer;
 import org.apache.activemq.transport.TransportConnectorPolicy;
 import org.apache.activemq.transport.discovery.DiscoveryAgent;
 import org.apache.activemq.transport.discovery.DiscoveryAgentFactory;
+import org.apache.activemq.transport.tcp.SslParameterSupport;
 import org.apache.activemq.transport.tcp.TcpTransportServer;
 import org.apache.activemq.util.ExceptionUtils;
 import org.apache.activemq.util.ServiceStopper;
@@ -161,7 +164,27 @@ public class TransportConnector implements Connector, BrokerServiceAware {
         return server;
     }
 
+    /**
+     * @return the server while the connector is bound, otherwise null. Unlike getServer this never binds.
+     */
+    public TransportServer getBoundServer() {
+        return server;
+    }
+
+    /** not a client that only closes its connection, such as a port check */
+    private static boolean isHandshakeFailure(Throwable error) {
+        boolean ssl = false;
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof EOFException) {
+                return false;
+            }
+            ssl |= cause instanceof SSLException;
+        }
+        return ssl;
+    }
+
     public void setServer(TransportServer server) {
+        SslParameterSupport.checkBoundElsewhere(server);
         this.server = server;
     }
 
@@ -269,6 +292,9 @@ public class TransportConnector implements Connector, BrokerServiceAware {
                 if (brokerService != null && brokerService.isStopping()) {
                     LOG.info("Could not accept connection during shutdown {} : {} ({})", (remoteHost == null ? "" : "from " + remoteHost), error.getLocalizedMessage(),  ExceptionUtils.getRootCause(error).getMessage());
                 } else {
+                    if (isHandshakeFailure(error)) {
+                        statistics.getSslHandshakeFailures().increment();
+                    }
                     LOG.warn("Could not accept connection {}: {} ({})", (remoteHost == null ? "" : "from " + remoteHost), error.getMessage(), ExceptionUtils.getRootCause(error).getMessage());
                     LOG.debug("Reason: {}", error.getMessage(), error);
                 }

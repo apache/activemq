@@ -60,6 +60,11 @@ public class NIOSSLTransportServer extends TcpTransportServer {
         return true;
     }
 
+    @Override
+    public String getClientCertificateMode() {
+        return clientCertificateMode(transportOption("needClientAuth", needClientAuth), transportOption("wantClientAuth", wantClientAuth));
+    }
+
     public boolean isNeedClientAuth() {
         return this.needClientAuth;
     }

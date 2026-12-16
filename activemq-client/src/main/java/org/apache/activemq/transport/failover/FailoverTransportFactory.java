@@ -19,6 +19,7 @@ package org.apache.activemq.transport.failover;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.util.HashMap;
 import java.util.Map;
 
 import org.apache.activemq.broker.SslContext;
@@ -27,6 +28,8 @@ import org.apache.activemq.transport.ResponseCorrelator;
 import org.apache.activemq.transport.Transport;
 import org.apache.activemq.transport.TransportFactory;
 import org.apache.activemq.transport.TransportServer;
+import org.apache.activemq.transport.tcp.SslParameterSupport;
+import org.apache.activemq.util.IOExceptionSupport;
 import org.apache.activemq.util.IntrospectionSupport;
 import org.apache.activemq.util.URISupport;
 import org.apache.activemq.util.URISupport.CompositeData;
@@ -41,7 +44,7 @@ public class FailoverTransportFactory extends TransportFactory {
     @Override
     public Transport doConnect(URI location, SslContext sslContext) throws IOException {
         try {
-            Transport transport = createTransport(URISupport.parseComposite(location), sslContext);
+            Transport transport = createTransport(parse(location), sslContext);
             transport = new MutexTransport(transport);
             transport = new ResponseCorrelator(transport);
             return transport;
@@ -53,7 +56,7 @@ public class FailoverTransportFactory extends TransportFactory {
     @Override
     public Transport doCompositeConnect(URI location) throws IOException {
         try {
-            return createTransport(URISupport.parseComposite(location));
+            return createTransport(parse(location));
         } catch (URISyntaxException e) {
             throw new IOException("Invalid location: " + location);
         }
@@ -62,10 +65,15 @@ public class FailoverTransportFactory extends TransportFactory {
     @Override
     public Transport doCompositeConnect(URI location, SslContext sslContext) throws IOException {
         try {
-            return createTransport(URISupport.parseComposite(location), sslContext);
+            return createTransport(parse(location), sslContext);
         } catch (URISyntaxException e) {
             throw new IOException("Invalid location: " + location);
         }
+    }
+
+    protected CompositeData parse(URI location) throws URISyntaxException {
+        SslParameterSupport.checkOptionNames(location, "nested.");
+        return URISupport.parseComposite(location);
     }
 
     public Transport createTransport(CompositeData compositData) throws IOException {
@@ -73,7 +81,13 @@ public class FailoverTransportFactory extends TransportFactory {
     }
 
     public Transport createTransport(CompositeData compositData, SslContext sslContext) throws IOException {
-        Map<String, String> options = compositData.getParameters();
+        Map<String, String> options = new HashMap<>(compositData.getParameters());
+        try {
+            // an address that a broker sends to its clients gets them too
+            SslParameterSupport.sharedOptions(compositData.getComponents()).forEach((name, value) -> options.putIfAbsent("nested." + name, value));
+        } catch (URISyntaxException e) {
+            throw IOExceptionSupport.create(e);
+        }
         FailoverTransport transport = createTransport(options, sslContext);
         if (!options.isEmpty()) {
             throw new IllegalArgumentException("Invalid connect parameters: " + options);

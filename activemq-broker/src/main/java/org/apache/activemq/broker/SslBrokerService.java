@@ -27,7 +27,6 @@ import javax.net.ssl.TrustManager;
 
 import org.apache.activemq.transport.TransportFactorySupport;
 import org.apache.activemq.transport.TransportServer;
-import org.apache.activemq.transport.tcp.SslTransportFactory;
 
 /**
  * A BrokerService that allows access to the key and trust managers used by SSL
@@ -89,10 +88,7 @@ public class SslBrokerService extends BrokerService {
         if (brokerURI.getScheme().equals("ssl")) {
             // If given an SSL URI, use an SSL TransportFactory and configure
             // it to use the given key and trust managers.
-            SslTransportFactory transportFactory = new SslTransportFactory();
-            SslContext ctx = new DefaultSslContext(km, tm, random);
-            return transportFactory.doBind(brokerURI, ctx);
-            
+            return TransportFactorySupport.bind(this, brokerURI, new DefaultSslContext(km, tm, random));
         } else {
             // Else, business as usual.
             return TransportFactorySupport.bind(this, brokerURI);

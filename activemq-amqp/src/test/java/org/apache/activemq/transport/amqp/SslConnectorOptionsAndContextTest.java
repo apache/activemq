@@ -281,7 +281,7 @@ public class SslConnectorOptionsAndContextTest {
     private record Handshake(String protocol, X509Certificate leaf) {
     }
 
-    private static SslContext sslContext(String keystoreName) throws Exception {
+    static SslContext sslContext(String keystoreName) throws Exception {
         var keyStore = loadKeyStore(keystoreName);
         var kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
         kmf.init(keyStore, PASSWORD);
@@ -290,13 +290,13 @@ public class SslConnectorOptionsAndContextTest {
         return new DefaultSslContext(kmf.getKeyManagers(), tmf.getTrustManagers(), null);
     }
 
-    private static KeyManager[] keyManagers(String keystoreName) throws Exception {
+    static KeyManager[] keyManagers(String keystoreName) throws Exception {
         var kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
         kmf.init(loadKeyStore(keystoreName), PASSWORD);
         return kmf.getKeyManagers();
     }
 
-    private static X509Certificate certificate(String keystoreName, String alias) throws Exception {
+    static X509Certificate certificate(String keystoreName, String alias) throws Exception {
         var certificate = (X509Certificate) loadKeyStore(keystoreName).getCertificate(alias);
         assertNotNull("alias " + alias + " not found in " + keystoreName, certificate);
         return certificate;

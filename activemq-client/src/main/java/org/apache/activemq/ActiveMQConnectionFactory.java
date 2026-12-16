@@ -43,6 +43,7 @@ import org.apache.activemq.thread.TaskRunnerFactory;
 import org.apache.activemq.transport.Transport;
 import org.apache.activemq.transport.TransportFactory;
 import org.apache.activemq.transport.TransportListener;
+import org.apache.activemq.transport.tcp.SslParameterSupport;
 import org.apache.activemq.util.*;
 import org.apache.activemq.util.URISupport.CompositeData;
 import org.slf4j.Logger;
@@ -510,6 +511,7 @@ public class ActiveMQConnectionFactory extends JNDIBaseStorable implements Conne
                 Map<String,String> map = URISupport.parseQuery(this.brokerURL.getQuery());
                 Map<String,Object> jmsOptionsMap = IntrospectionSupport.extractProperties(map, "jms.");
                 if (buildFromMap(jmsOptionsMap)) {
+                    SslParameterSupport.checkRewritten(this.brokerURL);
                     if (!jmsOptionsMap.isEmpty()) {
                         String msg = "There are " + jmsOptionsMap.size()
                             + " jms options that couldn't be set on the ConnectionFactory."
@@ -532,6 +534,7 @@ public class ActiveMQConnectionFactory extends JNDIBaseStorable implements Conne
                 CompositeData data = URISupport.parseComposite(this.brokerURL);
                 Map<String,Object> jmsOptionsMap = IntrospectionSupport.extractProperties(data.getParameters(), "jms.");
                 if (buildFromMap(jmsOptionsMap)) {
+                    SslParameterSupport.checkRewritten(this.brokerURL);
                     if (!jmsOptionsMap.isEmpty()) {
                         String msg = "There are " + jmsOptionsMap.size()
                             + " jms options that couldn't be set on the ConnectionFactory."
