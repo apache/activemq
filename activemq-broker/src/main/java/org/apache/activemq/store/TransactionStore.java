@@ -30,6 +30,17 @@ public interface TransactionStore extends Service {
 
     void prepare(TransactionId txid) throws IOException;
 
+    /**
+     * Prepare that also records the owner of the transaction, so recovery can report it.
+     * Stores that do not record an owner fall back to the single argument form.
+     *
+     * @param owner identifies the user that owns the transaction: a hash of 64 lower case hex
+     *              digits, or null without a user. Recovery has to return it unchanged.
+     */
+    default void prepare(TransactionId txid, String owner) throws IOException {
+        prepare(txid);
+    }
+
     void commit(TransactionId txid, boolean wasPrepared, Runnable preCommit,Runnable postCommit) throws IOException;
 
     void rollback(TransactionId txid) throws IOException;
