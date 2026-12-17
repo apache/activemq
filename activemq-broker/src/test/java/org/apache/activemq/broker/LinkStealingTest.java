@@ -16,13 +16,24 @@
  */
 package org.apache.activemq.broker;
 
+import java.lang.management.ManagementFactory;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import jakarta.jms.Connection;
 import jakarta.jms.InvalidClientIDException;
 
 import org.apache.activemq.ActiveMQConnectionFactory;
+import org.apache.activemq.broker.region.DurableTopicSubscription;
+import org.apache.activemq.broker.region.RegionBroker;
+import org.apache.activemq.broker.region.TopicRegion;
+import org.apache.activemq.command.ActiveMQTopic;
 import org.apache.activemq.command.ConnectionInfo;
+import org.apache.activemq.command.ConsumerId;
+import org.apache.activemq.command.ConsumerInfo;
 import org.apache.activemq.util.Wait;
 import org.apache.activemq.util.Wait.Condition;
 import org.junit.After;
@@ -31,6 +42,8 @@ import org.junit.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -121,5 +134,91 @@ public class LinkStealingTest {
         }, 5000, 100));
 
         LOG.info("removeException: {}", removeException.get().getMessage());
+    }
+
+    @Test(timeout = 15_000)
+    public void testStaleDurableConsumerCleanupDoesNotDeactivateReplacement() throws Exception {
+        var regionBroker = (RegionBroker) brokerService.getBroker().getAdaptor(RegionBroker.class);
+        var topicRegion = (TopicRegion) regionBroker.getTopicRegion();
+        var originalContext = brokerService.getAdminConnectionContext().copy();
+        originalContext.setClientId("durable-client");
+        var replacementContext = originalContext.copy();
+        replacementContext.setConnector(brokerService.getTransportConnectors().get(0));
+
+        var cleanupStarted = new CompletableFuture<Thread>();
+        var finishCleanup = new CountDownLatch(1);
+        var original = new ConsumerInfo(new ConsumerId("original:1:1")) {
+            @Override
+            public long getLastDeliveredSequenceId() {
+                // Pause cleanup after it has checked ownership but before it deactivates.
+                cleanupStarted.complete(Thread.currentThread());
+                try {
+                    assertTrue("Cleanup was not released", finishCleanup.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+                return super.getLastDeliveredSequenceId();
+            }
+        };
+        original.setDestination(new ActiveMQTopic("events"));
+        original.setSubscriptionName("durable");
+        var subscription = (DurableTopicSubscription) topicRegion.addConsumer(originalContext, original);
+        var replacement = original.copy();
+        replacement.setConsumerId(new ConsumerId("replacement:1:1"));
+
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var cleanup = executor.submit(() -> {
+                topicRegion.removeConsumer(originalContext, original);
+                return null;
+            });
+            var cleanupThread = cleanupStarted.get(3, TimeUnit.SECONDS);
+            var reattachThread = new CompletableFuture<Thread>();
+            var reattach = executor.submit(() -> {
+                reattachThread.complete(Thread.currentThread());
+                return topicRegion.addConsumer(replacementContext, replacement);
+            });
+            long reattachThreadId = reattachThread.get(3, TimeUnit.SECONDS).getId();
+            var threads = ManagementFactory.getThreadMXBean();
+            // Let reattach either finish or wait for cleanup, then let cleanup resume.
+            assertTrue("Reattach did not reach the handoff", Wait.waitFor(() -> {
+                var thread = threads.getThreadInfo(reattachThreadId);
+                return reattach.isDone() || (thread != null && thread.getLockOwnerId() == cleanupThread.getId());
+            }, 3_000, 10));
+            finishCleanup.countDown();
+
+            assertSame(subscription, reattach.get(3, TimeUnit.SECONDS));
+            cleanup.get(3, TimeUnit.SECONDS);
+            assertTrue("Stale cleanup deactivated the replacement consumer", subscription.isActive());
+        } finally {
+            finishCleanup.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test(timeout = 15_000)
+    public void testStaleConsumerIdDoesNotDeactivateReplacementOnSameConnection() throws Exception {
+        var regionBroker = (RegionBroker) brokerService.getBroker().getAdaptor(RegionBroker.class);
+        var topicRegion = (TopicRegion) regionBroker.getTopicRegion();
+        var context = brokerService.getAdminConnectionContext().copy();
+        context.setClientId("durable-client");
+
+        var original = new ConsumerInfo(new ConsumerId("consumer:1:1"));
+        original.setDestination(new ActiveMQTopic("events"));
+        original.setSubscriptionName("durable");
+        var subscription = (DurableTopicSubscription) topicRegion.addConsumer(context, original);
+        topicRegion.removeConsumer(context, original);
+
+        var replacement = original.copy();
+        replacement.setConsumerId(new ConsumerId("consumer:1:2"));
+        assertSame(subscription, topicRegion.addConsumer(context, replacement));
+
+        // A second cleanup for the original consumer arrives after reattach on the same connection.
+        topicRegion.removeConsumer(context, original);
+        assertTrue("Stale consumer ID deactivated the replacement", subscription.isActive());
+
+        topicRegion.removeConsumer(context, replacement);
+        assertFalse("Closing the replacement should deactivate the subscription", subscription.isActive());
     }
 }
