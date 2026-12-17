@@ -221,7 +221,7 @@ public class URISupportTest {
         for (String value : new String[] {"a%2Cb", "a%252Cb", "a%20b", "a+b", "a%2Bb", "a%2525b", "a%2526b", "a%3Db", "a%3Bb", "a%253Fb", "%C3%A9", "a%23b", "a%28b%29"}) {
             for (String location : new String[] {"tcp://h:1", "tcp://h:1?x=$", "tcp://h:1?x=$&y=2#end", "failover:(tcp://h:1?x=$,tcp://g:2)",
                     "failover:(tcp://h:1?x=$)?nested.x=$", "failover://(tcp://h:1)?nested.x=$&y=2#end", "static:(failover:(tcp://h:1?x=$)?nested.x=$)?y=2",
-                    "failover:tcp://h:1", "failover:tcp://h:1?x=$", "failover:tcp://g:2,tcp://h:1?x=$", "static:failover:(tcp://h:1?x=$)?nested.x=$"}) {
+                    "failover:tcp://h:1", "failover:tcp://h:1?x=$", "static:failover:(tcp://h:1?x=$)?nested.x=$"}) {
                 URI uri = new URI(location.replace("$", value));
                 String before = readAll(uri, Map.of());
                 URI merged = URISupport.addOptions(uri, added);
@@ -232,6 +232,43 @@ public class URISupportTest {
                 merged = URISupport.applyParameters(uri, Map.of("discovered.list", "a,b", "discovered.odd", added.get("odd"), "other", "1"), "discovered.");
                 assertEquals(uri + " -> " + merged, before, readAll(merged, Map.of("list", "a,b", "odd", added.get("odd"))));
             }
+        }
+    }
+
+    /** Without brackets all options are for the addresses, so each one gets what is added. */
+    @Test
+    public void testAddedOptionsReachEveryAddress() throws Exception {
+        Map<String, String> added = Map.of("x", "a,b;c&d=(e)?f%2C+ g", "y", "2");
+        String text = addedText(added);
+        for (String[] expected : new String[][] {{"failover:tcp://g:1,tcp://h:1", "failover:tcp://g:1?$,tcp://h:1?$"}, {"failover://tcp://g:1,tcp://h:1#end", "failover://tcp://g:1?$,tcp://h:1?$#end"},
+                {"failover:tcp://g:1?z=a%2Cb,tcp://h:1", "failover:tcp://g:1?z=a%2Cb&$,tcp://h:1?$"}, {"failover:tcp://g:1,tcp://h:1?z=3", "failover:tcp://g:1?$,tcp://h:1?z=3&$"},
+                {"failover:failover:tcp://g:1,tcp://h:1", "failover:failover:tcp://g:1?$,tcp://h:1?$"}, {"static:failover://tcp://g:1,tcp://h:1", "static:failover://tcp://g:1?$,tcp://h:1?$"}}) {
+            URI uri = URISupport.addOptions(new URI(expected[0]), added);
+            assertEquals(expected[1].replace("$", text), uri.toString());
+            assertSame("twice", uri, URISupport.addOptions(uri, added));
+        }
+        // brackets have options of their own
+        URI uri = URISupport.addOptions(new URI("static:failover:(tcp://f:1,tcp://g:1),tcp://h:1"), Map.of("y", "2"));
+        assertEquals("static:failover:(tcp://f:1,tcp://g:1)?y=2,tcp://h:1?y=2", uri.toString());
+        // only where it is missing
+        uri = URISupport.addOptions(new URI("failover:tcp://g:1?y=2,tcp://h:1?y=3"), Map.of("y", "2"));
+        assertEquals("failover:tcp://g:1?y=2,tcp://h:1?y=3&y=2", uri.toString());
+    }
+
+    /** as it is in a single address */
+    private static String addedText(Map<String, String> added) throws Exception {
+        URI uri = URISupport.addOptions(new URI("tcp://h:1"), added);
+        assertEquals(added, URISupport.parseParameters(uri));
+        return uri.getRawQuery();
+    }
+
+    /** No character of a value may look like the end of it, neither as it is written nor decoded once. */
+    @Test
+    public void testAddedValuesHaveNoSeparators() throws Exception {
+        for (String separator : "&;?=,+%#/()[] ".split("")) {
+            String query = addedText(Map.of("x", "a" + separator + "y=1"));
+            assertTrue(query, query.matches("x=a[%+][0-9A-Fy][^&;?,+#/()]*"));
+            assertEquals(query, 1, URI.create("tcp://h:1?" + query).getQuery().split("[&;?]").length);
         }
     }
 

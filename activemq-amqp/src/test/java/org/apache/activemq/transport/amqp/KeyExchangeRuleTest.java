@@ -32,6 +32,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -314,7 +315,11 @@ public class KeyExchangeRuleTest {
                 "$?" + REQUIRE + "&jms.clientIDPrefix=a%26requirePostQuantumKeyExchange=false", "+$?" + REQUIRE + "&jms.clientIDPrefix=a%3BrequirePostQuantumKeyExchange=false",
                 "+failover:($)?nested." + REQUIRE + "&jms.clientIDPrefix=a%26nested.requirePostQuantumKeyExchange=false&" + once,
                 "+failover://($)?nested." + REQUIRE + "&jms.clientIDPrefix=a%26nested.requirePostQuantumKeyExchange=false&" + once,
-                "+failover://($)?nested.namedGroups=X25519MLKEM768%2CSecP256r1MLKEM768&" + JMS_OPTION + "&" + once}) {
+                "+failover://($)?nested.namedGroups=X25519MLKEM768%2CSecP256r1MLKEM768&" + JMS_OPTION + "&" + once,
+                // and in one that failover or discovery adds to the address, next to the requirement
+                "+failover:($?" + REQUIRE + ")?nested.wireFormat.host=a%3BrequirePostQuantumKeyExchange=false&" + once,
+                "+discovery:(static:($?" + REQUIRE + "))?discovered.wireFormat.host=a%26requirePostQuantumKeyExchange=false&" + once,
+                "+discovery:(static:($))?nested." + REQUIRE + "&discovered.wireFormat.host=a%3FrequirePostQuantumKeyExchange=false&" + once}) {
             String uri = form.startsWith("+") ? form.substring(1) : form;
             if (connects(uri.replace("$", address(classical)), classical)) {
                 violations.add(uri + " connects to a broker without post-quantum key exchange");
@@ -324,6 +329,74 @@ public class KeyExchangeRuleTest {
             }
         }
         assertNoViolations();
+    }
+
+    /**
+     * $0 is a broker without post-quantum key exchange and $1 one that has it. Without brackets an option is for the last
+     * address only, and a discovery agent has no TLS options. The forms with a plus have to connect to the second broker.
+     */
+    @Test(timeout = 180000)
+    public void aListOfAddressesHasTheRequirementEverywhereOrIsRefused() throws Exception {
+        assumeHybridGroups();
+        TransportConnector classical = startConnector(broker, sslContext, "ssl", "transport.enabledProtocols=TLSv1.2");
+        TransportConnector capable = startConnector(broker, sslContext, "ssl", "");
+        String once = "startupMaxReconnectAttempts=2&maxReconnectAttempts=2&initialReconnectDelay=10&randomize=false";
+        for (String form : new String[] {"failover:$0,$1?" + REQUIRE, "failover:$0?" + REQUIRE + ",$1", "failover:$1?" + REQUIRE + ",$0", "+failover:$0?" + REQUIRE + ",$1?" + REQUIRE,
+                "failover:$0,$1?nested." + REQUIRE, "failover://$0,$1?" + REQUIRE, "failover://$0,$1?nested." + REQUIRE, "+failover://$0?" + REQUIRE + ",$1?" + REQUIRE,
+                "+failover://$1?" + REQUIRE, "+failover://$1?" + REQUIRE + "&" + JMS_OPTION, "failover://$0,$1?" + REQUIRE + "&" + JMS_OPTION,
+                "failover:(failover:$0,$1?" + REQUIRE + ")?" + once, "+failover:(failover:$1?" + REQUIRE + ",$0?" + REQUIRE + ")?" + once,
+                "failover:failover:$0,$1?" + REQUIRE, "failover:failover:($0),$1?" + REQUIRE, "failover:failover:($0),$1?nested." + REQUIRE,
+                "discovery:static:$0,$1?" + REQUIRE, "discovery:(static:$0,$1?" + REQUIRE + ")?" + once, "discovery:(static:($0),$1?" + REQUIRE + ")?" + once,
+                "discovery:(static:(failover:$0,$1?" + REQUIRE + "))?" + once, "discovery://static://$0,$1?" + REQUIRE, "fanout:(static:$0,$1?" + REQUIRE + ")?minAckCount=1",
+                // the options of the agent itself
+                "discovery:(static:($0)?" + REQUIRE + ")?" + once, "discovery:(static:($0,$1)?discovered." + REQUIRE + ")?" + once, "discovery:(masterslave:($0,$1)?nested." + REQUIRE + ")?" + once,
+                "fanout:(static:($0)?" + REQUIRE + ")?minAckCount=1",
+                // the bracket is in the wrong place, so it is an option of the second address that has no effect
+                "failover:($0,$1?nested." + REQUIRE + ")", "discovery:(static:($0,$1?discovered." + REQUIRE + "))?" + once,
+                // without a question mark
+                "failover:($0)&nested." + REQUIRE, "failover:($0);nested." + REQUIRE, "failover:($0)#nested." + REQUIRE, "$0/" + REQUIRE, "$0#" + REQUIRE, "$0?soTimeout=0#" + REQUIRE,
+                "discovery:(static:($0))/discovered." + REQUIRE}) {
+            String uri = (form.startsWith("+") ? form.substring(1) : form).replace("$0", address(classical)).replace("$1", address(capable));
+            checkConnected(form, firstConnected(uri, classical, capable), classical, form.startsWith("+") ? capable : null);
+        }
+        assertNoViolations();
+    }
+
+    /** What a client or a network connector adds to a discovered address is for every address in it. */
+    @Test(timeout = 180000)
+    public void aDiscoveredListGetsTheRequirementEverywhere() throws Exception {
+        assumeHybridGroups();
+        AtomicReference<String> answer = new AtomicReference<>();
+        HttpServer registry = registry(answer);
+        TransportConnector classical = startConnector(broker, sslContext, "ssl", "transport.enabledProtocols=TLSv1.2");
+        TransportConnector capable = startConnector(broker, sslContext, "ssl", "");
+        try {
+            // the order is random, so the first broker is there more than once
+            for (String list : new String[] {"failover:$0,$0,$0,$1", "failover://$0,$0,$0,$1", "failover:failover:$1,$0,$0,$0", "failover:$0,$0,$0,$1?" + REQUIRE, "failover:$0?soTimeout=0,$0,$1?soTimeout=0"}) {
+                answer.set(list.replace("$0", address(classical)).replace("$1", address(capable)));
+                for (String option : new String[] {REQUIRE, "namedGroups=X25519MLKEM768%2CSecP256r1MLKEM768"}) {
+                    if (list.contains(REQUIRE) && !option.equals(REQUIRE)) {
+                        continue;
+                    }
+                    for (String own : new String[] {"?discovered." + option, "?nested." + option, "?nested." + option + "&discovered.soTimeout=0"}) {
+                        checkConnected(list + " with " + own, firstConnected(address(registry) + own, classical, capable), classical, capable);
+                    }
+                    String uri = "http://localhost:" + registry.getAddress().getPort() + "/registry?discovered." + option;
+                    checkConnected(list + " of a network connector with " + option, firstBridged(uri, classical, capable), classical, capable);
+                }
+            }
+            assertNoViolations();
+        } finally {
+            registry.stop(0);
+        }
+    }
+
+    private void checkConnected(String name, TransportConnector connected, TransportConnector classical, TransportConnector expected) {
+        if (connected == classical) {
+            violations.add(name + " connects to a broker without post-quantum key exchange");
+        } else if (connected != expected) {
+            violations.add(name + (expected != null ? " does not connect to a broker that has it" : " is not refused"));
+        }
     }
 
     /** the client for https has no such option and must not ignore it */
@@ -340,6 +413,11 @@ public class KeyExchangeRuleTest {
     }
 
     private boolean connects(String uri, TransportConnector connector) throws Exception {
+        return firstConnected(uri, connector) != null;
+    }
+
+    /** @return the one of these that a client with the URI connects to, or null */
+    private TransportConnector firstConnected(String uri, TransportConnector... connectors) throws Exception {
         Thread client = new Thread(() -> {
             try (ActiveMQConnection connection = createConnection(uri)) {
                 connection.start();
@@ -350,11 +428,21 @@ public class KeyExchangeRuleTest {
         });
         client.setDaemon(true);
         client.start();
-        boolean connected = Wait.waitFor(() -> !client.isAlive() || isConnected(connector), 3000, 20) && isConnected(connector);
+        Wait.waitFor(() -> !client.isAlive() || connected(connectors) != null, 3000, 20);
+        TransportConnector connected = connected(connectors);
         client.interrupt();
-        client.join(5000);
-        Wait.waitFor(() -> connector.getConnections().isEmpty(), 5000, 20);
+        // one that was refused can go on, as a nested failover does not stop until it has connected
+        client.join(1000);
+        waitUntilUnused(connectors);
         return connected;
+    }
+
+    private static TransportConnector connected(TransportConnector... connectors) {
+        return Arrays.stream(connectors).filter(KeyExchangeRuleTest::isConnected).findFirst().orElse(null);
+    }
+
+    private static void waitUntilUnused(TransportConnector... connectors) throws Exception {
+        Wait.waitFor(() -> Arrays.stream(connectors).allMatch(connector -> connector.getConnections().isEmpty()), 5000, 20);
     }
 
     private static boolean isConnected(TransportConnector connector) {
@@ -365,26 +453,30 @@ public class KeyExchangeRuleTest {
     @Test(timeout = 120000)
     public void anAddressSentByABrokerGetsTheRequirementToo() throws Exception {
         assumeHybridGroups();
+        TransportConnector capable = startConnector(broker, sslContext, "ssl", "");
         for (String form : new String[] {"failover:($?" + REQUIRE + ")", "failover:($?" + REQUIRE + ")?maxReconnectDelay=50", "failover:($)?nested." + REQUIRE,
+                "discovery:(static:($))?maxReconnectDelay=50&discovered." + REQUIRE,
                 "failover:$?" + REQUIRE, "failover:(failover:($?" + REQUIRE + "))", "discovery:(static:($?" + REQUIRE + "))",
                 // the answer of a discovery agent can be a failover URL
                 "discovery:(static:(failover:($?" + REQUIRE + ")))", "discovery:(static:(failover:($)?nested." + REQUIRE + "))",
                 "discovery:(static:($))?discovered." + REQUIRE, "discovery:(static:($))?nested." + REQUIRE}) {
-            for (boolean reconnect : new boolean[] {false, true}) {
+            for (String sent : form.contains("maxReconnectDelay") ? List.of("reconnectTo with a list") : List.of("connectedBrokers", "reconnectTo")) {
                 TransportConnector first = startConnector(broker, sslContext, "ssl", "");
                 TransportConnector classical = startConnector(broker, sslContext, "ssl", "transport.enabledProtocols=TLSv1.2");
                 ActiveMQConnection connection = createConnection(form.replace("$", address(first)));
                 connection.start();
                 ConnectionControl control = new ConnectionControl();
-                if (reconnect) {
-                    control.setReconnectTo(address(classical));
-                } else {
+                if (sent.equals("connectedBrokers")) {
                     control.setConnectedBrokers(address(classical));
+                } else {
+                    // a nested failover does not stop until it has connected, so the list ends with a broker that it can use
+                    control.setReconnectTo(sent.equals("reconnectTo") ? address(classical)
+                            : "failover:" + (address(classical) + ",").repeat(3) + address(capable) + "?soTimeout=0");
                 }
                 connection.getTransport().narrow(FailoverTransport.class).handleConnectionControl(control);
                 first.stop();
                 if (Wait.waitFor(() -> isConnected(classical), 1500, 20)) {
-                    violations.add(form + (reconnect ? " reconnects to" : " moves to") + " a broker without post-quantum key exchange");
+                    violations.add(form + " goes with " + sent + " to a broker without post-quantum key exchange");
                 }
                 connection.getTransport().stop();
                 classical.stop();
@@ -534,6 +626,10 @@ public class KeyExchangeRuleTest {
     }
 
     private boolean bridges(String uri, TransportConnector connector) throws Exception {
+        return firstBridged(uri, connector) != null;
+    }
+
+    private TransportConnector firstBridged(String uri, TransportConnector... connectors) throws Exception {
         BrokerService local = new BrokerService();
         local.setBrokerName("local");
         local.setPersistent(false);
@@ -542,13 +638,14 @@ public class KeyExchangeRuleTest {
         try {
             local.addNetworkConnector(uri);
             local.start();
-            return Wait.waitFor(() -> isConnected(connector), 2000, 20);
+            Wait.waitFor(() -> connected(connectors) != null, 2000, 20);
+            return connected(connectors);
         } catch (IllegalArgumentException refused) {
-            return false;
+            return null;
         } finally {
             local.stop();
             local.waitUntilStopped();
-            Wait.waitFor(() -> connector.getConnections().isEmpty(), 5000, 20);
+            waitUntilUnused(connectors);
         }
     }
 

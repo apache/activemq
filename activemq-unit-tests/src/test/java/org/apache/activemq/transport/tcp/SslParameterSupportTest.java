@@ -40,6 +40,9 @@ import javax.net.ssl.SSLParameters;
 import javax.net.ssl.TrustManager;
 
 import org.apache.activemq.ActiveMQConnectionFactory;
+import org.apache.activemq.broker.BrokerFactory;
+import org.apache.activemq.network.DiscoveryNetworkConnector;
+import org.apache.activemq.transport.TransportFactory;
 import org.apache.activemq.util.URISupport;
 import org.junit.Test;
 
@@ -200,8 +203,7 @@ public class SslParameterSupportTest {
     @Test
     public void anOptionIsWrittenWhereItHasAnEffect() throws Exception {
         for (String location : new String[] {"ssl://host:1", "ssl://host:1?password=a%25b", "ssl://host:1?requirePostQuantumKeyExchange=true",
-                "ssl://host:1?a=b&namedGroups=x25519%2Csecp256r1", "static:(ssl://host:1?requirePostQuantumKeyExchange=true)?password=100%25",
-                "static:(ssl://host:1?transport.namedGroups=x)", "static://(ssl://host:1?transport.namedGroups=x)?a=b", "static:ssl://host:1?transport.namedGroups=x"}) {
+                "ssl://host:1?a=b&namedGroups=x25519%2Csecp256r1", "static:(ssl://host:1?requirePostQuantumKeyExchange=true)?password=100%25"}) {
             SslParameterSupport.checkOptionNames(new URI(location), "");
         }
         // the text in the value of another option is none of them
@@ -216,7 +218,9 @@ public class SslParameterSupportTest {
         for (String location : new String[] {"ssl://host:1?transport.namedGroups=x25519", "ssl://host:1?a=b&NamedGroups=x25519", "ssl://host:1?requirePostQuantumKeyExchange%20=true",
                 "ssl://host:1?requirePostQuantumKeyExchange=true&requirePostQuantumKeyExchange=false", "ssl://host:1?requirePostQuantumKeyExchange=true?a=b",
                 "ssl://host:1?a=b;requirePostQuantumKeyExchange=true", "ssl://host:1?a=b%26requirePostQuantumKeyExchange=true&transport.requirePostQuantumKeyExchange=true",
-                "static:(ssl://host:1)?password=a)b&nested.namedGroups=x25519", "static://(ssl://host:1?a=b)?password=a)b&x.requirePostQuantumKeyExchange=true"}) {
+                "static:(ssl://host:1)?password=a)b&nested.namedGroups=x25519", "static://(ssl://host:1?a=b)?password=a)b&x.requirePostQuantumKeyExchange=true",
+                "static:(ssl://host:1?transport.namedGroups=x)", "static://(ssl://host:1?transport.namedGroups=x)?a=b", "static:ssl://host:1?transport.namedGroups=x",
+                "ssl://host:1?requirePostQuantumKeyExchange", "ssl://host:1?requirePostQuantumKeyExchange=yes", "ssl://host:1?namedGroups=", "ssl://host:1?namedGroups=x25519,,secp256r1"}) {
             var thrown = assertThrows(location, IllegalArgumentException.class, () -> SslParameterSupport.checkOptionNames(new URI(location), ""));
             assertFalse(thrown.getMessage(), thrown.getMessage().contains("a)b"));
         }
@@ -316,6 +320,75 @@ public class SslParameterSupportTest {
         // a text in a value, and a URL that only the transport can refuse
         assertTrue(new ActiveMQConnectionFactory("failover:(ssl://host:1)?updateURIsURL=file:/namedGroups&jms.useAsyncSend=true").isUseAsyncSend());
         new ActiveMQConnectionFactory("failover:(ssl://host:1");
+    }
+
+    @Test
+    public void aListWithoutBracketsNeedsTheSameOptionsInEveryAddress() throws Exception {
+        String require = "requirePostQuantumKeyExchange=true";
+        for (String location : new String[] {"failover:ssl://a:1,ssl://b:1?$", "failover:ssl://a:1?$,ssl://b:1", "failover://ssl://a:1,ssl://b:1?$", "failover://ssl://a:1?$,ssl://b:1",
+                "failover:ssl://a:1?$,ssl://b:1?requirePostQuantumKeyExchange=false", "failover:ssl://a:1?$,ssl://b:1,ssl://c:1?$", "failover:ssl://a:1,failover:(ssl://b:1)?nested.$",
+                // the end of the list inside is not clear
+                "failover:(failover:ssl://a:1,ssl://b:1?$)", "static:(ssl://a:1?$,failover:ssl://b:1,ssl://c:1?$)", "static:failover:(ssl://a:1),ssl://b:1?$",
+                "broker:ssl://a:1,ssl://b:1?transport.$", "failover:ssl://a:1,ssl://b:1?namedGroups=X25519MLKEM768", "failover:ssl://a:1?namedGroups=X25519MLKEM768,SecP256r1MLKEM768"}) {
+            for (String option : new String[] {require, "requirepostquantumkeyexchange=true", "nested." + require}) {
+                URI uri = new URI(location.replace("$", option));
+                var refused = assertThrows(uri.toString(), IllegalArgumentException.class, () -> SslParameterSupport.checkOptionNames(uri, "nested."));
+                assertTrue(refused.getMessage(), refused.getMessage().contains("brackets"));
+            }
+        }
+        for (String location : new String[] {"failover:ssl://a:1?$", "failover://ssl://a:1?$", "failover:ssl://a:1?$,ssl://b:1?$", "failover://ssl://a:1?$,ssl://b:1?$", "failover:ssl://a:1?$,failover:(ssl://b:1)?nested.$",
+                // in brackets each address has its own
+                "failover:(ssl://a:1,ssl://b:1?$)", "failover:(ssl://a:1?$,ssl://b:1)", "failover:(ssl://a:1,failover:ssl://b:1?$)",
+                // nothing to check
+                "failover:tcp://a:1,tcp://b:1?soTimeout=1", "failover:tcp://a:1,:b?x=1", "failover:(tcp://a:1,failover:tcp://b:1,:c)"}) {
+            SslParameterSupport.checkOptionNames(new URI(location.replace("$", require)), "nested.");
+        }
+        SslParameterSupport.checkAddresses(new URI("broker:(tcp://a:1,network:static:(ssl://b:1)?discovered." + require + ",network:static:ssl://b:1?" + require + ")"));
+        assertThrows(IllegalArgumentException.class, () -> BrokerFactory.createBroker(new URI("broker:ssl://localhost:0,ssl://localhost:0?transport." + require)));
+    }
+
+    /** It would be refused when it is used, and until then the client would connect to the others. */
+    @Test
+    public void aMistakeInOneAddressIsRefusedAtOnce() throws Exception {
+        for (String address : new String[] {"ssl://b:1?nested.$", "ssl://b:1?transport.$", "ssl://b:1?REQUIRE=true", "ssl://b:1?$&REQUIRE=false", "ssl://b:1?x=1;$", "ssl://b:1/$", "ssl://b:1?",
+                "failover:(ssl://b:1)?$", "failover:(ssl://b:1?nested.$)", "failover:ssl://b:1?nested.$", "discovery:(static:(ssl://b:1))?$", "discovery:(static:(ssl://b:1)?discovered.$)", "fanout:(static:(ssl://b:1))?nested.$"}) {
+            String mistake = address.endsWith("?") ? address + "requirePostQuantumKeyExchange" : address.replace("$", "requirePostQuantumKeyExchange=true").replace("REQUIRE", "requirepostquantumkeyexchange");
+            for (String form : new String[] {"failover:(ssl://a:1,%s)", "failover:(%s,ssl://a:1)?timeout=1", "failover:(failover:(ssl://a:1,%s))", "discovery:(static:(ssl://a:1,%s))", "fanout:(static:(ssl://a:1,%s))"}) {
+                String location = String.format(form, mistake);
+                assertThrows(location, IllegalArgumentException.class, () -> TransportFactory.compositeConnect(new URI(location)));
+            }
+            assertThrows(mistake, IllegalArgumentException.class, () -> new DiscoveryNetworkConnector(new URI("static:(ssl://a:1," + mistake + ")")));
+        }
+    }
+
+    /** A discovery agent has no TLS options, and only the first one is used. */
+    @Test
+    public void aDiscoveryAgentRefusesTheOptions() throws Exception {
+        for (String option : new String[] {"requirePostQuantumKeyExchange=true", "namedGroups=X25519MLKEM768", "discovered.requirePostQuantumKeyExchange=true", "nested.namedGroups=x25519"}) {
+            for (String agent : new String[] {"static:(ssl://a:1)?$", "static://(ssl://a:1)?x=1&$", "masterslave:(ssl://a:1,ssl://b:1)?$", "http://registry/x?$", "multicast://default?$",
+                    "static:(failover:ssl://a:1,ssl://b:1?$)", "static:(ssl://a:1),ssl://b:1?$", "static:ssl://a:1,ssl://b:1?$"}) {
+                for (String form : new String[] {"discovery:(%s)", "discovery:(%s)?timeout=1", "fanout:(%s)"}) {
+                    String location = String.format(form, agent.replace("$", option));
+                    assertThrows(location, IllegalArgumentException.class, () -> TransportFactory.compositeConnect(new URI(location)));
+                }
+            }
+        }
+    }
+
+    /** The options follow a question mark. Without it they are in the path, or behind the fragment sign. */
+    @Test
+    public void anOptionThatDoesNotFollowAQuestionMarkIsRefused() throws Exception {
+        for (String option : new String[] {"requirePostQuantumKeyExchange=true", "nested.namedGroups=x25519", "transport.requirePostQuantumKeyExchange=true"}) {
+            for (String location : new String[] {"ssl://a:1/$", "ssl://a:1/&$", "ssl://a:1/;$", "ssl://a:1&$", "ssl://a:1#$", "ssl://a:1?x=1#$", "ssl://a:1/x/$?y=1", "failover:(ssl://a:1)$", "failover:(ssl://a:1)&$",
+                    "failover:(ssl://a:1);$", "failover:(ssl://a:1)/$", "failover:(ssl://a:1)/x&$?y=1", "failover://(ssl://a:1)#$", "failover:(ssl://a:1)?x=1#$",
+                    "failover:ssl://a:1#$", "failover://ssl://a:1,ssl://b:1#$", "failover:(failover:ssl://a:1/$)"}) {
+                URI uri = new URI(location.replace("$", option));
+                assertThrows(uri.toString(), IllegalArgumentException.class, () -> SslParameterSupport.checkOptionNames(uri, "", "nested.", "transport."));
+            }
+        }
+        for (String location : new String[] {"ssl://namedgroups:1", "ssl://namedGroups", "http://a:1/namedGroups/requirePostQuantumKeyExchange", "failover:(ssl://a:1)/namedGroups?x=1", "ssl://a:1#namedGroups"}) {
+            SslParameterSupport.checkOptionNames(new URI(location), "");
+        }
     }
 
     @Test

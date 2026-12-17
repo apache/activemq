@@ -27,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -302,20 +303,127 @@ public final class SslParameterSupport {
      * without complaint when an option has another prefix, is in another case, is there
      * twice or follows a wrong separator, so it has to find the option as often as it is
      * written. The values of other options are not looked at.
+     *
+     * <p>The addresses inside of a composite location are checked as well. One with a
+     * mistake would be refused when it is used, and until then the client would connect to
+     * the others.
+     *
+     * @param prefixes those that the options have in this place, none where they have no effect
      */
     public static void checkOptionNames(URI location, String... prefixes) {
+        if (location == null) {
+            return;
+        }
+        if (isMentioned(location)) {
+            checkAddresses(location);
+            addresses(location).forEach(address -> checkOptionNames(address, prefixes(address)));
+        }
+        if (URISupport.isListWithoutBrackets(location)) {
+            // its options are those of the addresses, only a fragment is for the list itself
+            if (location.getRawFragment() != null && isMentioned(location.getRawFragment())) {
+                throw new IllegalArgumentException(NAMED_GROUPS + " and " + REQUIRE_POST_QUANTUM + " would be ignored behind a number sign");
+            }
+            return;
+        }
         if (!isWritten(location)) {
             return;
         }
         Map<String, String> options = parameters(location);
         for (String option : List.of(NAMED_GROUPS, REQUIRE_POST_QUANTUM)) {
-            long found = Arrays.stream(prefixes).filter(prefix -> options.containsKey(prefix + option)).count();
-            if (count(option, written(location)) != found || count(option, read(location)) != found) {
+            List<String> found = Arrays.stream(prefixes).map(prefix -> prefix + option).filter(options::containsKey).toList();
+            if (count(option, written(location)) != found.size() || count(option, read(location)) != found.size()) {
                 // without the location, its options may hold a password
-                throw new IllegalArgumentException(option + " would be ignored in this place or form, write it once as "
-                    + Arrays.stream(prefixes).map(prefix -> prefix + option).collect(Collectors.joining(" or ")));
+                throw new IllegalArgumentException(option + " would be ignored in this place or form" + (prefixes.length == 0 ? "" : ", write it once as "
+                    + Arrays.stream(prefixes).map(prefix -> prefix + option).collect(Collectors.joining(" or "))));
+            }
+            found.forEach(name -> checkValue(option, options.get(name)));
+        }
+    }
+
+    private static void checkValue(String option, String value) {
+        if (option.equals(NAMED_GROUPS)) {
+            parseNamedGroups(value);
+        } else {
+            parseRequired(value);
+        }
+    }
+
+    /** the prefixes of the options in an address inside of another one */
+    private static String[] prefixes(URI address) {
+        return switch (String.valueOf(address.getScheme())) {
+            case "failover" -> new String[] {"nested."};
+            case "discovery" -> new String[] {"nested.", "discovered."};
+            case "fanout" -> new String[] {"discovered."};
+            case "static", "masterslave" -> new String[0];
+            default -> new String[] {""};
+        };
+    }
+
+    /** the addresses in a composite location, none for another one */
+    private static List<URI> addresses(URI location) {
+        if (!URISupport.hasBrackets(location) && !URISupport.isListWithoutBrackets(location)) {
+            return List.of();
+        }
+        try {
+            return List.of(URISupport.parseComposite(location).getComponents());
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException("Invalid address: " + e.getReason());
+        }
+    }
+
+    /**
+     * Refuses the options for a discovery agent, which has no use for them.
+     *
+     * @param addresses all in the brackets of the discovery URL, where only the first one is used
+     */
+    public static void checkDiscoveryAgent(URI... addresses) {
+        checkSameOptions(List.of(addresses));
+        checkOptionNames(addresses[0]);
+    }
+
+    /**
+     * Refuses a list of addresses without brackets that do not have the same options. There
+     * an option is for the address it follows, such as the last one in
+     * failover:ssl://host1,ssl://host2?option, and the others would connect without it.
+     * Inside of brackets a list like that has no clear end, so it counts with all that
+     * follows it.
+     */
+    public static void checkAddresses(URI location) {
+        if (!isMentioned(location)) {
+            return;
+        }
+        List<URI> addresses = addresses(location);
+        int start = 0;
+        while (URISupport.hasBrackets(location) && start < addresses.size() && !URISupport.isListWithoutBrackets(addresses.get(start))) {
+            start++;
+        }
+        checkSameOptions(addresses.subList(start, addresses.size()));
+    }
+
+    private static void checkSameOptions(List<URI> addresses) {
+        Set<List<Object>> found = new HashSet<>();
+        for (URI address : addresses) {
+            try {
+                // one with a mistake in the option is refused when it is used
+                found.add(List.of(isMentioned(address), isMentioned(address) ? sharedOptions(address) : Map.of()));
+            } catch (URISyntaxException e) {
+                throw new IllegalArgumentException("Invalid address: " + e.getReason());
             }
         }
+        if (found.size() > 1) {
+            throw new IllegalArgumentException(NAMED_GROUPS + " and " + REQUIRE_POST_QUANTUM + " would not be used for every address, write the addresses in brackets"
+                + " and the option behind them, such as failover:(ssl://host1,ssl://host2)?nested." + REQUIRE_POST_QUANTUM + "=true");
+        }
+    }
+
+    /** whether the text has the name of one of the options anywhere, also in an address inside */
+    private static boolean isMentioned(URI location) {
+        return isMentioned(location.toString());
+    }
+
+    private static boolean isMentioned(String text) {
+        String decoded = decode(decode(text)).toLowerCase(Locale.ROOT);
+        return decoded.contains(NAMED_GROUPS.toLowerCase(Locale.ROOT)) || decoded.contains(REQUIRE_POST_QUANTUM.toLowerCase(Locale.ROOT));
     }
 
     private static Map<String, String> parameters(URI location) {
@@ -334,14 +442,32 @@ public final class SslParameterSupport {
      * The names of the options as they are written in the location itself. Those of an
      * address inside a composite location do not count. URISupport separates options with
      * &amp; only and skips all before the last question mark, so a semicolon or a second
-     * question mark in front of an option is a mistake. An escaped separator is part of a
-     * value.
+     * question mark in front of an option is a mistake. So is an option without any
+     * question mark, which is in the path or the fragment. An escaped separator is part of
+     * a value.
      */
     private static List<String> written(URI location) {
         // without brackets an option is decoded once more, by URI.getQuery
         boolean decodedTwice = location != null && !URISupport.hasBrackets(location);
-        return Arrays.stream(optionsOf(location).split("[&;?]"))
-            .map(option -> decodedTwice ? decode(option.replace("+", "%2B")) : option).map(SslParameterSupport::name).toList();
+        Stream<String> options = Arrays.stream(optionsOf(location).split("[&;?]")).map(option -> decodedTwice ? decode(option.replace("+", "%2B")) : option);
+        Stream<String> others = Arrays.stream(textAroundOptions(location).split("[/&;?#]")).filter(text -> text.contains("="));
+        return Stream.concat(options, others).map(SslParameterSupport::name).toList();
+    }
+
+    /** The text of the location itself without its options, and without the addresses inside of brackets. */
+    private static String textAroundOptions(URI location) {
+        if (location == null) {
+            return "";
+        }
+        try {
+            String text = URISupport.removeQuery(location).getRawSchemeSpecificPart();
+            if (URISupport.hasBrackets(location)) {
+                text = text.substring(URISupport.indexOfParenthesisMatch(text, text.indexOf('(')) + 1);
+            }
+            return text + '#' + location.getRawFragment();
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException(e.getReason());
+        }
     }
 
     /**
@@ -412,7 +538,7 @@ public final class SslParameterSupport {
         Map<String, String> shared = null;
         for (URI location : locations) {
             Map<String, String> options;
-            if (URISupport.isCompositeURI(location) || location.isOpaque()) {
+            if (URISupport.hasBrackets(location) || URISupport.isListWithoutBrackets(location)) {
                 CompositeData composite = URISupport.parseComposite(location);
                 options = new HashMap<>(sharedOptions(composite.getComponents()));
                 for (String prefix : List.of("nested.", "discovered.")) {

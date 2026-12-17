@@ -64,6 +64,7 @@ public class DiscoveryTransportFactory extends FailoverTransportFactory {
      * @throws IOException
      */
     public static DiscoveryTransport createTransport(CompositeTransport compositeTransport, CompositeData compositeData, Map<String, String> parameters) throws IOException {
+        SslParameterSupport.checkDiscoveryAgent(compositeData.getComponents());
         DiscoveryTransport transport = new DiscoveryTransport(compositeTransport);
 
         IntrospectionSupport.setProperties(transport, parameters);
