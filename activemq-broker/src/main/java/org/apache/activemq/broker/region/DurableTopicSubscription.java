@@ -266,6 +266,17 @@ public class DurableTopicSubscription extends PrefetchSubscription implements Us
         prefetchExtension.set(0);
     }
 
+    /**
+     * Detaches the subscription from a topic, as when the topic is removed. If a topic of that
+     * name is created again, it is attached like any new topic. A deactivated subscription keeps
+     * its topics, see {@link Topic#deactivate}.
+     */
+    @Override
+    public List<MessageReference> remove(ConnectionContext context, Destination destination) throws Exception {
+        durableDestinations.remove(destination.getActiveMQDestination(), destination);
+        return super.remove(context, destination);
+    }
+
     @Override
     protected MessageDispatch createMessageDispatch(MessageReference node, Message message) {
         MessageDispatch md = super.createMessageDispatch(node, message);
