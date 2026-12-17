@@ -276,6 +276,9 @@ public class BrokerService implements Service {
     private boolean restartAllowed = true;
     private boolean restartRequested = false;
     private boolean rejectDurableConsumers = false;
+    private boolean scopeXaTransactionsByUser = true;
+    private final CountStatisticImpl invalidXATransactionOwnerIds = new CountStatisticImpl("invalidXATransactionOwnerIds",
+            "The number of requests refused because the XA transaction belongs to a different user");
     private boolean rollbackOnlyOnAsyncException = true;
 
     private int storeOpenWireVersion = OpenWireFormat.DEFAULT_STORE_VERSION;
@@ -2482,6 +2485,7 @@ public class BrokerService implements Service {
         destinationFactory.setRegionBroker(regionBroker);
         regionBroker.setKeepDurableSubsActive(keepDurableSubsActive);
         regionBroker.getDestinationStatistics().setEnabled(enableStatistics);
+        invalidXATransactionOwnerIds.setEnabled(enableStatistics);
         openTransactionLimitExceeded.setEnabled(enableStatistics);
         regionBroker.setAllowTempAutoCreationOnSend(isAllowTempAutoCreationOnSend());
         if (brokerId != null) {
@@ -3361,6 +3365,71 @@ public class BrokerService implements Service {
 
     public void setRejectDurableConsumers(boolean rejectDurableConsumers) {
         this.rejectDurableConsumers = rejectDurableConsumers;
+    }
+
+    public boolean isScopeXaTransactionsByUser() {
+        return scopeXaTransactionsByUser;
+    }
+
+    /**
+     * When enabled, recovery and completion of prepared XA transactions are limited to the
+     * user that prepared them, so one authenticated user cannot recover, commit, roll back or
+     * forget another user's prepared branches; the broker reports them as unknown (XAER_NOTA).
+     * The broker counts such requests (InvalidXATransactionOwnerIdCount in JMX) and logs a
+     * warning for the first one on each connection. The user is the one that the broker
+     * authenticated, which is not always the user name that the client sent. Connections that
+     * are logged in as guest are all the same user and share their branches.
+     * Defaults to true. Set it to false to restore the previous behavior where any client may
+     * recover every prepared branch on the broker. Scoping needs an authentication plugin that
+     * sets the security context of the connection, as the ones of ActiveMQ do. Without it the
+     * user name that a client sends makes no difference: its branches have no owner, and it
+     * sees every branch as before, also those with an owner from before authentication was
+     * turned off.
+     * <p>
+     * The owner is stored with the prepared branch, so scoping holds across a restart: in the
+     * KahaDB journal, and for the JDBC store in the optional XID_OWNER column of the message
+     * and ack tables. The JDBC store adds the column at startup when createTablesOnStartup is
+     * enabled; for a schema managed outside the broker, add an XID_OWNER column of type
+     * VARCHAR(128) to both tables. Without the column the owner is not recorded, and a branch
+     * recovered after a restart is not scoped. What is recorded is not the user name but the
+     * SHA-256 hash of its UTF-16 code units, high byte first, in hex. The log shows that hash as
+     * the owner of a branch that was recovered after a restart.
+     * The XID_OWNER column also has a hash of the XID, so that an owner is not used for a later
+     * branch. An older broker does not change the column when it uses the row again.
+     * <p>
+     * A prepared branch with no recorded owner is visible to every user. That covers in-doubt
+     * branches prepared before upgrading to a version that records the owner: the transaction
+     * manager recovers and completes them as before, with scoping left on, and no other step
+     * is needed. Branches prepared after the upgrade are scoped.
+     */
+    public void setScopeXaTransactionsByUser(boolean scopeXaTransactionsByUser) {
+        this.scopeXaTransactionsByUser = scopeXaTransactionsByUser;
+    }
+
+    /**
+     * @return the number of requests refused because the XA transaction belongs to a different
+     * user (see {@link #setScopeXaTransactionsByUser(boolean)}). Like the other broker
+     * statistics it is only counted while statistics are enabled (see
+     * {@link #setEnableStatistics(boolean)}).
+     */
+    public long getInvalidXATransactionOwnerIdCount() {
+        return invalidXATransactionOwnerIds.getCount();
+    }
+
+    void countInvalidXATransactionOwnerId() {
+        invalidXATransactionOwnerIds.increment();
+    }
+
+    public void resetInvalidXATransactionOwnerIdCount() {
+        invalidXATransactionOwnerIds.reset();
+    }
+
+    /**
+     * Enables or disables counting of requests for another user's XA transaction, as JMX
+     * enable/disableStatistics does for the broker's destination statistics.
+     */
+    public void setInvalidXATransactionOwnerIdStatisticEnabled(boolean enabled) {
+        invalidXATransactionOwnerIds.setEnabled(enabled);
     }
 
     public boolean isUseVirtualDestSubs() {

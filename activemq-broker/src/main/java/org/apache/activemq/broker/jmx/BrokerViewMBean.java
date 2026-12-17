@@ -369,6 +369,9 @@ public interface BrokerViewMBean extends Service {
     @MBeanInfo(value="The number of transactions currently open across all connections")
     int getCurrentOpenTransactionCount();
 
+    @MBeanInfo(value="The number of requests refused because the XA transaction belongs to a different user")
+    long getInvalidXATransactionOwnerIdCount();
+
     @MBeanInfo(value="The number of transaction begins refused because the per-connection or broker-wide open transaction limit was reached")
     long getOpenTransactionLimitExceededCount();
 
