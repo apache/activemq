@@ -41,6 +41,7 @@ import org.apache.activemq.command.ConsumerInfo;
 import org.apache.activemq.command.RemoveSubscriptionInfo;
 import org.apache.activemq.command.SessionId;
 import org.apache.activemq.command.SubscriptionInfo;
+import org.apache.activemq.store.DurableSubscriptionConflictException;
 import org.apache.activemq.store.NoLocalSubscriptionAware;
 import org.apache.activemq.store.PersistenceAdapter;
 import org.apache.activemq.store.TopicMessageStore;
@@ -57,6 +58,8 @@ import org.slf4j.LoggerFactory;
 public class TopicRegion extends AbstractRegion {
     private static final Logger LOG = LoggerFactory.getLogger(TopicRegion.class);
     protected final ConcurrentMap<SubscriptionKey, DurableTopicSubscription> durableSubscriptions = new ConcurrentHashMap<SubscriptionKey, DurableTopicSubscription>();
+    // Reserve the identity until attach, rollback, or unsubscribe has finished.
+    private final ConcurrentMap<SubscriptionKey, DurableChange> durableChanges = new ConcurrentHashMap<>();
     private final LongSequenceGenerator recoveredDurableSubIdGenerator = new LongSequenceGenerator();
     private final SessionId recoveredDurableSubSessionId = new SessionId(new ConnectionId("OFFLINE"), recoveredDurableSubIdGenerator.getNextSequenceId());
     private boolean keepDurableSubsActive;
@@ -113,18 +116,20 @@ public class TopicRegion extends AbstractRegion {
 
     @Override
     public Subscription addConsumer(ConnectionContext context, ConsumerInfo info) throws Exception {
-        if (info.isDurable()) {
-            if (broker.getBrokerService().isRejectDurableConsumers()) {
-                throw new JMSException("Durable Consumers are not allowed");
-            }
+        if (!info.isDurable()) {
+            return super.addConsumer(context, info);
+        }
+        if (broker.getBrokerService().isRejectDurableConsumers()) {
+            throw new JMSException("Durable Consumers are not allowed");
+        }
+        SubscriptionKey key = new SubscriptionKey(context.getClientId(), info.getSubscriptionName());
+        DurableChange change = beginDurableChange(key, true, context.isAllowLinkStealing());
+        try {
             ActiveMQDestination destination = info.getDestination();
             if (!destination.isPattern()) {
                 // Make sure the destination is created.
                 lookup(context, destination,true);
             }
-            String clientId = context.getClientId();
-            String subscriptionName = info.getSubscriptionName();
-            SubscriptionKey key = new SubscriptionKey(clientId, subscriptionName);
             DurableTopicSubscription sub = durableSubscriptions.get(key);
             if (sub != null) {
                 checkDurableConsumerInUse(context, sub, key);
@@ -146,8 +151,6 @@ public class TopicRegion extends AbstractRegion {
                         destinationsLock.readLock().unlock();
                     }
                     super.removeConsumer(context, sub.getConsumerInfo());
-                    super.addConsumer(context, info);
-                    sub = durableSubscriptions.get(key);
                 } else {
                     // Reuse the same subscription. Hold the guard through activation so stale
                     // disconnect cleanup cannot overlap the handoff. Take it without destinationsLock:
@@ -177,11 +180,25 @@ public class TopicRegion extends AbstractRegion {
                             sub.setSelector(sub.getSelector());
                         }
                         subscriptions.put(info.getConsumerId(), sub);
-                        sub.activate(usageManager, context, info, broker);
+                        try {
+                            addMissingTopics(context, sub);
+                            sub.activate(usageManager, context, info, broker);
+                        } catch (DurableSubscriptionConflictException conflict) {
+                            subscriptions.remove(info.getConsumerId(), sub);
+                            // Undo dispatch attachment, not the existing offline durable registration.
+                            try {
+                                sub.deactivate(keepDurableSubsActive, info.getLastDeliveredSequenceId());
+                            } catch (Exception cleanupFailure) {
+                                conflict.addSuppressed(cleanupFailure);
+                            }
+                            sub.rollbackAddedStoreSubscriptions(conflict);
+                            throw conflict;
+                        }
                         return sub;
                     }
                 }
-            } else {
+            }
+            try {
                 super.addConsumer(context, info);
                 sub = durableSubscriptions.get(key);
                 if (sub == null) {
@@ -189,11 +206,105 @@ public class TopicRegion extends AbstractRegion {
                                            " for two different durable subscriptions clientID: " + key.getClientId() +
                                            " subscriberName: " + key.getSubscriptionName());
                 }
+                sub.activate(usageManager, context, info, broker);
+                return sub;
+            } catch (DurableSubscriptionConflictException conflict) {
+                rollbackRejectedDurable(context, info, key, conflict);
+                throw conflict;
             }
-            sub.activate(usageManager, context, info, broker);
-            return sub;
-        } else {
-            return super.addConsumer(context, info);
+        } finally {
+            endDurableChange(key, change);
+        }
+    }
+
+    private void rollbackRejectedDurable(ConnectionContext context, ConsumerInfo info, SubscriptionKey key,
+            DurableSubscriptionConflictException conflict) {
+        DurableTopicSubscription sub;
+        // Topic creation holds the write lock while attaching from either map. Drain any
+        // in-flight attachment and unpublish from both maps before inspecting the attachments.
+        destinationsLock.readLock().lock();
+        try {
+            sub = durableSubscriptions.get(key);
+            if (sub == null || sub.getConsumerInfo() != info || !durableSubscriptions.remove(key, sub)) {
+                return;
+            }
+            subscriptions.remove(info.getConsumerId(), sub);
+        } finally {
+            destinationsLock.readLock().unlock();
+        }
+
+        // Do not unsubscribe or hold destinationsLock while touching cursors and stores.
+        sub.rollbackDurableAttachments(context, conflict);
+        sub.rollbackAddedStoreSubscriptions(conflict);
+        try {
+            destroySubscription(sub);
+        } catch (RuntimeException cleanupFailure) {
+            conflict.addSuppressed(cleanupFailure);
+        } finally {
+            synchronized (consumerChangeMutexMap) {
+                consumerChangeMutexMap.remove(info.getConsumerId());
+            }
+        }
+    }
+
+    private DurableChange beginDurableChange(SubscriptionKey key, boolean attaching, boolean allowLinkStealing)
+            throws JMSException, InterruptedException {
+        DurableChange change = new DurableChange(attaching);
+        DurableChange current;
+        while ((current = durableChanges.putIfAbsent(key, change)) != null) {
+            // Only a permitted handoff can wait for an attach. The durable is not registered while
+            // a changed one replaces it, so that does not matter here.
+            // A broker callback on the owning thread cannot wait for its own attach.
+            if (!allowLinkStealing || !current.attaching || current.owner == change.owner) {
+                throw new JMSException("Durable subscription change already in progress: " + key);
+            }
+            synchronized (current) {
+                while (durableChanges.get(key) == current) {
+                    current.wait();
+                }
+            }
+        }
+        return change;
+    }
+
+    private void endDurableChange(SubscriptionKey key, DurableChange change) {
+        synchronized (change) {
+            durableChanges.remove(key);
+            change.notifyAll();
+        }
+    }
+
+    private static final class DurableChange {
+        private final Thread owner = Thread.currentThread();
+        private final boolean attaching;
+
+        private DurableChange(boolean attaching) {
+            this.attaching = attaching;
+        }
+    }
+
+    /**
+     * Attaches the topics that the durable does not have yet. It was skipped on them before, or
+     * the broker loaded them before the durable when it started.
+     */
+    private void addMissingTopics(ConnectionContext context, DurableTopicSubscription sub) throws Exception {
+        List<Destination> matching = new ArrayList<>();
+        destinationsLock.readLock().lock();
+        try {
+            for (Object dest : destinationMap.unsynchronizedGet(sub.getConsumerInfo().getDestination())) {
+                matching.add((Destination) dest);
+            }
+        } finally {
+            destinationsLock.readLock().unlock();
+        }
+        for (Destination dest : matching) {
+            // A composite name has a topic of its own, which matches each of its parts.
+            if (!dest.getActiveMQDestination().isComposite() && !sub.hasDurableDestination(dest.getActiveMQDestination())) {
+                // Through the destination wrapper, so the current read ACL is applied. A conflict
+                // skips the topic with a warning, and the next reattach tries it again. Refusing the
+                // attach would also refuse the subscription that has the record.
+                tryAddSubscription(context, dest, sub);
+            }
         }
     }
 
@@ -229,11 +340,20 @@ public class TopicRegion extends AbstractRegion {
         // clientId from connection context
         final String clientId = context.getClientId();
         SubscriptionKey key = new SubscriptionKey(clientId, info.getSubscriptionName());
+        DurableChange change = beginDurableChange(key, false, false);
+        try {
+            removeDurableSubscription(context, key);
+        } finally {
+            endDurableChange(key, change);
+        }
+    }
+
+    private void removeDurableSubscription(ConnectionContext context, SubscriptionKey key) throws Exception {
         DurableTopicSubscription sub = durableSubscriptions.get(key);
         if (sub == null) {
             throw new InvalidDestinationException("No durable subscription exists for clientID: " +
-                                                  clientId + " and subscriptionName: " +
-                                                  info.getSubscriptionName());
+                                                  key.getClientId() + " and subscriptionName: " +
+                                                  key.getSubscriptionName());
         }
         if (sub.isActive()) {
             throw new JMSException("Durable consumer is in use");

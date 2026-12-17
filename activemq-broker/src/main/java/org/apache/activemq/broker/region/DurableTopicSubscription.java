@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -43,6 +44,7 @@ import org.apache.activemq.command.MessageDispatch;
 import org.apache.activemq.command.MessageId;
 import org.apache.activemq.command.RemoveInfo;
 import org.apache.activemq.management.MessageFlowStats;
+import org.apache.activemq.store.DurableSubscriptionConflictException;
 import org.apache.activemq.store.TopicMessageStore;
 import org.apache.activemq.transaction.Synchronization;
 import org.apache.activemq.usage.SystemUsage;
@@ -57,6 +59,8 @@ public class DurableTopicSubscription extends PrefetchSubscription implements Us
     private static final Logger LOG = LoggerFactory.getLogger(DurableTopicSubscription.class);
     private final ConcurrentMap<MessageId, Integer> redeliveredMessages = new ConcurrentHashMap<MessageId, Integer>();
     private final ConcurrentMap<ActiveMQDestination, Destination> durableDestinations = new ConcurrentHashMap<ActiveMQDestination, Destination>();
+    // Topics whose store subscription was added since the current attach began.
+    private final Set<Topic> addedStoreSubscriptions = ConcurrentHashMap.newKeySet();
     private final SubscriptionKey subscriptionKey;
     // TopicRegion takes this guard before activation or disconnect can acquire the dispatch locks.
     final Object lifecycleLock = new Object();
@@ -134,7 +138,11 @@ public class DurableTopicSubscription extends PrefetchSubscription implements Us
         } else if (destination.getMessageStore() != null) {
             TopicMessageStore store = (TopicMessageStore) destination.getMessageStore();
             try {
-                getSubscriptionStatistics().getEnqueues().add(store.getMessageCount(subscriptionKey.getClientId(), subscriptionKey.getSubscriptionName()));
+                // Reject a conflicting offline attachment before it can be counted or registered on the topic.
+                String clientId = subscriptionKey.getClientId();
+                String subscriptionName = subscriptionKey.getSubscriptionName();
+                store.lookupSubscription(clientId, subscriptionName);
+                getSubscriptionStatistics().getEnqueues().add(store.getMessageCount(clientId, subscriptionName));
             } catch (IOException e) {
                 JMSException jmsEx = new JMSException("Failed to retrieve enqueueCount from store " + e);
                 jmsEx.setLinkedException(e);
@@ -142,6 +150,41 @@ public class DurableTopicSubscription extends PrefetchSubscription implements Us
             }
         }
         dispatchPending();
+    }
+
+    boolean hasDurableDestination(ActiveMQDestination destination) {
+        return durableDestinations.containsKey(destination);
+    }
+
+    void removeDurableDestination(Destination destination) {
+        durableDestinations.remove(destination.getActiveMQDestination(), destination);
+    }
+
+    void rollbackDurableAttachments(ConnectionContext context, DurableSubscriptionConflictException conflict) {
+        for (Destination destination : durableDestinations.values()) {
+            ((Topic) destination).rollbackDurableAttachment(context, this, conflict);
+        }
+    }
+
+    void storeSubscriptionAdded(Topic topic) {
+        // Keep-active subscriptions can also acquire topics after the initial attach (including
+        // while offline). Those writes do not belong to an attempted attach.
+        if (!active.get() && (!keepDurableSubsActive || offlineTimestamp.get() == -1)) {
+            addedStoreSubscriptions.add(topic);
+        }
+    }
+
+    void rollbackAddedStoreSubscriptions(DurableSubscriptionConflictException conflict) {
+        for (Topic topic : addedStoreSubscriptions) {
+            topic.rollbackAddedStoreSubscription(this, conflict);
+        }
+    }
+
+    /**
+     * @return true if the store subscription on the topic was added by the current attach
+     */
+    boolean removeAddedStoreSubscription(Topic topic) {
+        return addedStoreSubscriptions.remove(topic);
     }
 
     // used by RetaineMessageSubscriptionRecoveryPolicy
@@ -156,10 +199,20 @@ public class DurableTopicSubscription extends PrefetchSubscription implements Us
 
             LOG.debug("Activating {}", this);
             if (!keepDurableSubsActive) {
+                // Only store subscriptions added from here on belong to this attach.
+                addedStoreSubscriptions.clear();
                 for (Destination destination : durableDestinations.values()) {
                     Topic topic = (Topic) destination;
-                    add(context, topic);
-                    topic.activate(context, this);
+                    try {
+                        add(context, topic);
+                        topic.activate(context, this);
+                    } catch (DurableSubscriptionConflictException conflict) {
+                        if (!isWildcard()) {
+                            throw conflict;
+                        }
+                        topic.rollbackDurableAttachment(context, this, conflict);
+                        AbstractRegion.warnOnSkippedDurableSubscription(this, topic);
+                    }
                 }
 
                 // On Activation we should update the configuration based on our new consumer info.
@@ -189,6 +242,8 @@ public class DurableTopicSubscription extends PrefetchSubscription implements Us
                 }
             }
             this.active.set(true);
+            // The attach is accepted, there is nothing left to undo.
+            addedStoreSubscriptions.clear();
             this.offlineTimestamp.set(-1);
             dispatchPending();
             this.usageManager.getMemoryUsage().addUsageListener(this);
