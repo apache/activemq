@@ -51,6 +51,7 @@ import org.apache.activemq.command.Response;
 import org.apache.activemq.filter.DestinationFilter;
 import org.apache.activemq.filter.DestinationMap;
 import org.apache.activemq.security.SecurityContext;
+import org.apache.activemq.store.DurableSubscriptionConflictException;
 import org.apache.activemq.thread.TaskRunnerFactory;
 import org.apache.activemq.usage.SystemUsage;
 import org.slf4j.Logger;
@@ -261,6 +262,9 @@ public abstract class AbstractRegion implements Region {
         try {
             dest.addSubscription(context, sub);
             return true;
+        } catch (DurableSubscriptionConflictException conflict) {
+            warnOnSkippedDurableSubscription(sub, dest);
+            return false;
         } catch (SecurityException e) {
             if (sub.isWildcard()) {
                 LOG.debug("Subscription denied for {} to destination {}: {}",
@@ -354,6 +358,11 @@ public abstract class AbstractRegion implements Region {
         return destinations;
     }
 
+    static void warnOnSkippedDurableSubscription(Subscription sub, Destination dest) {
+        LOG.warn("Skipping durable subscription for clientId {} and subscriptionName {} on {}: stored identity conflict",
+                sub.getContext().getClientId(), sub.getConsumerInfo().getSubscriptionName(), dest.getActiveMQDestination());
+    }
+
     @Override
     @SuppressWarnings("unchecked")
     public Subscription addConsumer(ConnectionContext context, ConsumerInfo info) throws Exception {
@@ -426,9 +435,13 @@ public abstract class AbstractRegion implements Region {
                     removeList.add(dest);
                 } catch (Exception e){
                     if (sub.isWildcard()) {
-                        LOG.debug("Subscription {} for {} to destination {}: {}",
-                                e instanceof SecurityException ? "denied" : "failed",
-                                sub, dest.getActiveMQDestination(), e.getMessage());
+                        if (e instanceof DurableSubscriptionConflictException) {
+                            warnOnSkippedDurableSubscription(sub, dest);
+                        } else {
+                            LOG.debug("Subscription {} for {} to destination {}: {}",
+                                    e instanceof SecurityException ? "denied" : "failed",
+                                    sub, dest.getActiveMQDestination(), e.getMessage());
+                        }
                     } else {
                         // Clean up current dest that failed in case it was partially added
                         // to the destination tracking, and failed after. This might be in a

@@ -1,0 +1,542 @@
+/**
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.activemq.store.kahadb;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeFalse;
+
+import java.io.IOException;
+import java.lang.management.ManagementFactory;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.TreeSet;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
+import javax.jms.Connection;
+import javax.jms.JMSException;
+import javax.jms.MessageProducer;
+import javax.jms.Session;
+
+import org.apache.activemq.ActiveMQConnectionFactory;
+import org.apache.activemq.broker.BrokerService;
+import org.apache.activemq.broker.jmx.BrokerViewMBean;
+import org.apache.activemq.command.ActiveMQTopic;
+import org.apache.activemq.command.ConsumerId;
+import org.apache.activemq.command.ConsumerInfo;
+import org.apache.activemq.command.SubscriptionInfo;
+import org.apache.activemq.store.DurableSubscriptionConflictException;
+import org.apache.activemq.store.ProxyTopicMessageStore;
+import org.apache.activemq.store.TopicMessageStore;
+import org.apache.activemq.util.Wait;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import org.junit.runner.RunWith;
+import org.junit.runners.Parameterized;
+
+/**
+ * Two durable subscriptions whose client ID and subscription name produce the same
+ * store key. A subscription that is rejected because the key belongs to the other one
+ * must leave nothing behind in the broker or in the store, and each subscription must
+ * still be able to unsubscribe or change while the other one exists on another topic.
+ */
+@RunWith(Parameterized.class)
+public class DurableSubscriptionKeyConflictTest {
+
+    private static final String BROKER_NAME = "subscription-key-conflict";
+
+    @Parameterized.Parameters(name = "keepDurableSubsActive={0}, reverseIdentities={1}")
+    public static Collection<Object[]> parameters() {
+        return Arrays.asList(new Object[][] {
+            {true, false}, {true, true}, {false, false}, {false, true}
+        });
+    }
+
+    @Rule
+    public TemporaryFolder temporaryFolder = new TemporaryFolder();
+
+    private final boolean keepDurableSubsActive;
+    // Both pairs are stored under the key "alpha:beta:gamma".
+    private final String ownerClientId;
+    private final String ownerSubscription;
+    private final String otherClientId;
+    private final String otherSubscription;
+    private final AtomicBoolean rejectAfterStoreAdd = new AtomicBoolean();
+    private final AtomicReference<ActiveMQTopic> addedBeforeRejection = new AtomicReference<>();
+    private final AtomicBoolean pauseRollback = new AtomicBoolean();
+    private final CountDownLatch rollbackStarted = new CountDownLatch(1);
+    private final CountDownLatch finishRollback = new CountDownLatch(1);
+    private volatile TopicCreationRace topicCreationRace;
+    private BrokerService broker;
+    private KahaDBPersistenceAdapter adapter;
+    private ActiveMQConnectionFactory factory;
+
+    public DurableSubscriptionKeyConflictTest(boolean keepDurableSubsActive, boolean reverseIdentities) {
+        this.keepDurableSubsActive = keepDurableSubsActive;
+        ownerClientId = reverseIdentities ? "alpha" : "alpha:beta";
+        ownerSubscription = reverseIdentities ? "beta:gamma" : "gamma";
+        otherClientId = reverseIdentities ? "alpha:beta" : "alpha";
+        otherSubscription = reverseIdentities ? "gamma" : "beta:gamma";
+    }
+
+    @Before
+    public void startBroker() throws Exception {
+        broker = new BrokerService();
+        broker.setBrokerName(BROKER_NAME);
+        broker.setKeepDurableSubsActive(keepDurableSubsActive);
+        broker.setAdvisorySupport(false);
+        broker.setUseJmx(true);
+        broker.getManagementContext().setCreateConnector(false);
+        adapter = new KahaDBPersistenceAdapter() {
+            @Override
+            public TopicMessageStore createTopicMessageStore(ActiveMQTopic destination) throws IOException {
+                TopicMessageStore store = super.createTopicMessageStore(destination);
+                return new ProxyTopicMessageStore(store) {
+                    @Override
+                    public SubscriptionInfo lookupSubscription(String clientId, String name) throws IOException {
+                        SubscriptionInfo stored = super.lookupSubscription(clientId, name);
+                        if (stored == null && rejectAfterStoreAdd.get() && otherClientId.equals(clientId)
+                                && otherSubscription.equals(name)) {
+                            TopicCreationRace race = topicCreationRace;
+                            ActiveMQTopic written = addedBeforeRejection.get();
+                            if (race != null && race.topic.equals(destination)) {
+                                race.attachment.pause();
+                            } else if (written != null && !written.equals(destination)) {
+                                if (race != null) {
+                                    race.rejection.pause();
+                                }
+                                throw new DurableSubscriptionConflictException("Reject the attach after its first store write");
+                            }
+                        }
+                        return stored;
+                    }
+
+                    @Override
+                    public void addSubscription(SubscriptionInfo info, boolean retroactive) throws IOException {
+                        super.addSubscription(info, retroactive);
+                        if (rejectAfterStoreAdd.get() && otherClientId.equals(info.getClientId())
+                                && otherSubscription.equals(info.getSubscriptionName())) {
+                            addedBeforeRejection.compareAndSet(null, destination);
+                        }
+                    }
+
+                    @Override
+                    public void deleteSubscription(String clientId, String name) throws IOException {
+                        if (destination.equals(addedBeforeRejection.get()) && otherClientId.equals(clientId)
+                                && otherSubscription.equals(name) && pauseRollback.compareAndSet(true, false)) {
+                            rollbackStarted.countDown();
+                            try {
+                                if (!finishRollback.await(5, TimeUnit.SECONDS)) {
+                                    throw new IOException("Timed out waiting to finish rollback");
+                                }
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                                throw new IOException(e);
+                            }
+                        }
+                        super.deleteSubscription(clientId, name);
+                    }
+                };
+            }
+        };
+        adapter.setDirectory(temporaryFolder.getRoot());
+        adapter.setCheckpointInterval(0);
+        adapter.setCleanupInterval(0);
+        broker.setPersistenceAdapter(adapter);
+        broker.start();
+        broker.waitUntilStarted();
+        factory = new ActiveMQConnectionFactory("vm://" + BROKER_NAME + "?create=false");
+        factory.setWatchTopicAdvisories(false);
+    }
+
+    @After
+    public void stopBroker() throws Exception {
+        if (broker != null) {
+            broker.stop();
+            broker.waitUntilStopped();
+        }
+    }
+
+    @Test(timeout = 30000)
+    public void testRejectedAttachLeavesNoSubscriberMBean() throws Exception {
+        ActiveMQTopic topic = new ActiveMQTopic("conflict.single");
+        createOfflineSubscription(ownerClientId, topic, ownerSubscription);
+
+        BrokerViewMBean brokerView = broker.getAdminView();
+        assertEquals(0, brokerView.getDurableTopicSubscribers().length);
+        assertEquals(1, brokerView.getInactiveDurableTopicSubscribers().length);
+
+        try (Connection connection = connect(otherClientId)) {
+            Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+            assertThrows(JMSException.class, () -> session.createDurableSubscriber(topic, otherSubscription));
+            assertEquals("Rejected subscription must not be listed as an active durable subscriber",
+                    0, brokerView.getDurableTopicSubscribers().length);
+        }
+
+        assertEquals("Rejected subscription must not be listed after its connection closed",
+                0, brokerView.getDurableTopicSubscribers().length);
+        assertEquals("Stored subscription must still be listed as inactive",
+                1, brokerView.getInactiveDurableTopicSubscribers().length);
+    }
+
+    @Test(timeout = 30000)
+    public void testRejectedCompositeAttachStoresNoSubscription() throws Exception {
+        ActiveMQTopic first = new ActiveMQTopic("composite.first");
+        ActiveMQTopic second = new ActiveMQTopic("composite.second");
+        ActiveMQTopic composite = new ActiveMQTopic("composite.first,composite.second");
+        broker.getDestination(first);
+        broker.getDestination(second);
+
+        assertRejectedAfterStoreAdd(composite);
+
+        for (ActiveMQTopic topic : Arrays.asList(first, second, composite)) {
+            assertNull("Rejected subscription must not stay in the store for " + topic,
+                    adapter.createTopicMessageStore(topic).lookupSubscription(otherClientId, otherSubscription));
+        }
+    }
+
+    @Test(timeout = 30000)
+    public void testReplacementCannotReuseStoreRecordDuringRollback() throws Exception {
+        ActiveMQTopic composite = new ActiveMQTopic("rollback.first,rollback.second");
+        broker.getDestination(new ActiveMQTopic("rollback.first"));
+        broker.getDestination(new ActiveMQTopic("rollback.second"));
+        pauseRollback.set(true);
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            var rejected = executor.submit(() -> {
+                assertRejectedAfterStoreAdd(composite);
+                return null;
+            });
+            assertTrue("Rejected attach did not reach persistent rollback", rollbackStarted.await(5, TimeUnit.SECONDS));
+            ActiveMQTopic written = addedBeforeRejection.get();
+            var context = broker.getAdminConnectionContext().copy();
+            context.setClientId(otherClientId);
+            var replacement = new ConsumerInfo(new ConsumerId("replacement:1:1"));
+            replacement.setDestination(written);
+            replacement.setSubscriptionName(otherSubscription);
+            assertThrows(JMSException.class, () -> broker.getBroker().addConsumer(context, replacement));
+
+            finishRollback.countDown();
+            rejected.get(5, TimeUnit.SECONDS);
+            createOfflineSubscription(otherClientId, written, otherSubscription);
+            send(written, "after rollback");
+            try (Connection connection = connect(otherClientId)) {
+                connection.start();
+                try (var session = connection.createSession();
+                     var subscriber = session.createDurableConsumer(written, otherSubscription)) {
+                    var message = subscriber.receive(5000);
+                    assertNotNull("The replacement's persistent message must survive reconnect", message);
+                    assertEquals("after rollback", message.getBody(String.class));
+                }
+            }
+        } finally {
+            finishRollback.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test(timeout = 30000)
+    public void testRejectedAttachRollsBackTopicCreatedConcurrently() throws Exception {
+        var topic = new ActiveMQTopic("racing.late");
+        var composite = new ActiveMQTopic("racing.first,racing.second,racing.late");
+        broker.getDestination(new ActiveMQTopic("racing.first"));
+        broker.getDestination(new ActiveMQTopic("racing.second"));
+        var race = new TopicCreationRace(topic);
+        topicCreationRace = race;
+        rejectAfterStoreAdd.set(true);
+        var context = broker.getAdminConnectionContext().copy();
+        context.setClientId(otherClientId);
+        var rejectedInfo = new ConsumerInfo(new ConsumerId("rejected:1:1"));
+        rejectedInfo.setDestination(composite);
+        rejectedInfo.setSubscriptionName(otherSubscription);
+
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var rejection = executor.submit(() -> assertThrows(DurableSubscriptionConflictException.class,
+                    () -> broker.getBroker().addConsumer(context, rejectedInfo)));
+            Thread rejecting = race.rejection.entered.get(5, TimeUnit.SECONDS);
+            var creation = executor.submit(() -> broker.getDestination(topic));
+            Thread creating = race.attachment.entered.get(5, TimeUnit.SECONDS);
+            race.rejection.resume.countDown();
+
+            // The creator holds the region write lock. Let rejection reach that lock (or
+            // finish without it) before the new topic can finish attaching the consumer.
+            var threads = ManagementFactory.getThreadMXBean();
+            assertTrue("Rejection did not reach rollback", Wait.waitFor(() -> {
+                var thread = threads.getThreadInfo(rejecting.getId());
+                return rejection.isDone() || (thread != null && thread.getLockOwnerId() == creating.getId());
+            }, 5_000, 10));
+            race.attachment.resume.countDown();
+
+            var created = creation.get(5, TimeUnit.SECONDS);
+            rejection.get(5, TimeUnit.SECONDS);
+            rejectAfterStoreAdd.set(false);
+            assertEquals("The new topic must not retain the rejected consumer", 0,
+                    created.getDestinationStatistics().getConsumers().getCount());
+            assertNull("The new topic must not retain the rejected store record",
+                    adapter.createTopicMessageStore(topic).lookupSubscription(otherClientId, otherSubscription));
+        } finally {
+            race.rejection.resume.countDown();
+            race.attachment.resume.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test(timeout = 30000)
+    public void testRejectedReattachRollsBackOnlyNewRecords() throws Exception {
+        // An existing keep-active durable does not reopen its stores on reattach.
+        assumeFalse(keepDurableSubsActive);
+
+        ActiveMQTopic kept = new ActiveMQTopic("reattach.kept");
+        ActiveMQTopic first = new ActiveMQTopic("reattach.first");
+        ActiveMQTopic second = new ActiveMQTopic("reattach.second");
+        ActiveMQTopic composite = new ActiveMQTopic("reattach.kept,reattach.first,reattach.second");
+        broker.getDestination(kept);
+        broker.getDestination(first);
+        broker.getDestination(second);
+        createOfflineSubscription(otherClientId, composite, otherSubscription);
+        send(kept, "pending");
+
+        // Keep the broker attachments so reactivation will recreate these two missing records.
+        adapter.createTopicMessageStore(first).deleteSubscription(otherClientId, otherSubscription);
+        adapter.createTopicMessageStore(second).deleteSubscription(otherClientId, otherSubscription);
+        assertRejectedAfterStoreAdd(composite);
+
+        for (ActiveMQTopic topic : Arrays.asList(first, second)) {
+            assertNull("Rejected reattach must roll back the newly created store record for " + topic,
+                    adapter.createTopicMessageStore(topic).lookupSubscription(otherClientId, otherSubscription));
+        }
+        TopicMessageStore keptStore = adapter.createTopicMessageStore(kept);
+        assertNotNull("Rejected reattach must not delete a subscription that was stored before it",
+                keptStore.lookupSubscription(otherClientId, otherSubscription));
+        assertEquals("Rejected reattach must not delete the pending messages of that subscription",
+                1, keptStore.getMessageCount(otherClientId, otherSubscription));
+
+        try (Connection connection = connect(otherClientId)) {
+            connection.start();
+            Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+            try (var subscriber = session.createDurableSubscriber(composite, otherSubscription)) {
+                var message = subscriber.receive(5000);
+                assertNotNull("The existing backlog must still be deliverable on retry", message);
+                assertEquals("pending", message.getBody(String.class));
+            }
+        }
+        for (ActiveMQTopic topic : Arrays.asList(first, second)) {
+            assertNotNull("Retry must restore the subscription on " + topic,
+                    adapter.createTopicMessageStore(topic).lookupSubscription(otherClientId, otherSubscription));
+        }
+    }
+
+    private void assertRejectedAfterStoreAdd(ActiveMQTopic composite) throws Exception {
+        rejectAfterStoreAdd.set(true);
+        try (Connection connection = connect(otherClientId)) {
+            Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+            assertThrows(JMSException.class, () -> session.createDurableSubscriber(composite, otherSubscription));
+        } finally {
+            rejectAfterStoreAdd.set(false);
+        }
+        assertNotNull("The rejected attempt must have created a store record first", addedBeforeRejection.get());
+    }
+
+    @Test(timeout = 30000)
+    public void testUnsubscribeRemovesOnlyItsOwnSubscription() throws Exception {
+        ActiveMQTopic ownerTopic = new ActiveMQTopic("unsubscribe.owner");
+        ActiveMQTopic otherTopic = new ActiveMQTopic("unsubscribe.other");
+        createOfflineSubscription(ownerClientId, ownerTopic, ownerSubscription);
+        createOfflineSubscription(otherClientId, otherTopic, otherSubscription);
+        send(ownerTopic, "pending");
+
+        try (Connection connection = connect(otherClientId)) {
+            Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+            session.unsubscribe(otherSubscription);
+        }
+
+        assertNull("Unsubscribe must delete the subscription from its own topic",
+                adapter.createTopicMessageStore(otherTopic).lookupSubscription(otherClientId, otherSubscription));
+        assertEquals("Unsubscribed subscription must not stay listed as an inactive durable subscriber",
+                1, broker.getAdminView().getInactiveDurableTopicSubscribers().length);
+        assertOwnerSubscriptionKept(ownerTopic);
+    }
+
+    @Test(timeout = 30000)
+    public void testChangedSubscriptionReplacesOnlyItsOwnSubscription() throws Exception {
+        ActiveMQTopic ownerTopic = new ActiveMQTopic("change.owner");
+        ActiveMQTopic otherTopic = new ActiveMQTopic("change.other");
+        createOfflineSubscription(ownerClientId, ownerTopic, ownerSubscription);
+        createOfflineSubscription(otherClientId, otherTopic, otherSubscription);
+        send(ownerTopic, "pending");
+
+        // A different selector replaces the subscription, which deletes the old one first.
+        String selector = "color = 'red'";
+        try (Connection connection = connect(otherClientId)) {
+            Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+            session.createDurableSubscriber(otherTopic, otherSubscription, selector, false).close();
+        }
+
+        SubscriptionInfo replaced = adapter.createTopicMessageStore(otherTopic)
+                .lookupSubscription(otherClientId, otherSubscription);
+        assertNotNull("Changed subscription must be stored on its own topic", replaced);
+        assertEquals(selector, replaced.getSelector());
+        assertOwnerSubscriptionKept(ownerTopic);
+    }
+
+    @Test(timeout = 60000)
+    public void testWildcardGetsTopicAfterRestartAndUnsubscribeOfTheOwner() throws Exception {
+        // The order in which the broker loads the two topics depends on their names.
+        for (String[] names : new String[][] {{"restart.ab.a", "restart.ab.b"}, {"restart.ba.b", "restart.ba.a"}}) {
+            ActiveMQTopic own = new ActiveMQTopic(names[0]);
+            ActiveMQTopic conflicting = new ActiveMQTopic(names[1]);
+            ActiveMQTopic wildcard = new ActiveMQTopic(names[0].substring(0, names[0].length() - 1) + "*");
+            broker.getDestination(own);
+            createOfflineSubscription(ownerClientId, conflicting, ownerSubscription);
+            createOfflineSubscription(otherClientId, wildcard, otherSubscription);
+
+            stopBroker();
+            startBroker();
+
+            assertGetsConflictingTopicOnceOwnerIsGone(wildcard, own, conflicting);
+        }
+    }
+
+    /** An older broker let the second subscription replace the record of the first one. */
+    @Test(timeout = 60000)
+    public void testCompositeGetsTopicAfterUnsubscribeOfTheOwner() throws Exception {
+        for (String[] names : new String[][] {{"replaced.ab.a", "replaced.ab.b"}, {"replaced.ba.b", "replaced.ba.a"}}) {
+            ActiveMQTopic own = new ActiveMQTopic(names[0]);
+            ActiveMQTopic conflicting = new ActiveMQTopic(names[1]);
+            ActiveMQTopic composite = new ActiveMQTopic(names[0] + "," + names[1]);
+            broker.getDestination(own);
+            broker.getDestination(conflicting);
+            createOfflineSubscription(otherClientId, composite, otherSubscription);
+            TopicMessageStore store = adapter.createTopicMessageStore(conflicting);
+            store.deleteSubscription(otherClientId, otherSubscription);
+            SubscriptionInfo owner = new SubscriptionInfo(ownerClientId, ownerSubscription);
+            owner.setDestination(conflicting);
+            owner.setSubscribedDestination(conflicting);
+            store.addSubscription(owner, false);
+
+            stopBroker();
+            startBroker();
+
+            assertGetsConflictingTopicOnceOwnerIsGone(composite, own, conflicting);
+        }
+    }
+
+    private void assertGetsConflictingTopicOnceOwnerIsGone(ActiveMQTopic subscribed, ActiveMQTopic own,
+            ActiveMQTopic conflicting) throws Exception {
+        // Both can connect while the owner has the record, the other one without the topic.
+        createOfflineSubscription(otherClientId, subscribed, otherSubscription);
+        createOfflineSubscription(ownerClientId, conflicting, ownerSubscription);
+        assertNotNull(adapter.createTopicMessageStore(conflicting).lookupSubscription(ownerClientId, ownerSubscription));
+        try (Connection connection = connect(ownerClientId)) {
+            connection.createSession(false, Session.AUTO_ACKNOWLEDGE).unsubscribe(ownerSubscription);
+        }
+
+        createOfflineSubscription(otherClientId, subscribed, otherSubscription);
+        send(own, "own");
+        send(conflicting, "conflicting");
+        assertReceived(subscribed, "conflicting", "own");
+        try (Connection connection = connect(otherClientId)) {
+            connection.createSession(false, Session.AUTO_ACKNOWLEDGE).unsubscribe(otherSubscription);
+        }
+    }
+
+    private void assertReceived(ActiveMQTopic subscribed, String... expected) throws Exception {
+        var received = new TreeSet<String>();
+        try (Connection connection = connect(otherClientId)) {
+            connection.start();
+            Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+            try (var subscriber = session.createDurableSubscriber(subscribed, otherSubscription)) {
+                for (int i = 0; i < expected.length; i++) {
+                    var message = subscriber.receive(2000);
+                    if (message != null) {
+                        received.add(message.getBody(String.class));
+                    }
+                }
+            }
+        }
+        assertEquals("Messages for " + subscribed, new TreeSet<>(Arrays.asList(expected)), received);
+    }
+
+    private static final class TopicCreationRace {
+        final ActiveMQTopic topic;
+        final Pause rejection = new Pause();
+        final Pause attachment = new Pause();
+
+        TopicCreationRace(ActiveMQTopic topic) {
+            this.topic = topic;
+        }
+    }
+
+    private static final class Pause {
+        final CompletableFuture<Thread> entered = new CompletableFuture<>();
+        final CountDownLatch resume = new CountDownLatch(1);
+
+        void pause() throws IOException {
+            entered.complete(Thread.currentThread());
+            try {
+                if (!resume.await(10, TimeUnit.SECONDS)) {
+                    throw new IOException("Timed out waiting to resume topic creation race");
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException(e);
+            }
+        }
+    }
+
+    private void assertOwnerSubscriptionKept(ActiveMQTopic ownerTopic) throws Exception {
+        TopicMessageStore ownerStore = adapter.createTopicMessageStore(ownerTopic);
+        assertNotNull("Subscription with the same key on another topic must be kept",
+                ownerStore.lookupSubscription(ownerClientId, ownerSubscription));
+        assertEquals("Subscription with the same key on another topic must keep its pending messages",
+                1, ownerStore.getMessageCount(ownerClientId, ownerSubscription));
+    }
+
+    private void send(ActiveMQTopic topic, String text) throws Exception {
+        try (Connection connection = factory.createConnection()) {
+            Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+            try (MessageProducer producer = session.createProducer(topic)) {
+                producer.send(session.createTextMessage(text));
+            }
+        }
+    }
+
+    private Connection connect(String clientId) throws Exception {
+        Connection connection = factory.createConnection();
+        connection.setClientID(clientId);
+        return connection;
+    }
+
+    private void createOfflineSubscription(String clientId, ActiveMQTopic topic, String name) throws Exception {
+        try (Connection connection = connect(clientId)) {
+            Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+            session.createDurableSubscriber(topic, name).close();
+        }
+    }
+}
