@@ -50,6 +50,7 @@ import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.DefaultSslContext;
 import org.apache.activemq.broker.SslContext;
 import org.apache.activemq.broker.TransportConnector;
+import org.apache.activemq.command.ConnectionControl;
 import org.apache.activemq.transport.failover.FailoverTransport;
 import org.apache.activemq.util.IntrospectionSupport;
 import org.apache.activemq.util.Wait;
@@ -308,7 +309,12 @@ public class KeyExchangeRuleTest {
                 "failover://($)?nested." + REQUIRE + "&nested.requirePostQuantumKeyExchange=false&" + JMS_OPTION + "&" + once,
                 "failover:($)?nested." + REQUIRE + "?" + JMS_OPTION + "&" + once, "failover:($)?" + JMS_OPTION + ";nested." + REQUIRE + "&" + once,
                 "failover:($?" + REQUIRE + "&requirePostQuantumKeyExchange=false)?" + JMS_OPTION + "&" + once,
-                "+failover:(failover:($)?nested." + REQUIRE + ")?nested.timeout=20000&" + once}) {
+                "+failover:(failover:($)?nested." + REQUIRE + ")?nested.timeout=20000&" + once,
+                // an escaped separator in the value of another option
+                "$?" + REQUIRE + "&jms.clientIDPrefix=a%26requirePostQuantumKeyExchange=false", "+$?" + REQUIRE + "&jms.clientIDPrefix=a%3BrequirePostQuantumKeyExchange=false",
+                "+failover:($)?nested." + REQUIRE + "&jms.clientIDPrefix=a%26nested.requirePostQuantumKeyExchange=false&" + once,
+                "+failover://($)?nested." + REQUIRE + "&jms.clientIDPrefix=a%26nested.requirePostQuantumKeyExchange=false&" + once,
+                "+failover://($)?nested.namedGroups=X25519MLKEM768%2CSecP256r1MLKEM768&" + JMS_OPTION + "&" + once}) {
             String uri = form.startsWith("+") ? form.substring(1) : form;
             if (connects(uri.replace("$", address(classical)), classical)) {
                 violations.add(uri + " connects to a broker without post-quantum key exchange");
@@ -355,22 +361,34 @@ public class KeyExchangeRuleTest {
         return connector.getConnections().stream().anyMatch(connection -> connection.getClientId() != null);
     }
 
-    /** a broker can send its clients the addresses of others, as with updateClusterClients */
-    @Test(timeout = 60000)
+    /** a broker can send its clients the addresses of others, as with updateClusterClients, or tell them to reconnect to one */
+    @Test(timeout = 120000)
     public void anAddressSentByABrokerGetsTheRequirementToo() throws Exception {
         assumeHybridGroups();
-        for (String form : new String[] {"failover:($?" + REQUIRE + ")", "failover:($?" + REQUIRE + ")?maxReconnectDelay=50", "failover:($)?nested." + REQUIRE}) {
-            TransportConnector first = startConnector(broker, sslContext, "ssl", "");
-            TransportConnector classical = startConnector(broker, sslContext, "ssl", "transport.enabledProtocols=TLSv1.2");
-            ActiveMQConnection connection = createConnection(form.replace("$", address(first)));
-            connection.start();
-            connection.getTransport().narrow(FailoverTransport.class).updateURIs(false, new URI[] {new URI(address(classical))});
-            first.stop();
-            if (Wait.waitFor(() -> isConnected(classical), 1500, 20)) {
-                violations.add(form);
+        for (String form : new String[] {"failover:($?" + REQUIRE + ")", "failover:($?" + REQUIRE + ")?maxReconnectDelay=50", "failover:($)?nested." + REQUIRE,
+                "failover:$?" + REQUIRE, "failover:(failover:($?" + REQUIRE + "))", "discovery:(static:($?" + REQUIRE + "))",
+                // the answer of a discovery agent can be a failover URL
+                "discovery:(static:(failover:($?" + REQUIRE + ")))", "discovery:(static:(failover:($)?nested." + REQUIRE + "))",
+                "discovery:(static:($))?discovered." + REQUIRE, "discovery:(static:($))?nested." + REQUIRE}) {
+            for (boolean reconnect : new boolean[] {false, true}) {
+                TransportConnector first = startConnector(broker, sslContext, "ssl", "");
+                TransportConnector classical = startConnector(broker, sslContext, "ssl", "transport.enabledProtocols=TLSv1.2");
+                ActiveMQConnection connection = createConnection(form.replace("$", address(first)));
+                connection.start();
+                ConnectionControl control = new ConnectionControl();
+                if (reconnect) {
+                    control.setReconnectTo(address(classical));
+                } else {
+                    control.setConnectedBrokers(address(classical));
+                }
+                connection.getTransport().narrow(FailoverTransport.class).handleConnectionControl(control);
+                first.stop();
+                if (Wait.waitFor(() -> isConnected(classical), 1500, 20)) {
+                    violations.add(form + (reconnect ? " reconnects to" : " moves to") + " a broker without post-quantum key exchange");
+                }
+                connection.getTransport().stop();
+                classical.stop();
             }
-            connection.getTransport().stop();
-            classical.stop();
         }
         assertNoViolations();
     }
@@ -460,6 +478,37 @@ public class KeyExchangeRuleTest {
 
     private static String address(HttpServer registry) {
         return "discovery:(http://localhost:" + registry.getAddress().getPort() + "/registry)";
+    }
+
+    /**
+     * Failover and discovery add options to an address. Those that it has itself stay as they are: with an
+     * escaped character in the value, and without brackets, where all of them are for the address inside.
+     */
+    @Test(timeout = 180000)
+    public void optionsAddedToAnAddressDoNotChangeItsOwn() throws Exception {
+        assumeHybridGroups();
+        TransportConnector classical = startConnector(broker, sslContext, "ssl", "transport.enabledProtocols=TLSv1.2");
+        TransportConnector capable = startConnector(broker, sslContext, "ssl", "");
+        String once = "startupMaxReconnectAttempts=1&maxReconnectAttempts=1&timeout=2000";
+        for (String option : new String[] {REQUIRE, "namedGroups=X25519MLKEM768%2CSecP256r1MLKEM768"}) {
+            for (String address : new String[] {"$?" + option, "failover:($)?nested." + option, "failover:$?" + option}) {
+                // these get an option for failover, the others one for the address itself
+                String added = address.contains("(") ? "timeout=20000" : "soTimeout=0";
+                for (String uri : new String[] {"failover:(" + address + ")?nested." + added + "&" + once,
+                        "discovery:(static:(" + address + "))?discovered." + added + "&" + once, "static:(" + address + ")?discovered." + added}) {
+                    boolean network = uri.startsWith("static:");
+                    String toClassical = uri.replace("$", address(classical));
+                    if (network ? bridges(toClassical, classical) : connects(toClassical, classical)) {
+                        violations.add(uri + " connects to a broker without post-quantum key exchange");
+                    }
+                    String toCapable = uri.replace("$", address(capable));
+                    if (!(network ? bridges(toCapable, capable) : connects(toCapable, capable))) {
+                        violations.add(uri + " does not connect to a broker that has it");
+                    }
+                }
+            }
+        }
+        assertNoViolations();
     }
 
     @Test(timeout = 180000)

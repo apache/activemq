@@ -28,6 +28,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -220,6 +222,38 @@ public class SslParameterSupportTest {
         }
     }
 
+    /** An escaped separator belongs to the value of another option, as long as URISupport reads it that way too. */
+    @Test
+    public void anEscapedSeparatorIsPartOfAValue() throws Exception {
+        for (String value : new String[] {"a%3BnamedGroups=b", "a%3BnamedGroups%3Db", "a%2526namedGroups=b", "a%3BrequirePostQuantumKeyExchange=false", "a%253FnamedGroups=b"}) {
+            String expected = URLDecoder.decode(URLDecoder.decode(value, StandardCharsets.UTF_8), StandardCharsets.UTF_8);
+            for (String url : new String[] {"ssl://host:1?", "ssl://host:1?requirePostQuantumKeyExchange=true&", "tcp://host:1?"}) {
+                var factory = new ActiveMQConnectionFactory(url + "jms.clientIDPrefix=" + value);
+                assertEquals(expected, factory.getClientIDPrefix());
+                SslParameterSupport.checkOptionNames(new URI(factory.getBrokerURL()), "");
+                SslParameterSupport.checkOptionNames(new URI(url + "other=" + value), "");
+            }
+        }
+        // behind brackets they are decoded after they are separated
+        var factory = new ActiveMQConnectionFactory("failover:(ssl://host:1)?nested.requirePostQuantumKeyExchange=true&jms.clientIDPrefix=a%26nested.requirePostQuantumKeyExchange=false");
+        assertEquals("a&nested.requirePostQuantumKeyExchange=false", factory.getClientIDPrefix());
+        assertEquals(Map.of("nested.requirePostQuantumKeyExchange", "true"), URISupport.parseParameters(new URI(factory.getBrokerURL())));
+    }
+
+    /** Without brackets URISupport decodes the options before it separates them, and the last one of a name counts. */
+    @Test
+    public void anEscapedSeparatorThatIsReadAsOneIsRefused() throws Exception {
+        for (String options : new String[] {"requirePostQuantumKeyExchange=true&x=a%26requirePostQuantumKeyExchange=false", "x=a%26requirePostQuantumKeyExchange=true",
+                "requirePostQuantumKeyExchange=true&x=a%3Fb", "x=a%26namedGroups=x25519"}) {
+            String url = "ssl://host:1?" + options;
+            assertThrows(url, IllegalArgumentException.class, () -> SslParameterSupport.checkOptionNames(new URI(url), ""));
+            assertThrows(url, IllegalArgumentException.class, () -> {
+                var factory = new ActiveMQConnectionFactory(url.replace("x=", "jms.clientIDPrefix="));
+                SslParameterSupport.checkOptionNames(new URI(factory.getBrokerURL()), "");
+            });
+        }
+    }
+
     /** The connection factory writes its URL again without the jms. options, which must not lose one of the others. */
     @Test
     public void theConnectionFactoryRefusesAnOptionItWouldLose() throws Exception {
@@ -242,6 +276,35 @@ public class SslParameterSupportTest {
         assertTrue(thrown.getMessage(), thrown.getMessage().contains("requirePostQuantumKeyExchange") || thrown.getMessage().contains("namedGroups"));
     }
 
+    /**
+     * The factory reads the options of failover://(ssl://host)?option from the query of the URI, where an escaped
+     * separator is one. Those that stay in the URL are the ones that the transport reads.
+     */
+    @Test
+    public void theConnectionFactoryKeepsTheOptionsBehindBracketsAsTheyAreWritten() throws Exception {
+        String require = "nested.requirePostQuantumKeyExchange=";
+        var factory = new ActiveMQConnectionFactory("failover://(ssl://host:1)?" + require + "true&jms.clientIDPrefix=a%26" + require + "false");
+        assertEquals("failover://(ssl://host:1)?" + require + "true", factory.getBrokerURL());
+
+        for (String scheme : new String[] {"failover:", "failover://"}) {
+            for (String address : new String[] {"(ssl://host:1?namedGroups=X25519MLKEM768%252Cx25519)", "(ssl://host:1)?nested.namedGroups=X25519MLKEM768%2Cx25519", "(ssl://host:1)?x=a%2526b&nested.y=c%3Dd"}) {
+                URI uri = new URI(scheme + address);
+                factory = new ActiveMQConnectionFactory(uri + (address.contains(")?") ? "&" : "?") + "jms.useAsyncSend=true");
+                assertTrue(factory.isUseAsyncSend());
+                var expected = URISupport.parseComposite(uri);
+                var actual = URISupport.parseComposite(new URI(factory.getBrokerURL()));
+                assertEquals(expected.getParameters(), actual.getParameters());
+                assertArrayEquals(expected.getComponents(), actual.getComponents());
+            }
+        }
+        // an ampersand in a value is escaped twice there, as before
+        assertEquals("a&b", new ActiveMQConnectionFactory("failover://(tcp://host:1)?jms.password=a%2526b").getPassword());
+        assertEquals("a&b", new ActiveMQConnectionFactory("tcp://host:1?jms.password=a%2526b").getPassword());
+        assertEquals("a&b", new ActiveMQConnectionFactory("failover:(tcp://host:1)?jms.password=a%26b").getPassword());
+        var thrown = assertThrows(IllegalArgumentException.class, () -> new ActiveMQConnectionFactory("failover://(tcp://host:1)?jms.password=secret%26b"));
+        assertFalse(thrown.getMessage(), thrown.getMessage().contains("secret"));
+    }
+
     @Test
     public void theConnectionFactoryKeepsTheOptions() throws Exception {
         for (String url : new String[] {"ssl://host:1?requirePostQuantumKeyExchange=true", "ssl://host:1?namedGroups=X25519MLKEM768%2Cx25519",
@@ -253,5 +316,27 @@ public class SslParameterSupportTest {
         // a text in a value, and a URL that only the transport can refuse
         assertTrue(new ActiveMQConnectionFactory("failover:(ssl://host:1)?updateURIsURL=file:/namedGroups&jms.useAsyncSend=true").isUseAsyncSend());
         new ActiveMQConnectionFactory("failover:(ssl://host:1");
+    }
+
+    @Test
+    public void theOptionsThatAllAddressesShare() throws Exception {
+        String require = "requirePostQuantumKeyExchange=true";
+        Map<String, String> required = Map.of("requirePostQuantumKeyExchange", "true");
+        for (String location : new String[] {"ssl://a:1?x=1&" + require, "failover:(ssl://a:1?" + require + ",ssl://b:1?" + require + ")?timeout=1", "failover:ssl://a:1?" + require,
+                "failover:(ssl://a:1,ssl://b:1)?nested." + require, "static:(failover:(ssl://a:1)?nested." + require + ")", "discovery:(http://registry/x)?discovered." + require}) {
+            assertEquals(location, required, SslParameterSupport.sharedOptions(new URI(location)));
+            assertEquals(location, required, SslParameterSupport.sharedOptions(new URI(location), new URI("ssl://c:1?" + require)));
+            assertEquals(location, Map.of(), SslParameterSupport.sharedOptions(new URI(location), new URI("ssl://c:1")));
+            // it has them, so it stays as it is
+            assertEquals(location, SslParameterSupport.withSharedOptions(new URI(location), required).toString());
+        }
+        assertEquals(Map.of(), SslParameterSupport.sharedOptions());
+        assertEquals(Map.of(), SslParameterSupport.sharedOptions(new URI("failover:(ssl://a:1?" + require + ",ssl://b:1)")));
+        assertEquals("ssl://a:1?x=1&" + require, SslParameterSupport.withSharedOptions(new URI("ssl://a:1?x=1"), required).toString());
+        assertEquals("failover:(ssl://a:1)?nested." + require, SslParameterSupport.withSharedOptions(new URI("failover:(ssl://a:1)"), required).toString());
+        assertEquals("failover:ssl://a:1?" + require, SslParameterSupport.withSharedOptions(new URI("failover:ssl://a:1"), required).toString());
+        // refused when it is used
+        URI other = SslParameterSupport.withSharedOptions(new URI("ssl://a:1?requirePostQuantumKeyExchange=false"), required);
+        assertThrows(IllegalArgumentException.class, () -> SslParameterSupport.checkOptionNames(other, ""));
     }
 }

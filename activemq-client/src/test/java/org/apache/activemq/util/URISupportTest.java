@@ -19,12 +19,17 @@ package org.apache.activemq.util;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 import org.apache.activemq.util.URISupport.CompositeData;
 import org.junit.Test;
@@ -206,9 +211,88 @@ public class URISupportTest {
         }
     }
 
+    /**
+     * Failover and discovery add options to an address. All that it has itself must be read as before, in every place of
+     * a composite one, whatever characters are escaped in it.
+     */
+    @Test
+    public void testAddedOptionsDoNotChangeTheOthers() throws Exception {
+        Map<String, String> added = Map.of("plain", "1", "list", "a,b", "odd", "a&b=c%2C+d?e;f (g)#h\u00e9");
+        for (String value : new String[] {"a%2Cb", "a%252Cb", "a%20b", "a+b", "a%2Bb", "a%2525b", "a%2526b", "a%3Db", "a%3Bb", "a%253Fb", "%C3%A9", "a%23b", "a%28b%29"}) {
+            for (String location : new String[] {"tcp://h:1", "tcp://h:1?x=$", "tcp://h:1?x=$&y=2#end", "failover:(tcp://h:1?x=$,tcp://g:2)",
+                    "failover:(tcp://h:1?x=$)?nested.x=$", "failover://(tcp://h:1)?nested.x=$&y=2#end", "static:(failover:(tcp://h:1?x=$)?nested.x=$)?y=2",
+                    "failover:tcp://h:1", "failover:tcp://h:1?x=$", "failover:tcp://g:2,tcp://h:1?x=$", "static:failover:(tcp://h:1?x=$)?nested.x=$"}) {
+                URI uri = new URI(location.replace("$", value));
+                String before = readAll(uri, Map.of());
+                URI merged = URISupport.addOptions(uri, added);
+                assertEquals(uri + " -> " + merged, before, readAll(merged, added));
+                assertEquals("twice", merged, URISupport.addOptions(merged, added));
+                assertEquals(uri, URISupport.addOptions(uri, Map.of()));
+
+                merged = URISupport.applyParameters(uri, Map.of("discovered.list", "a,b", "discovered.odd", added.get("odd"), "other", "1"), "discovered.");
+                assertEquals(uri + " -> " + merged, before, readAll(merged, Map.of("list", "a,b", "odd", added.get("odd"))));
+            }
+        }
+    }
+
+    /** The options of the URI and of every address in it. Those that were added have to be there once, and are left out. */
+    private static String readAll(URI uri, Map<String, String> added) throws Exception {
+        List<Map<String, String>> options = new ArrayList<>();
+        StringBuilder text = new StringBuilder();
+        read(uri, options, text);
+        if (!added.isEmpty()) {
+            var with = options.stream().filter(map -> map.entrySet().containsAll(added.entrySet())).toList();
+            assertEquals("added options in " + uri, 1, with.size());
+            with.get(0).keySet().removeAll(added.keySet());
+        }
+        return text + " " + options + " " + uri.getFragment();
+    }
+
+    private static void read(URI uri, List<Map<String, String>> options, StringBuilder text) throws Exception {
+        text.append(uri.getScheme()).append(uri.getHost()).append(uri.getPort()).append('(');
+        if (uri.isOpaque() || URISupport.isCompositeURI(uri)) {
+            CompositeData data = URISupport.parseComposite(uri);
+            options.add(new TreeMap<>(data.getParameters()));
+            for (URI component : data.getComponents()) {
+                read(component, options, text);
+            }
+        } else {
+            options.add(new TreeMap<>(URISupport.parseParameters(uri)));
+        }
+        text.append(')');
+    }
+
+    /** Only the options of the URI itself are replaced, and the rest of its text stays as it is. */
+    @Test
+    public void testCreateURIWithQueryKeepsTheRest() throws Exception {
+        for (String[] expected : new String[][] {{"tcp://h:1/a%20b?x=1#e%20f", "tcp://h:1/a%20b?y=2#e%20f"}, {"tcp://h:1?x=(1)&z=3", "tcp://h:1?y=2"}, {"tcp://h:1", "tcp://h:1?y=2"},
+                {"failover:(tcp://h:1?x=a%2Cb%25c)?z=3", "failover:(tcp://h:1?x=a%2Cb%25c)?y=2"}, {"failover://(tcp://h:1?x=a%2Cb)?z=(3)", "failover://(tcp://h:1?x=a%2Cb)?y=2"},
+                {"failover:(tcp://h:1?x=a%2Cb)", "failover:(tcp://h:1?x=a%2Cb)?y=2"}}) {
+            assertEquals(expected[1], URISupport.createURIWithQuery(new URI(expected[0]), "y=2").toString());
+            assertEquals(expected[1].replace("?y=2", ""), URISupport.removeQuery(new URI(expected[0])).toString());
+        }
+        Map<String, String> options = Map.of("odd", "a&b=c%2C+d?e;f (g)#h\u00e9", "list", "a,b");
+        for (String location : new String[] {"tcp://h:1?x=1", "failover:(tcp://h:1)?x=1", "failover://(tcp://h:1?x=1)"}) {
+            assertEquals(location, options, URISupport.parseParameters(URISupport.createRemainingURI(new URI(location), options)));
+        }
+    }
+
+    @Test
+    public void testOptionsAreNotAddedTwice() throws Exception {
+        for (String location : new String[] {"tcp://h:1?x=a%2Cb", "failover:(tcp://h:1)?x=a%2Cb", "failover:tcp://h:1?x=a%2Cb"}) {
+            URI uri = new URI(location);
+            assertSame(uri, URISupport.addOptions(uri, Map.of("x", "a,b")));
+            assertEquals(location + "&y=1", URISupport.addOptions(uri, Map.of("x", "a,b", "y", "1")).toString());
+        }
+        assertEquals("tcp://h:1?x=1", URISupport.addOptions(new URI("tcp://h:1?"), Map.of("x", "1")).toString());
+        assertEquals("tcp://h:1?x", URISupport.addOptions(new URI("tcp://h:1"), Collections.singletonMap("x", null)).toString());
+    }
+
     @Test
     public void testGetOptions() throws Exception {
         assertEquals("a=b&c=d", URISupport.getOptions(new URI("tcp://host:1?a=b&c=d")));
+        assertEquals("as it is written", "a=b%2Cc", URISupport.getOptions(new URI("tcp://host:1?a=b%2Cc")));
+        assertEquals("as it is written", "a=b%2Cc", URISupport.getOptions(new URI("failover:(tcp://host:1?x=1)?a=b%2Cc")));
         assertNull(URISupport.getOptions(new URI("tcp://host:1")));
         assertEquals("a=b", URISupport.getOptions(new URI("failover:(tcp://host:1?x=1)?a=b")));
         assertEquals("a=b", URISupport.getOptions(new URI("failover://(tcp://host:1?x=1)?a=b")));

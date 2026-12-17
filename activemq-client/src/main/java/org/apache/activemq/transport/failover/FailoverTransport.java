@@ -61,6 +61,7 @@ import org.apache.activemq.transport.ResponseCallback;
 import org.apache.activemq.transport.Transport;
 import org.apache.activemq.transport.TransportFactory;
 import org.apache.activemq.transport.TransportListener;
+import org.apache.activemq.transport.tcp.SslParameterSupport;
 import org.apache.activemq.util.IOExceptionSupport;
 import org.apache.activemq.util.ServiceSupport;
 import org.apache.activemq.util.URISupport;
@@ -130,6 +131,7 @@ public class FailoverTransport implements CompositeTransport {
     private final ArrayList<URI> priorityList = new ArrayList<URI>();
     private boolean priorityBackupAvailable = false;
     private String nestedExtraQueryOptions;
+    private volatile Map<String, String> sharedOptions = Map.of();
     private volatile boolean shuttingDown = false;
 
     @SuppressWarnings("deprecation")
@@ -762,6 +764,7 @@ public class FailoverTransport implements CompositeTransport {
             }
         }
         if (newURI) {
+            updateSharedOptions();
             reconnect(rebalance);
         }
     }
@@ -780,6 +783,7 @@ public class FailoverTransport implements CompositeTransport {
             URI newURI = new URI(u);
             if (contains(newURI) == false) {
                 uris.add(newURI);
+                updateSharedOptions();
                 reconnect(rebalance);
             }
 
@@ -1267,9 +1271,11 @@ public class FailoverTransport implements CompositeTransport {
 
     @Override
     public void reconnect(URI uri) throws IOException {
+        // a broker can ask for this, and the new address has to keep the options of those it replaces
+        URI replacement = uri != null ? addExtraQueryOptions(uri) : null;
         uris.clear();
         doReconnect = true;
-        add(true, new URI[]{uri});
+        add(true, new URI[]{replacement});
     }
 
     @Override
@@ -1436,27 +1442,26 @@ public class FailoverTransport implements CompositeTransport {
 
     private URI addExtraQueryOptions(URI uri) {
         try {
-            if( nestedExtraQueryOptions!=null && !nestedExtraQueryOptions.isEmpty() ) {
-                String extraQueryOptions = nestedExtraQueryOptions;
-                Map<String, String> options = URISupport.parseQuery(nestedExtraQueryOptions);
-                if (options.entrySet().removeAll(URISupport.parseParameters(uri).entrySet())) {
-                    // the address has some itself, with all of them it stays equal to the one in the list
-                    extraQueryOptions = URISupport.createQueryString(options);
-                }
-                if (extraQueryOptions.isEmpty()) {
-                    return uri;
-                }
-                String query = URISupport.getOptions(uri);
-                if( query == null ) {
-                    uri = URISupport.createURIWithQuery(uri, extraQueryOptions);
-                } else {
-                    uri = URISupport.createURIWithQuery(uri, query+"&"+extraQueryOptions);
-                }
+            if (nestedExtraQueryOptions != null && !nestedExtraQueryOptions.isEmpty()) {
+                // an address that has them all stays equal to the one in the list
+                uri = URISupport.addOptions(uri, URISupport.parseQuery(nestedExtraQueryOptions));
             }
+            return SslParameterSupport.withSharedOptions(uri, sharedOptions);
         } catch (URISyntaxException e) {
             throw new RuntimeException(e);
         }
-        return uri;
+    }
+
+    /**
+     * Keeps the TLS options that all addresses have which were configured or discovered. Other addresses get them too
+     * when they are used, such as those that a broker sends.
+     */
+    private void updateSharedOptions() {
+        try {
+            sharedOptions = SslParameterSupport.sharedOptions(uris.toArray(new URI[0]));
+        } catch (URISyntaxException | IllegalArgumentException e) {
+            LOG.debug("The options of an address cannot be read", e);
+        }
     }
 
     public void setNestedExtraQueryOptions(String nestedExtraQueryOptions) {
