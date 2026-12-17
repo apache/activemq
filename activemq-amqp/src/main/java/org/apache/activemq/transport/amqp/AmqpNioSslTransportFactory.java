@@ -31,6 +31,7 @@ import javax.net.ssl.SSLEngine;
 import org.apache.activemq.broker.SslContext;
 import org.apache.activemq.transport.Transport;
 import org.apache.activemq.transport.TransportServer;
+import org.apache.activemq.transport.nio.NIOSSLTransportServer;
 import org.apache.activemq.transport.tcp.TcpTransport;
 import org.apache.activemq.transport.tcp.TcpTransport.InitBuffer;
 import org.apache.activemq.transport.tcp.TcpTransportServer;
@@ -42,19 +43,17 @@ public class AmqpNioSslTransportFactory extends AmqpNioTransportFactory {
 
     @Override
     protected TcpTransportServer createTcpTransportServer(URI location, ServerSocketFactory serverSocketFactory) throws IOException, URISyntaxException {
-        return new TcpTransportServer(this, location, serverSocketFactory) {
+        // Match the other NIO SSL connectors by applying bare client-auth options to the transport.
+        return new NIOSSLTransportServer(context, this, location, serverSocketFactory) {
             @Override
             protected Transport createTransport(Socket socket, WireFormat format) throws IOException {
                 AmqpNioSslTransport transport = new AmqpNioSslTransport(format, socket);
                 if (context != null) {
                     transport.setSslContext(context);
                 }
+                transport.setNeedClientAuth(isNeedClientAuth());
+                transport.setWantClientAuth(isWantClientAuth());
                 return transport;
-            }
-
-            @Override
-            public boolean isSslServer() {
-                return true;
             }
         };
     }
