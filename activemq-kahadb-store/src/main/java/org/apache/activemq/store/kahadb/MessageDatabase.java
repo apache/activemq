@@ -1605,7 +1605,12 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
     }
 
     void updateIndex(Transaction tx, KahaRemoveDestinationCommand command) throws IOException {
-        StoredDestination sd = getStoredDestination(command.getDestination(), tx);
+        KahaDestination destination = command.getDestination();
+        removeDestinationIndexes(tx, destination, getStoredDestination(destination, tx));
+        storeCache.remove(key(destination));
+    }
+
+    private void removeDestinationIndexes(Transaction tx, KahaDestination destination, StoredDestination sd) throws IOException {
         sd.orderIndex.remove(tx);
 
         sd.locationIndex.clear(tx);
@@ -1637,11 +1642,10 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
             tx.free(sd.subLocations.getHeadPageId());
         }
 
-        String key = key(command.getDestination());
+        String key = key(destination);
         storedDestinations.remove(key);
         metadata.destinations.remove(tx, key);
-        clearStoreStats(command.getDestination());
-        storeCache.remove(key(command.getDestination()));
+        clearStoreStats(destination);
     }
 
     void updateIndex(Transaction tx, KahaSubscriptionCommand command, Location location) throws IOException {
@@ -1680,11 +1684,9 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
             }
 
             if (sd.subscriptions.isEmpty(tx)) {
-                // remove the stored destination
-                KahaRemoveDestinationCommand removeDestinationCommand = new KahaRemoveDestinationCommand();
-                removeDestinationCommand.setDestination(command.getDestination());
-                updateIndex(tx, removeDestinationCommand);
-                clearStoreStats(command.getDestination());
+                // The broker topic can outlive its last durable subscription. Keep its store
+                // cached so later messages update the same statistics the live topic reads.
+                removeDestinationIndexes(tx, command.getDestination(), sd);
             }
         }
     }
