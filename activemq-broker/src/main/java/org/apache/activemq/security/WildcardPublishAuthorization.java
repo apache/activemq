@@ -21,7 +21,10 @@ import org.apache.activemq.command.ActiveMQDestination;
 /**
  * Optional full-scope check for wildcard publishing, applied in addition to the usual
  * {@link AuthorizationMap#getWriteACLs(ActiveMQDestination)} check. Standalone maps that
- * do not implement this interface retain their own write authorization rules.
+ * do not implement this interface retain their own rules for wildcard destinations.
+ * <p>
+ * Composite destinations do not need this interface: with every map, each child of a composite is checked like a direct
+ * send to it, in addition to the ACLs of the composite.
  */
 public interface WildcardPublishAuthorization {
 

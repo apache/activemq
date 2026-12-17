@@ -89,7 +89,7 @@ public class WildcardPublishAuthorizationTest {
     }
 
     @Test
-    public void standaloneCustomMapKeepsItsWildcardAndCompositeRules() throws Exception {
+    public void standaloneCustomMapKeepsItsWildcardRulesAndCanRefuseAComposite() throws Exception {
         startBroker(new AuthorizationMap() {
             private final Set<?> writers = Set.of(new GroupPrincipal("europe"));
 
@@ -97,6 +97,8 @@ public class WildcardPublishAuthorizationTest {
             public Set<?> getWriteACLs(ActiveMQDestination destination) {
                 switch (destination.getPhysicalName()) {
                     case "custom.*.jobs":
+                    case "custom.*.audit":
+                    case "custom.log":
                     case "custom.*.audit,custom.log":
                         return writers;
                     default:
@@ -132,6 +134,11 @@ public class WildcardPublishAuthorizationTest {
 
         assertQueueDelivery("writer", "custom.*.jobs", "custom.eu.jobs");
         assertQueueDelivery("writer", "custom.*.audit,custom.log", "custom.eu.audit");
+        try (Connection connection = factory.createConnection("writer", "password")) {
+            Session session = connection.createSession();
+            var composite = session.createQueue("custom.*.jobs,custom.log");
+            assertThrows(JMSSecurityException.class, () -> session.createProducer(composite));
+        }
     }
 
     @Test
@@ -171,12 +178,7 @@ public class WildcardPublishAuthorizationTest {
 
     @Test
     public void simpleMapRequiresOneCoveringWriteGrant() throws Exception {
-        DestinationMap acls = new DestinationMap();
-        acls.put(new ActiveMQQueue("orders.eu.>"), new GroupPrincipal("europe"));
-        acls.put(new ActiveMQQueue("orders.us.>"), new GroupPrincipal("america"));
-        acls.put(new ActiveMQQueue("public.>"),
-                DefaultAuthorizationMap.createGroupPrincipal("*", DefaultAuthorizationMap.DEFAULT_GROUP_CLASS));
-        startBroker(new SimpleAuthorizationMap(acls, acls, acls));
+        startSimpleMapBroker();
 
         assertQueueDelivery("writer", "orders.eu.*", "orders.eu.ready");
         assertQueueDelivery("writer", "public.*", "public.ready");
@@ -186,6 +188,44 @@ public class WildcardPublishAuthorizationTest {
             var destination = session.createQueue("orders.*.ready");
             assertThrows(JMSSecurityException.class, () -> producer.send(destination, session.createMessage()));
         }
+    }
+
+    @Test
+    public void simpleMapRequiresWritePermissionOnEveryConcreteCompositeChild() throws Exception {
+        startSimpleMapBroker();
+        try (Connection restricted = factory.createConnection("writer", "password");
+             Connection regional = factory.createConnection("regional-writer", "password")) {
+            regional.start();
+            Session writerSession = restricted.createSession();
+            Session regionalSession = regional.createSession();
+            var eu = regionalSession.createConsumer(regionalSession.createQueue("orders.eu.ready"));
+            var us = regionalSession.createConsumer(regionalSession.createQueue("orders.us.ready"));
+            var composite = writerSession.createQueue("orders.eu.ready,orders.us.ready");
+            var anonymous = writerSession.createProducer(null);
+
+            assertThrows(JMSSecurityException.class, () -> writerSession.createProducer(composite));
+            assertThrows(JMSSecurityException.class, () -> anonymous.send(composite, writerSession.createTextMessage("denied")));
+            assertNull(eu.receive(200));
+            assertNull(us.receive(200));
+
+            // The producer has a different grant for each child, not a common role.
+            var producer = regionalSession.createProducer(composite);
+            producer.send(regionalSession.createTextMessage("allowed"));
+            for (var consumer : List.of(eu, us)) {
+                TextMessage message = (TextMessage) consumer.receive(2000);
+                assertNotNull(message);
+                assertEquals("allowed", message.getText());
+            }
+        }
+    }
+
+    private void startSimpleMapBroker() throws Exception {
+        DestinationMap acls = new DestinationMap();
+        acls.put(new ActiveMQQueue("orders.eu.>"), new GroupPrincipal("europe"));
+        acls.put(new ActiveMQQueue("orders.us.>"), new GroupPrincipal("america"));
+        acls.put(new ActiveMQQueue("public.>"),
+                DefaultAuthorizationMap.createGroupPrincipal("*", DefaultAuthorizationMap.DEFAULT_GROUP_CLASS));
+        startBroker(new SimpleAuthorizationMap(acls, acls, acls));
     }
 
     @Test
