@@ -55,6 +55,7 @@ import org.apache.activemq.command.Response;
 import org.apache.activemq.command.SubscriptionInfo;
 import org.apache.activemq.filter.MessageEvaluationContext;
 import org.apache.activemq.filter.NonCachedMessageEvaluationContext;
+import org.apache.activemq.store.DurableSubscriptionConflictException;
 import org.apache.activemq.store.MessageRecoveryListener;
 import org.apache.activemq.store.MessageStore.StoreType;
 import org.apache.activemq.store.NoLocalSubscriptionAware;
@@ -176,7 +177,19 @@ public class Topic extends BaseDestination implements Task {
         } else {
             DurableTopicSubscription dsub = (DurableTopicSubscription) sub;
             super.addSubscription(context, sub);
-            sub.add(context, this);
+            try {
+                sub.add(context, this);
+            } catch (DurableSubscriptionConflictException conflict) {
+                dsub.removeDurableDestination(this);
+                try {
+                    super.removeSubscription(context, sub, sub.getConsumerInfo().getLastDeliveredSequenceId());
+                    sub.remove(context, this);
+                } catch (Exception cleanupFailure) {
+                    conflict.addSuppressed(cleanupFailure);
+                }
+                rollbackAddedStoreSubscription(dsub, conflict);
+                throw conflict;
+            }
             if(dsub.isActive()) {
                 synchronized (consumers) {
                     boolean hasSubscription = false;
@@ -218,9 +231,44 @@ public class Topic extends BaseDestination implements Task {
         sub.remove(context, this);
     }
 
+    void rollbackDurableAttachment(ConnectionContext context, DurableTopicSubscription sub,
+            DurableSubscriptionConflictException conflict) {
+        sub.removeDurableDestination(this);
+        try {
+            if (durableSubscribers.remove(sub.getSubscriptionKey(), sub)) {
+                consumers.remove(sub);
+                super.removeSubscription(context, sub, sub.getConsumerInfo().getLastDeliveredSequenceId());
+            }
+            sub.remove(context, this);
+        } catch (Exception cleanupFailure) {
+            conflict.addSuppressed(cleanupFailure);
+        }
+        rollbackAddedStoreSubscription(sub, conflict);
+    }
+
+    void rollbackAddedStoreSubscription(DurableTopicSubscription sub, DurableSubscriptionConflictException conflict) {
+        // A subscription stored before the rejected attempt keeps its record and pending messages.
+        if (sub.removeAddedStoreSubscription(this)) {
+            try {
+                SubscriptionKey key = sub.getSubscriptionKey();
+                topicStore.deleteSubscription(key.getClientId(), key.getSubscriptionName());
+            } catch (Exception cleanupFailure) {
+                conflict.addSuppressed(cleanupFailure);
+            }
+        }
+    }
+
     public void deleteSubscription(ConnectionContext context, SubscriptionKey key) throws Exception {
         if (topicStore != null) {
-            topicStore.deleteSubscription(key.clientId, key.subscriptionName);
+            try {
+                topicStore.deleteSubscription(key.clientId, key.subscriptionName);
+            } catch (DurableSubscriptionConflictException notStoredHere) {
+                // The record stored under this key belongs to another subscription, so this
+                // subscription has nothing stored on this topic. Callers delete from every
+                // topic and must be able to continue with the next one.
+                LOG.debug("No stored subscription to delete on {} for clientId {} and subscriptionName {}",
+                        getActiveMQDestination(), key.clientId, key.subscriptionName);
+            }
             DurableTopicSubscription removed = durableSubscribers.remove(key);
             if (removed != null) {
                 destinationStatistics.getConsumers().decrement();
@@ -277,6 +325,7 @@ public class Topic extends BaseDestination implements Task {
             String clientId = subscription.getSubscriptionKey().getClientId();
             String subscriptionName = subscription.getSubscriptionKey().getSubscriptionName();
             SubscriptionInfo info = topicStore.lookupSubscription(clientId, subscriptionName);
+            boolean newStoreSubscription = info == null;
             if (info != null) {
                 // Check to see if selector changed.
                 if (hasDurableSubChanged(info, subscription.getConsumerInfo())) {
@@ -314,6 +363,9 @@ public class Topic extends BaseDestination implements Task {
                     consumers.add(subscription);
                     topicStore.addSubscription(info, subscription.getConsumerInfo().isRetroactive());
                 }
+                if (newStoreSubscription) {
+                    subscription.storeSubscriptionAdded(this);
+                }
             }
 
             final MessageEvaluationContext msgContext = new NonCachedMessageEvaluationContext();
@@ -350,6 +402,9 @@ public class Topic extends BaseDestination implements Task {
                     }
                 });
             }
+        } catch (DurableSubscriptionConflictException conflict) {
+            consumers.remove(subscription);
+            throw conflict;
         } finally {
             dispatchLock.writeLock().unlock();
         }

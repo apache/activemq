@@ -347,6 +347,9 @@ public class ManagedRegionBroker extends RegionBroker {
         ObjectName name = subscriptionMap.remove(sub);
         if (name != null) {
             try {
+                // A subscription that failed to attach is destroyed without a removeConsumer
+                // call, so its view is still registered here.
+                unregisterSubscription(name, false);
                 SubscriptionKey subscriptionKey = new SubscriptionKey(sub.getContext().getClientId(), sub.getConsumerInfo().getSubscriptionName());
                 ObjectName inactiveName = subscriptionKeys.remove(subscriptionKey);
                 if (inactiveName != null) {
