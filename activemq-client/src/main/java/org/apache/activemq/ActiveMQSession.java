@@ -2021,6 +2021,10 @@ public class ActiveMQSession implements Session, QueueSession, TopicSession, Sta
             }
             msg.setConnection(connection);
             msg.onSend();
+            if (msg != message && msg instanceof ActiveMQBlobMessage && message instanceof ActiveMQBlobMessage) {
+                // the upload sets the URL on the copy, the producer needs it to read or delete the blob
+                ((ActiveMQBlobMessage) message).setURL(((ActiveMQBlobMessage) msg).getURL());
+            }
             msg.setProducerId(msg.getMessageId().getProducerId());
             if (LOG.isTraceEnabled()) {
                 LOG.trace(getSessionId() + " sending message: " + msg);
