@@ -17,8 +17,15 @@
 package org.apache.activemq.store.jdbc;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
 
 import org.apache.activemq.broker.ConnectionContext;
 import org.apache.activemq.command.ActiveMQDestination;
@@ -37,6 +44,8 @@ import org.apache.activemq.store.TransactionRecoveryListener;
 import org.apache.activemq.store.memory.MemoryTransactionStore;
 import org.apache.activemq.util.ByteSequence;
 import org.apache.activemq.util.DataByteArrayInputStream;
+import org.apache.activemq.util.HexSupport;
+import org.apache.activemq.util.IOExceptionSupport;
 
 /**
  * respect 2pc prepare
@@ -50,12 +59,21 @@ import org.apache.activemq.util.DataByteArrayInputStream;
 public class JdbcMemoryTransactionStore extends MemoryTransactionStore {
 
 
+    // filled while prepared transactions are read back at startup
+    private final Map<Long, TransactionId> recoveredXidBySequence = new HashMap<>();
+    private final Map<TransactionId, String> recoveredOwners = new HashMap<>();
+
     public JdbcMemoryTransactionStore(JDBCPersistenceAdapter jdbcPersistenceAdapter) {
         super(jdbcPersistenceAdapter, jdbcPersistenceAdapter.getBrokerService());
     }
 
     @Override
     public void prepare(TransactionId txid) throws IOException {
+        prepare(txid, null);
+    }
+
+    @Override
+    public void prepare(TransactionId txid, String userId) throws IOException {
         Tx tx = inflightTransactions.remove(txid);
         if (tx == null) {
             return;
@@ -78,6 +96,10 @@ public class JdbcMemoryTransactionStore extends MemoryTransactionStore {
                 cmd.run(ctx);
             }
 
+            if (userId != null) {
+                recordOwner(ctx, tx, userId + hashOf((XATransactionId) txid));
+            }
+
             persistenceAdapter.commitTransaction(ctx);
 
         } catch ( IOException e ) {
@@ -97,6 +119,57 @@ public class JdbcMemoryTransactionStore extends MemoryTransactionStore {
 
     }
 
+
+    /**
+     * Records the user that prepared the branch on its rows when the optional XID_OWNER column is
+     * present. The value is the owner followed by the hash of the XID. A row can be flagged again
+     * by a later branch and keep the value, as an older broker does not know the column and a
+     * branch without a user has nothing to record. It is not used for the later branch then.
+     */
+    private void recordOwner(ConnectionContext ctx, Tx tx, String owner) throws IOException {
+        JDBCPersistenceAdapter jdbcPersistenceAdapter = (JDBCPersistenceAdapter) persistenceAdapter;
+        if (!jdbcPersistenceAdapter.isXidOwnerSupported()) {
+            return;
+        }
+        try {
+            // the adds may still be batched; their rows have to exist before the update
+            jdbcPersistenceAdapter.getTransactionContext(ctx).executeBatch();
+        } catch (SQLException e) {
+            throw IOExceptionSupport.create("Failed to store the prepared transaction: " + e, e);
+        }
+        List<Long> sequences = new ArrayList<>();
+        for (AddMessageCommand cmd : tx.messages) {
+            Object sequence = cmd.getMessage().getMessageId().getEntryLocator();
+            if (sequence instanceof Long) {
+                sequences.add((Long) sequence);
+            }
+        }
+        for (RemoveMessageCommand cmd : tx.acks) {
+            MessageAck ack = cmd.getMessageAck();
+            if (cmd instanceof LastAckCommand) {
+                LastAckCommand lastAck = (LastAckCommand) cmd;
+                ((JDBCTopicMessageStore) cmd.getMessageStore()).setXidOwner(ctx, lastAck.getClientId(),
+                        lastAck.getSubName(), ack.getLastMessageId(), owner);
+            } else {
+                sequences.add(sequenceOf(ctx, ack));
+            }
+        }
+        long[] values = new long[sequences.size()];
+        for (int i = 0; i < values.length; i++) {
+            values[i] = sequences.get(i);
+        }
+        jdbcPersistenceAdapter.setMessageXidOwner(ctx, values, owner);
+    }
+
+    // the row of an acknowledged message, found the same way JDBCMessageStore.removeMessage does
+    private long sequenceOf(ConnectionContext ctx, MessageAck ack) throws IOException {
+        MessageId messageId = ack.getLastMessageId();
+        Object sequence = messageId.getFutureOrSequenceLong();
+        if (sequence instanceof Long && (Long) sequence != 0) {
+            return (Long) sequence;
+        }
+        return ((JDBCPersistenceAdapter) persistenceAdapter).getStoreSequenceIdForMessageId(ctx, messageId, ack.getDestination())[0];
+    }
 
     class CommitAddOutcome implements AddMessageCommand {
         final Message message;
@@ -204,9 +277,19 @@ public class JdbcMemoryTransactionStore extends MemoryTransactionStore {
     }
 
     @Override
-    public void recover(TransactionRecoveryListener listener) throws IOException {
-        ((JDBCPersistenceAdapter)persistenceAdapter).recover(this);
-        super.recover(listener);
+    public void recover(final TransactionRecoveryListener listener) throws IOException {
+        try {
+            ((JDBCPersistenceAdapter)persistenceAdapter).recover(this);
+            super.recover(new TransactionRecoveryListener() {
+                @Override
+                public void recover(XATransactionId xid, Message[] addedMessages, MessageAck[] acks) {
+                    listener.recover(xid, addedMessages, acks, recoveredOwners.get(xid));
+                }
+            });
+        } finally {
+            recoveredXidBySequence.clear();
+            recoveredOwners.clear();
+        }
     }
 
     public void recoverAdd(long id, byte[] messageBytes) throws IOException {
@@ -214,14 +297,51 @@ public class JdbcMemoryTransactionStore extends MemoryTransactionStore {
         message.getMessageId().setFutureOrSequenceLong(id);
         message.getMessageId().setEntryLocator(id);
         Tx tx = getPreparedTx(message.getTransactionId());
+        recoveredXidBySequence.put(id, message.getTransactionId());
         tx.add(new CommitAddOutcome(null, message));
+    }
+
+    /** The XID_OWNER of the message row with this sequence, which a prepared transaction has flagged. */
+    public void recoverMessageXidOwner(long sequence, String xidOwner) {
+        TransactionId xid = recoveredXidBySequence.get(sequence);
+        if (xid != null) {
+            recoverOwner((XATransactionId) xid, xidOwner);
+        }
+    }
+
+    /** The XID_OWNER of the ack row of a durable subscription, which a prepared transaction has flagged. */
+    public void recoverAckXidOwner(byte[] encodedXid, String xidOwner) throws IOException {
+        recoverOwner(new XATransactionId(encodedXid), xidOwner);
+    }
+
+    private void recoverOwner(XATransactionId xid, String xidOwner) {
+        String hash = hashOf(xid);
+        if (xidOwner.endsWith(hash)) {
+            recoveredOwners.put(xid, xidOwner.substring(0, xidOwner.length() - hash.length()));
+        }
+    }
+
+    /** The SHA-256 hash of the XID, 64 hex digits. */
+    private static String hashOf(XATransactionId xid) {
+        byte[] globalId = xid.getGlobalTransactionId();
+        byte[] branch = xid.getBranchQualifier();
+        ByteBuffer bytes = ByteBuffer.allocate(2 * Integer.BYTES + globalId.length + branch.length)
+                .putInt(xid.getFormatId()).putInt(globalId.length).put(globalId).put(branch);
+        try {
+            return HexSupport.toHexFromBytes(MessageDigest.getInstance("SHA-256").digest(bytes.array()));
+        } catch (NoSuchAlgorithmException e) {
+            // every Java platform has to provide it
+            throw new IllegalStateException(e);
+        }
     }
 
     public void recoverAck(long id, byte[] xid, byte[] message) throws IOException {
         final Message msg = (Message) ((JDBCPersistenceAdapter)persistenceAdapter).getWireFormat().unmarshal(new ByteSequence(message));
         msg.getMessageId().setFutureOrSequenceLong(id);
         msg.getMessageId().setEntryLocator(id);
-        Tx tx = getPreparedTx(new XATransactionId(xid));
+        XATransactionId xaXid = new XATransactionId(xid);
+        recoveredXidBySequence.put(id, xaXid);
+        Tx tx = getPreparedTx(xaXid);
         final MessageAck ack = new MessageAck(msg, MessageAck.STANDARD_ACK_TYPE, 1);
         tx.add(new RecoveredRemoveMessageCommand() {
             MessageStore messageStore = null;

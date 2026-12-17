@@ -1339,6 +1339,7 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
             inflightTx = inflightTransactions.remove(key);
             if (inflightTx == null) {
                 inflightTx = preparedTransactions.remove(key);
+                preparedTransactionOwners.remove(key);
             }
         }
         if (inflightTx == null) {
@@ -1374,6 +1375,9 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
             tx = inflightTransactions.remove(key);
             if (tx != null) {
                 preparedTransactions.put(key, tx);
+                if (command.hasUserId()) {
+                    preparedTransactionOwners.put(key, UserIdConversion.fromJournal(command.getUserId()));
+                }
             }
         }
         if (tx != null && !tx.isEmpty()) {
@@ -1396,6 +1400,7 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
             updates = inflightTransactions.remove(key);
             if (updates == null) {
                 updates = preparedTransactions.remove(key);
+                preparedTransactionOwners.remove(key);
             }
         }
         if (key.isXATransaction() && updates != null && !updates.isEmpty()) {
@@ -3180,6 +3185,8 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
     private final LinkedHashMap<TransactionId, List<Operation>> inflightTransactions = new LinkedHashMap<>();
     @SuppressWarnings("rawtypes")
     final LinkedHashMap<TransactionId, List<Operation>> preparedTransactions = new LinkedHashMap<>();
+    // owning user per prepared transaction, when one was recorded at prepare time
+    final Map<TransactionId, String> preparedTransactionOwners = new ConcurrentHashMap<>();
 
     @SuppressWarnings("rawtypes")
     private List<Operation> getInflightTx(KahaTransactionInfo info) {
