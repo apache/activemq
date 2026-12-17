@@ -24,12 +24,14 @@ import static org.junit.Assert.assertTrue;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
 import java.net.URI;
 import java.security.KeyStore;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.Collection;
 
+import javax.management.JMX;
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -42,6 +44,8 @@ import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.DefaultSslContext;
 import org.apache.activemq.broker.SslContext;
 import org.apache.activemq.broker.TransportConnector;
+import org.apache.activemq.broker.jmx.BrokerMBeanSupport;
+import org.apache.activemq.broker.jmx.ConnectorViewMBean;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -188,6 +192,31 @@ public class SslConnectorOptionsAndContextTest {
         assertEquals("connector A must present its own certificate", expectedA, handshake(connectorA, null).leaf());
         assertEquals("connector B must present its own certificate", expectedAlternative, handshake(connectorB, null).leaf());
         assertEquals("connector C must fall back to the broker certificate", expectedAlternative, handshake(connectorC, null).leaf());
+    }
+
+    /**
+     * A connector that is stopped and started over JMX binds again, with the
+     * SslContext it was configured with and not the one of the broker.
+     */
+    @Test(timeout = 60000)
+    public void testConnectorRestartedOverJmxKeepsItsSslContext() throws Exception {
+        broker.setUseJmx(true);
+        broker.getManagementContext().setCreateConnector(false);
+        broker.setSslContext(sslContext(ALTERNATIVE_KEYSTORE));
+        addConnector("", sslContext(KEYSTORE)).setName("restarted");
+        broker.start();
+        broker.waitUntilStarted();
+
+        // the broker runs a managed copy of the connector that was added
+        var expected = certificate(KEYSTORE, KEYSTORE_ALIAS);
+        assertEquals(expected, handshake(broker.getConnectorByName("restarted"), null).leaf());
+
+        var view = JMX.newMBeanProxy(ManagementFactory.getPlatformMBeanServer(),
+                BrokerMBeanSupport.createConnectorName(broker.getBrokerObjectName().toString(), "clientConnectors", "restarted"), ConnectorViewMBean.class);
+        view.stop();
+        view.start();
+
+        assertEquals(expected, handshake(broker.getConnectorByName("restarted"), null).leaf());
     }
 
     /**
