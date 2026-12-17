@@ -188,23 +188,14 @@ public class AuthorizationBroker extends BrokerFilter implements SecurityAdminMB
     }
 
     private void authorizeWrite(SecurityContext securityContext, ActiveMQDestination destination) {
-        boolean allowed = authorizationMap instanceof WildcardPublishAuthorization wildcardMap && containsWritePattern(destination)
-                ? canWritePattern(securityContext, destination, wildcardMap)
-                : canWriteDestination(securityContext, destination);
-        if (!allowed) {
+        if (!canWriteWithCoverage(securityContext, destination)) {
             throw new SecurityException("User " + securityContext.getUserName() + " is not authorized to write to: " + destination);
         }
         securityContext.getAuthorizedWriteDests().put(destination, destination);
     }
 
     private static boolean containsWritePattern(ActiveMQDestination destination) {
-        if (destination.isComposite()) {
-            for (ActiveMQDestination child : destination.getCompositeDestinations()) {
-                if (containsWritePattern(child)) {
-                    return true;
-                }
-            }
-        } else if (destination.isPattern()) {
+        if (destination.isPattern()) {
             for (String path : destination.getDestinationPaths()) {
                 if (DestinationFilter.ANY_CHILD.equals(path) || DestinationFilter.ANY_DESCENDENT.equals(path)) {
                     return true;
@@ -214,21 +205,23 @@ public class AuthorizationBroker extends BrokerFilter implements SecurityAdminMB
         return false;
     }
 
-    private boolean canWritePattern(SecurityContext securityContext, ActiveMQDestination destination,
-                                    WildcardPublishAuthorization wildcardMap) {
+    private boolean canWriteWithCoverage(SecurityContext securityContext, ActiveMQDestination destination) {
         // Keep existing ACL checks, including aggregate and subclass-specific rules.
         if (!canWriteDestination(securityContext, destination)) {
             return false;
         }
         if (destination.isComposite()) {
+            // The combined ACLs can allow more than the ACLs of the children, so each child is also checked alone, by the
+            // same method that checks a direct send.
             for (ActiveMQDestination child : destination.getCompositeDestinations()) {
-                if (!canWritePattern(securityContext, child, wildcardMap)) {
+                if (!canWriteWithCoverage(securityContext, child)) {
                     return false;
                 }
             }
             return true;
         }
         return destination.isTemporary() || !containsWritePattern(destination)
+                || !(authorizationMap instanceof WildcardPublishAuthorization wildcardMap)
                 || wildcardMap.isAuthorizedToWriteToPattern(destination, securityContext);
     }
 

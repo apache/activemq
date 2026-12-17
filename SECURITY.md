@@ -83,7 +83,7 @@ For example, a user whose only write grant is `app.alice.>` can publish to
 `app.alice.*` but not to `app.*.jobs`. Two grants that only together cover a
 pattern do not allow it.
 
-Other `AuthorizationMap` implementations keep their existing write rules, and
+Other `AuthorizationMap` implementations keep their existing wildcard write rules, and
 the broker does not enforce full-pattern coverage for them. Custom providers can
 implement `WildcardPublishAuthorization` to add that check to their write ACLs.
 The legacy `LDAPAuthorizationMap` does not need it, because it looks up the exact
@@ -91,6 +91,13 @@ name of the destination.
 
 The check applies to new messages. A queue with a wildcard in its name that was
 filled before the upgrade still delivers its messages to matching consumers.
+
+### Composite publishing authorization
+
+For all authorization maps, a composite write must pass the composite's write
+ACL check and the write check for each child as if it were addressed directly.
+Custom maps can still deny a composite as a whole, but allowing the composite
+does not override a denial on any child.
 
 ## ActiveMQ Security Improvement Project
 
