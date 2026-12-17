@@ -143,7 +143,7 @@ public class Queue extends BaseDestination implements Task, UsageListener, Index
     private int consumersBeforeDispatchStarts = 0;
     private CountDownLatch consumersBeforeStartsLatch;
     private final AtomicLong pendingWakeups = new AtomicLong();
-    private boolean allConsumersExclusiveByDefault = false;
+    private volatile boolean allConsumersExclusiveByDefault = false;
 
     private volatile boolean resetNeeded;
 
@@ -464,7 +464,7 @@ public class Queue extends BaseDestination implements Task, UsageListener, Index
                 }
 
                 addToConsumerList(sub);
-                if (sub.getConsumerInfo().isExclusive() || isAllConsumersExclusiveByDefault()) {
+                if (canBeExclusive(sub)) {
                     Subscription exclusiveConsumer = dispatchSelector.getExclusiveConsumer();
                     if (exclusiveConsumer == null) {
                         exclusiveConsumer = sub;
@@ -521,30 +521,8 @@ public class Queue extends BaseDestination implements Task, UsageListener, Index
             consumersLock.writeLock().lock();
             try {
                 removeFromConsumerList(sub);
-                if (sub.getConsumerInfo().isExclusive()) {
-                    Subscription exclusiveConsumer = dispatchSelector.getExclusiveConsumer();
-                    if (exclusiveConsumer == sub) {
-                        exclusiveConsumer = null;
-                        for (Subscription s : consumers) {
-                            if (s.getConsumerInfo().isExclusive()
-                                    && (exclusiveConsumer == null || s.getConsumerInfo().getPriority() > exclusiveConsumer
-                                            .getConsumerInfo().getPriority())) {
-                                exclusiveConsumer = s;
-
-                            }
-                        }
-                        dispatchSelector.setExclusiveConsumer(exclusiveConsumer);
-                    }
-                } else if (isAllConsumersExclusiveByDefault()) {
-                    Subscription exclusiveConsumer = null;
-                    for (Subscription s : consumers) {
-                        if (exclusiveConsumer == null
-                                || s.getConsumerInfo().getPriority() > exclusiveConsumer
-                                .getConsumerInfo().getPriority()) {
-                            exclusiveConsumer = s;
-                                }
-                    }
-                    dispatchSelector.setExclusiveConsumer(exclusiveConsumer);
+                if (dispatchSelector.isExclusiveConsumer(sub)) {
+                    selectExclusiveConsumer();
                 }
                 ConsumerId consumerId = sub.getConsumerInfo().getConsumerId();
                 getMessageGroupOwners().removeConsumer(consumerId);
@@ -1198,12 +1176,74 @@ public class Queue extends BaseDestination implements Task, UsageListener, Index
         this.consumersBeforeDispatchStarts = consumersBeforeDispatchStarts;
     }
 
+    /**
+     * Can change while the queue has consumers, the exclusive consumer is selected again then.
+     */
     public void setAllConsumersExclusiveByDefault(boolean allConsumersExclusiveByDefault) {
-        this.allConsumersExclusiveByDefault = allConsumersExclusiveByDefault;
+        final boolean dispatch;
+        // the same locks as for a new consumer, so no messages are dispatched meanwhile
+        pagedInPendingDispatchLock.writeLock().lock();
+        try {
+            consumersLock.writeLock().lock();
+            try {
+                if (this.allConsumersExclusiveByDefault == allConsumersExclusiveByDefault) {
+                    return;
+                }
+                this.allConsumersExclusiveByDefault = allConsumersExclusiveByDefault;
+                selectExclusiveConsumer();
+                dispatch = !consumers.isEmpty();
+            } finally {
+                consumersLock.writeLock().unlock();
+            }
+        } finally {
+            pagedInPendingDispatchLock.writeLock().unlock();
+        }
+        if (dispatch) {
+            // messages that waited for the exclusive consumer can go to the others now
+            wakeup();
+        }
+    }
+
+    /**
+     * A browser gets copies of the messages. As the exclusive consumer it would stop all others.
+     */
+    private boolean canBeExclusive(Subscription sub) {
+        return !sub.isBrowser() && (sub.getConsumerInfo().isExclusive() || isAllConsumersExclusiveByDefault());
+    }
+
+    /**
+     * Selects the exclusive consumer again, after it has left or the policy has changed. It stays the same if it can,
+     * unless another one has a higher priority. The caller holds the write lock of the consumers.
+     */
+    private void selectExclusiveConsumer() {
+        Subscription exclusiveConsumer = dispatchSelector.getExclusiveConsumer();
+        if (exclusiveConsumer != null && !(consumers.contains(exclusiveConsumer) && canBeExclusive(exclusiveConsumer))) {
+            exclusiveConsumer = null;
+        }
+        for (Subscription s : consumers) {
+            if (canBeExclusive(s) && (exclusiveConsumer == null
+                    || s.getConsumerInfo().getPriority() > exclusiveConsumer.getConsumerInfo().getPriority())) {
+                exclusiveConsumer = s;
+            }
+        }
+        dispatchSelector.setExclusiveConsumer(exclusiveConsumer);
     }
 
     public boolean isAllConsumersExclusiveByDefault() {
         return allConsumersExclusiveByDefault;
+    }
+
+    /**
+     * @return the id of the consumer that is selected as the exclusive one, null if there is none
+     */
+    public ConsumerId getExclusiveConsumerId() {
+        consumersLock.readLock().lock();
+        try {
+            Subscription exclusiveConsumer = dispatchSelector.getExclusiveConsumer();
+            return exclusiveConsumer != null ? exclusiveConsumer.getConsumerInfo().getConsumerId() : null;
+        } finally {
+            consumersLock.readLock().unlock();
+        }
     }
 
     public boolean isResetNeeded() {
