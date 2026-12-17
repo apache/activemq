@@ -546,37 +546,39 @@ public class PageFile {
                 throw new InterruptedIOException();
             }
 
-            if (freeList.isEmpty()) {
-                metaData.setFreePages(0);
-            } else {
-                storeFreeList();
-                metaData.setFreePages(freeList.size());
-            }
-
-            metaData.setLastTxId(nextTxid.get() - 1);
-            if (trackingFreeDuringRecovery.get() != null) {
-                // async recovery incomplete, will have to try again
-                metaData.setCleanShutdown(false);
-            } else {
-                metaData.setCleanShutdown(true);
-            }
-            storeMetaData();
-
-            if (readFile != null) {
-                readFile.close();
-                readFile = null;
-                writeFile.close();
-                writeFile = null;
-                if (enableRecoveryFile) {
-                    recoveryFile.close();
-                    recoveryFile = null;
+            try {
+                if (freeList.isEmpty()) {
+                    metaData.setFreePages(0);
+                } else {
+                    storeFreeList();
+                    metaData.setFreePages(freeList.size());
                 }
-                freeList.clear();
-                if (pageCache != null) {
-                    pageCache = null;
+
+                metaData.setLastTxId(nextTxid.get() - 1);
+                if (trackingFreeDuringRecovery.get() != null) {
+                    // async recovery incomplete, will have to try again
+                    metaData.setCleanShutdown(false);
+                } else {
+                    metaData.setCleanShutdown(true);
                 }
-                synchronized (writes) {
-                    writes.clear();
+                storeMetaData();
+            } finally {
+                if (readFile != null) {
+                    readFile.close();
+                    readFile = null;
+                    writeFile.close();
+                    writeFile = null;
+                    if (enableRecoveryFile) {
+                        recoveryFile.close();
+                        recoveryFile = null;
+                    }
+                    freeList.clear();
+                    if (pageCache != null) {
+                        pageCache = null;
+                    }
+                    synchronized (writes) {
+                        writes.clear();
+                    }
                 }
             }
         } else {
@@ -888,18 +890,18 @@ public class PageFile {
     }
 
     private void storeFreeList() throws IOException {
-        FileOutputStream os = new FileOutputStream(getFreeFile());
-        DataOutputStream dos = new DataOutputStream(os);
-        SequenceSet.Marshaller.INSTANCE.writePayload(freeList, dos);
-        dos.close();
+        try (FileOutputStream os = new FileOutputStream(getFreeFile());
+             DataOutputStream dos = new DataOutputStream(os)) {
+            SequenceSet.Marshaller.INSTANCE.writePayload(freeList, dos);
+        }
     }
 
     private void loadFreeList() throws IOException {
         freeList.clear();
-        FileInputStream is = new FileInputStream(getFreeFile());
-        DataInputStream dis = new DataInputStream(is);
-        freeList = SequenceSet.Marshaller.INSTANCE.readPayload(dis);
-        dis.close();
+        try (FileInputStream is = new FileInputStream(getFreeFile());
+             DataInputStream dis = new DataInputStream(is)) {
+            freeList = SequenceSet.Marshaller.INSTANCE.readPayload(dis);
+        }
     }
 
     ///////////////////////////////////////////////////////////////////

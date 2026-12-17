@@ -101,9 +101,14 @@ public class UDPTraceBrokerPlugin extends BrokerPluginSupport {
 
     protected DatagramSocket createSocket() throws IOException {
         DatagramSocket s = new DatagramSocket();
-        s.setSendBufferSize(maxTraceDatagramSize);
-        s.setBroadcast(broadcast);
-        return s;
+        try {
+            s.setSendBufferSize(maxTraceDatagramSize);
+            s.setBroadcast(broadcast);
+            return s;
+        } catch (IOException | RuntimeException e) {
+            s.close();
+            throw e;
+        }
     }
 
     public void stop() throws Exception {
