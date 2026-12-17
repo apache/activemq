@@ -521,7 +521,7 @@ public class ActiveMQConnectionFactory extends JNDIBaseStorable implements Conne
                         throw new IllegalArgumentException(msg);
                     }
 
-                    this.brokerURL = URISupport.createRemainingURI(this.brokerURL, map);
+                    this.brokerURL = URISupport.createRemainingURI(this.brokerURL, remainingOptions(map));
                 }
 
             } catch (URISyntaxException e) {
@@ -549,6 +549,24 @@ public class ActiveMQConnectionFactory extends JNDIBaseStorable implements Conne
             } catch (URISyntaxException e) {
             }
         }
+    }
+
+    /**
+     * The options that stay in the broker URL. In failover://(tcp://host)?option they are behind brackets, and the
+     * transport decodes them once, while the query of the URI that was parsed here is decoded twice.
+     */
+    private Map<String, String> remainingOptions(Map<String, String> parsed) throws URISyntaxException {
+        if (!URISupport.hasBrackets(this.brokerURL)) {
+            return parsed;
+        }
+        String options = URISupport.getOptions(this.brokerURL);
+        Map<String, String> remaining = URISupport.parseQuery(options != null ? options : "");
+        IntrospectionSupport.extractProperties(remaining, "jms.");
+        if (!remaining.keySet().equals(parsed.keySet())) {
+            // without the URL, which may hold a password
+            throw new IllegalArgumentException("A value in the options of the broker URL has an escaped separator that has to be escaped twice, such as %2526 for an ampersand");
+        }
+        return remaining;
     }
 
     public String getClientID() {

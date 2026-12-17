@@ -35,6 +35,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
@@ -51,6 +52,7 @@ import org.apache.activemq.util.IOExceptionSupport;
 import org.apache.activemq.util.IntrospectionSupport;
 import org.apache.activemq.util.StringArrayConverter;
 import org.apache.activemq.util.URISupport;
+import org.apache.activemq.util.URISupport.CompositeData;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -302,9 +304,13 @@ public final class SslParameterSupport {
      * written. The values of other options are not looked at.
      */
     public static void checkOptionNames(URI location, String... prefixes) {
+        if (!isWritten(location)) {
+            return;
+        }
+        Map<String, String> options = parameters(location);
         for (String option : List.of(NAMED_GROUPS, REQUIRE_POST_QUANTUM)) {
-            int written = count(option, location);
-            if (written > 0 && written != found(option, location, prefixes)) {
+            long found = Arrays.stream(prefixes).filter(prefix -> options.containsKey(prefix + option)).count();
+            if (count(option, written(location)) != found || count(option, read(location)) != found) {
                 // without the location, its options may hold a password
                 throw new IllegalArgumentException(option + " would be ignored in this place or form, write it once as "
                     + Arrays.stream(prefixes).map(prefix -> prefix + option).collect(Collectors.joining(" or ")));
@@ -312,37 +318,68 @@ public final class SslParameterSupport {
         }
     }
 
-    private static int found(String option, URI location, String... prefixes) {
+    private static Map<String, String> parameters(URI location) {
         try {
-            Map<String, String> options = URISupport.parseParameters(location);
-            return (int) Arrays.stream(prefixes).filter(prefix -> options.containsKey(prefix + option)).count();
+            return URISupport.parseParameters(location);
         } catch (URISyntaxException e) {
             throw new IllegalArgumentException("Invalid options: " + e.getReason());
         }
     }
 
+    private static int count(String option, List<String> names) {
+        return (int) names.stream().filter(name -> option.equalsIgnoreCase(withoutPrefix(name))).count();
+    }
+
     /**
-     * How many options of the location itself have this name, with any prefix and in any
-     * case. Those of an address inside a composite location do not count. URISupport
-     * separates options with &amp; only and skips all before the last question mark, so
-     * a semicolon or a second question mark in front of an option is a mistake.
+     * The names of the options as they are written in the location itself. Those of an
+     * address inside a composite location do not count. URISupport separates options with
+     * &amp; only and skips all before the last question mark, so a semicolon or a second
+     * question mark in front of an option is a mistake. An escaped separator is part of a
+     * value.
      */
-    private static int count(String option, URI location) {
+    private static List<String> written(URI location) {
+        // without brackets an option is decoded once more, by URI.getQuery
+        boolean decodedTwice = location != null && !URISupport.hasBrackets(location);
+        return Arrays.stream(optionsOf(location).split("[&;?]"))
+            .map(option -> decodedTwice ? decode(option.replace("+", "%2B")) : option).map(SslParameterSupport::name).toList();
+    }
+
+    /**
+     * The names of the options as URISupport reads them. Without brackets it decodes the
+     * options before it separates them. An escaped &amp; ends a value there, and the rest of
+     * the value is an option that nobody has written.
+     */
+    private static List<String> read(URI location) {
+        String options = optionsOf(location);
+        if (!options.isEmpty() && !URISupport.hasBrackets(location)) {
+            options = location.getQuery();
+        }
+        return Arrays.stream(options.substring(options.lastIndexOf('?') + 1).split("&")).map(SslParameterSupport::name).toList();
+    }
+
+    private static String optionsOf(URI location) {
         try {
-            String query = location != null ? URISupport.getOptions(location) : null;
-            return query == null ? 0 : (int) Arrays.stream(query.split("[&;?]")).map(SslParameterSupport::nameWithoutPrefix).filter(option::equalsIgnoreCase).count();
+            String options = location != null ? URISupport.getOptions(location) : null;
+            return options != null ? options : "";
         } catch (URISyntaxException e) {
             throw new IllegalArgumentException(e.getReason());
         }
     }
 
-    private static String nameWithoutPrefix(String parameter) {
-        String name = parameter.split("=", 2)[0];
+    private static String name(String option) {
+        return decode(option.split("=", 2)[0]);
+    }
+
+    private static String decode(String text) {
         try {
-            name = URLDecoder.decode(name, StandardCharsets.UTF_8);
+            return URLDecoder.decode(text, StandardCharsets.UTF_8);
         } catch (IllegalArgumentException e) {
-            LOG.trace("A percent sign in the name of an option is not an encoded character", e);
+            LOG.trace("A percent sign in an option is not an encoded character", e);
+            return text;
         }
+    }
+
+    private static String withoutPrefix(String name) {
         return name.substring(name.lastIndexOf('.') + 1).trim();
     }
 
@@ -352,11 +389,11 @@ public final class SslParameterSupport {
      * itself. One that is given twice would be there once, and it can be the wrong one.
      * The transport checks the rest.
      */
-    public static void checkRewritten(URI location) throws URISyntaxException {
-        Map<String, String> options = URISupport.parseParameters(location);
+    public static void checkRewritten(URI location) {
+        Map<String, String> options = parameters(location);
         for (String option : List.of(NAMED_GROUPS, REQUIRE_POST_QUANTUM)) {
-            List<String> names = options.keySet().stream().filter(name -> option.equalsIgnoreCase(nameWithoutPrefix(name))).toList();
-            if (names.size() != count(option, location)) {
+            List<String> names = options.keySet().stream().filter(name -> option.equalsIgnoreCase(withoutPrefix(name))).toList();
+            if (count(option, written(location)) != names.size() || count(option, read(location)) != names.size()) {
                 throw new IllegalArgumentException(option + " is given twice or would be ignored in this form");
             }
             names.forEach(name -> requireValue(name, options.get(name)));
@@ -364,17 +401,27 @@ public final class SslParameterSupport {
     }
 
     private static boolean isWritten(URI location) {
-        return count(NAMED_GROUPS, location) + count(REQUIRE_POST_QUANTUM, location) > 0;
+        return Stream.of(written(location), read(location)).anyMatch(names -> count(NAMED_GROUPS, names) + count(REQUIRE_POST_QUANTUM, names) > 0);
     }
 
     /**
-     * The options that every one of these addresses has with the same value, for an
-     * address that a broker adds to them later.
+     * The options that every one of these addresses has with the same value. A composite
+     * address has those of the addresses inside, and the ones that it adds to them.
      */
     public static Map<String, String> sharedOptions(URI... locations) throws URISyntaxException {
         Map<String, String> shared = null;
         for (URI location : locations) {
-            Map<String, String> options = new HashMap<>(URISupport.parseParameters(location));
+            Map<String, String> options;
+            if (URISupport.isCompositeURI(location) || location.isOpaque()) {
+                CompositeData composite = URISupport.parseComposite(location);
+                options = new HashMap<>(sharedOptions(composite.getComponents()));
+                for (String prefix : List.of("nested.", "discovered.")) {
+                    IntrospectionSupport.extractProperties(new HashMap<>(composite.getParameters()), prefix)
+                        .forEach((name, value) -> options.put(name, (String) value));
+                }
+            } else {
+                options = new HashMap<>(URISupport.parseParameters(location));
+            }
             options.keySet().retainAll(List.of(NAMED_GROUPS, REQUIRE_POST_QUANTUM));
             if (shared == null) {
                 shared = options;
@@ -383,6 +430,22 @@ public final class SslParameterSupport {
             }
         }
         return shared != null ? shared : Map.of();
+    }
+
+    /**
+     * Gives an address the options that the others share, when it comes from somebody
+     * else, such as a broker. One that has an option with another value gets it as well
+     * and is refused then.
+     */
+    public static URI withSharedOptions(URI location, Map<String, String> shared) throws URISyntaxException {
+        if (shared.isEmpty()) {
+            return location;
+        }
+        Map<String, String> missing = new HashMap<>(shared);
+        missing.entrySet().removeAll(sharedOptions(location).entrySet());
+        // a composite address hands the nested. options on to those inside
+        String prefix = URISupport.hasBrackets(location) ? "nested." : "";
+        return URISupport.addOptions(location, missing.entrySet().stream().collect(Collectors.toMap(option -> prefix + option.getKey(), Map.Entry::getValue)));
     }
 
     /**
