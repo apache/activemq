@@ -216,7 +216,8 @@ public class URISupport {
      * Adds options to a URI. The text that it has stays as it is, so that its own options keep their values. An option
      * that it has with the same value is not added again.
      * <p>
-     * Without brackets, as in failover:tcp://host?option, all options are for the address inside, also the new ones.
+     * Without brackets, as in failover:tcp://host1,tcp://host2, all options are for the addresses, so each of them gets
+     * the new ones.
      *
      * @param uri
      * 		The URI that gets the options.
@@ -230,54 +231,50 @@ public class URISupport {
         if (options.isEmpty()) {
             return uri;
         }
-        URI owner = uri;
-        while (owner.isOpaque() && !hasBrackets(owner)) {
-            String[] addresses = splitComponents(owner.getRawSchemeSpecificPart());
-            owner = new URI(addresses[addresses.length - 1].trim());
-        }
-        Map<String, String> added = new LinkedHashMap<>(options);
-        try {
-            added.entrySet().removeAll(parseParameters(owner).entrySet());
-        } catch (IllegalArgumentException e) {
-            // it has options that cannot be decoded, which is for the one to tell who uses the URI
-        }
-        if (added.isEmpty()) {
-            return uri;
-        }
-        StringBuilder text = new StringBuilder(uri.toString());
-        if (uri.getRawFragment() != null) {
-            text.setLength(text.length() - uri.getRawFragment().length() - 1);
-        }
-        String existing = getOptions(owner);
-        String separator = existing == null ? "?" : existing.isEmpty() ? "" : "&";
-        for (Map.Entry<String, String> option : added.entrySet()) {
-            text.append(separator).append(encode(option.getKey(), owner, uri));
-            if (option.getValue() != null) {
-                text.append('=').append(encode(option.getValue(), owner, uri));
+        StringBuilder text = new StringBuilder(uri.getScheme() != null ? uri.getScheme() + ":" : "");
+        if (isListWithoutBrackets(uri)) {
+            String addresses = stripPrefix(uri.getRawSchemeSpecificPart(), "//");
+            text.append(uri.isOpaque() ? "" : "//");
+            String separator = "";
+            for (String address : splitComponents(addresses)) {
+                text.append(separator).append(addOptions(new URI(address.trim()), options));
+                separator = ",";
             }
-            separator = "&";
+        } else {
+            text.append(uri.getRawSchemeSpecificPart());
+            String existing = getOptions(uri);
+            String separator = existing == null ? "?" : existing.isEmpty() ? "" : "&";
+            for (Map.Entry<String, String> option : missingOptions(uri, options).entrySet()) {
+                text.append(separator).append(encode(option.getKey(), uri));
+                if (option.getValue() != null) {
+                    text.append('=').append(encode(option.getValue(), uri));
+                }
+                separator = "&";
+            }
         }
         if (uri.getRawFragment() != null) {
             text.append('#').append(uri.getRawFragment());
         }
-        return new URI(text.toString());
+        return text.toString().equals(uri.toString()) ? uri : new URI(text.toString());
+    }
+
+    private static Map<String, String> missingOptions(URI uri, Map<String, String> options) throws URISyntaxException {
+        Map<String, String> missing = new LinkedHashMap<>(options);
+        try {
+            missing.entrySet().removeAll(parseParameters(uri).entrySet());
+        } catch (IllegalArgumentException e) {
+            // it has options that cannot be decoded, which is for the one to tell who uses the URI
+        }
+        return missing;
     }
 
     /**
-     * Encodes a name or value for the way the options of the owner are read: those behind brackets are decoded once, by
+     * Encodes a name or value for the way the options of the URI are read: those behind brackets are decoded once, by
      * parseQuery. The others are decoded twice, as {@link URI#getQuery()} does it before.
      */
-    private static String encode(String text, URI owner, URI uri) throws URISyntaxException {
-        if (hasBrackets(owner)) {
-            return URLEncoder.encode(text, StandardCharsets.UTF_8);
-        }
-        // only what parseQuery would take for something else
-        String encoded = text.replace("%", "%25").replace("&", "%26").replace("+", "%2B").replace("?", "%3F");
-        if (owner != uri) {
-            // and what separates the addresses of a composite URI without brackets
-            encoded = encoded.replace(",", "%2C").replace("(", "%28").replace(")", "%29");
-        }
-        return quote(encoded);
+    private static String encode(String text, URI uri) throws URISyntaxException {
+        String encoded = URLEncoder.encode(text, StandardCharsets.UTF_8);
+        return hasBrackets(uri) ? encoded : quote(encoded);
     }
 
     /**
@@ -286,6 +283,15 @@ public class URISupport {
      */
     public static boolean hasBrackets(URI uri) {
         return stripPrefix(uri.getRawSchemeSpecificPart().trim(), "//").trim().startsWith("(");
+    }
+
+    /**
+     * Whether the URI is a list of addresses without brackets, as in failover:tcp://host1,tcp://host2 or
+     * failover://tcp://host1,tcp://host2. It has no options of its own, they are for the address they follow.
+     */
+    public static boolean isListWithoutBrackets(URI uri) {
+        boolean startsWithAddress = uri.getRawAuthority() != null && uri.getRawAuthority().endsWith(":") && uri.getRawPath().startsWith("//");
+        return !hasBrackets(uri) && (uri.isOpaque() || startsWithAddress);
     }
 
     /**
