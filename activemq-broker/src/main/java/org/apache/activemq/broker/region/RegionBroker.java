@@ -504,8 +504,10 @@ public class RegionBroker extends EmptyBroker {
     public void send(ProducerBrokerExchange producerExchange, Message message) throws Exception {
         ActiveMQDestination destination = message.getDestination();
         message.setBrokerInTime(System.currentTimeMillis());
-        if (producerExchange.isMutable() || producerExchange.getRegion() == null
-            || (producerExchange.getRegionDestination() != null && producerExchange.getRegionDestination().isDisposed())) {
+        // The exchange keeps the region destination of the last message, it can be used again only for the same destination.
+        final Destination regionDestination = producerExchange.getRegionDestination();
+        if (producerExchange.isMutable() || regionDestination == null || regionDestination.isDisposed()
+            || !destination.equals(regionDestination.getActiveMQDestination())) {
             // ensure the destination is registered with the RegionBroker
             producerExchange.getConnectionContext().getBroker()
                 .addDestination(producerExchange.getConnectionContext(), destination, isAllowTempAutoCreationOnSend());
@@ -513,7 +515,8 @@ public class RegionBroker extends EmptyBroker {
             producerExchange.setRegionDestination(null);
         }
 
-        producerExchange.getRegion().send(producerExchange, message);
+        // not the region in the exchange, a message that is processed at the same time can change it
+        getRegion(destination).send(producerExchange, message);
 
         // clean up so these references aren't kept (possible leak) in the producer exchange
         // especially since temps are transitory
