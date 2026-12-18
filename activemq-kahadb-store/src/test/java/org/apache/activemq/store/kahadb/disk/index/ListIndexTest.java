@@ -30,6 +30,7 @@ import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 
 import org.apache.activemq.store.kahadb.ParallelTest;
 import org.apache.activemq.store.kahadb.disk.page.PageFile;
@@ -134,6 +135,52 @@ public class ListIndexTest extends IndexTestSupport {
         assertNull(value);
         assertTrue(listIndex.size() == 31);
         tx.commit();
+    }
+
+    @Test(timeout = 60000)
+    public void testUpdateAllWithNonTailSplitAndMissingKeys() throws Exception {
+        pf = new PageFile(getDirectory(), getClass().getName());
+        pf.setPageSize(128);
+        pf.setEnablePageCaching(false);
+        pf.load();
+        tx = pf.tx();
+        long head = tx.allocate().getPageId();
+        ListIndex<String, String> list = new ListIndex<>(pf, head);
+        list.setKeyMarshaller(StringMarshaller.INSTANCE);
+        list.setValueMarshaller(StringMarshaller.INSTANCE);
+        list.load(tx);
+        for (int i = 0; i < 12; i++) {
+            list.add(tx, key(i), "old-" + i);
+        }
+        tx.commit();
+
+        String suffix = "x".repeat(140);
+        list.updateAll(tx, Set.of(key(0), key(1), key(11), key(12)),
+                value -> value == null ? "new" : value + suffix);
+        list.add(tx, key(13), "tail");
+        tx.commit();
+        pf.unload();
+        pf.load();
+
+        tx = pf.tx();
+        list = new ListIndex<>(pf, head);
+        list.setKeyMarshaller(StringMarshaller.INSTANCE);
+        list.setValueMarshaller(StringMarshaller.INSTANCE);
+        list.load(tx);
+        Iterator<Map.Entry<String, String>> entries = list.iterator(tx);
+        for (int i = 0; i < 14; i++) {
+            assertTrue(entries.hasNext());
+            Map.Entry<String, String> entry = entries.next();
+            assertEquals(key(i), entry.getKey());
+            String expected = switch (i) {
+                case 0, 1, 11 -> "old-" + i + suffix;
+                case 12 -> "new";
+                case 13 -> "tail";
+                default -> "old-" + i;
+            };
+            assertEquals(expected, entry.getValue());
+        }
+        assertFalse(entries.hasNext());
     }
 
     @Test(timeout=60000)

@@ -22,6 +22,8 @@ import java.io.IOException;
 import java.util.Iterator;
 import java.util.Map.Entry;
 import java.util.NoSuchElementException;
+import java.util.Set;
+import java.util.function.UnaryOperator;
 
 import org.apache.activemq.store.kahadb.disk.page.Page;
 import org.apache.activemq.store.kahadb.disk.page.Transaction;
@@ -322,6 +324,20 @@ public final class ListNode<Key, Value> {
         return null;
     }
 
+    int updateValues(Transaction tx, Set<Key> keys, UnaryOperator<Value> update) throws IOException {
+        int updated = 0;
+        for (KeyValueEntry<Key, Value> entry = entries.getHead(); entry != null; entry = entry.getNext()) {
+            if (keys.contains(entry.getKey())) {
+                entry.setValue(update.apply(entry.getValue()));
+                updated++;
+            }
+        }
+        if (updated != 0) {
+            storeUpdate(tx);
+        }
+        return updated;
+    }
+
     public void storeUpdate(Transaction tx) throws IOException {
         store(tx, ADD_LAST);
     }
@@ -357,8 +373,10 @@ public final class ListNode<Key, Value> {
         } else {
             extension.setEntries(entries.getTail().getPrevious().splitAfter());
             extension.setNext(this.getNext());
+            // extension.store() sets the tail only when the new page has no successor.
+            // Calling setTailPageId() here was a pre-existing bug: after a split in the
+            // middle, the next append could land before existing entries.
             extension.store(tx, isAddFirst);
-            getContainingList().setTailPageId(extension.getPageId());
             this.setNext(extension.getPageId());
         }
         store(tx, true);
