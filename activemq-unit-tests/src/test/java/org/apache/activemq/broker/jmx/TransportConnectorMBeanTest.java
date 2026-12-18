@@ -23,17 +23,24 @@ import static org.junit.Assert.assertNotNull;
 
 import java.lang.management.ManagementFactory;
 import java.net.Socket;
+import java.net.URI;
+import java.security.cert.Certificate;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import javax.management.JMX;
 import javax.management.ObjectName;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocket;
 
 import org.apache.activemq.ActiveMQConnection;
 import org.apache.activemq.ActiveMQConnectionFactory;
 import org.apache.activemq.broker.BrokerService;
+import org.apache.activemq.broker.SslBrokerService;
+import org.apache.activemq.broker.SslContext;
 import org.apache.activemq.network.NetworkConnector;
+import org.apache.activemq.transport.tcp.SslBrokerServiceTest;
 import org.apache.activemq.util.JMXSupport;
 import org.apache.activemq.util.Wait;
 import org.junit.After;
@@ -76,6 +83,41 @@ public class TransportConnectorMBeanTest {
         assertFalse(connectorViewMBean.isStarted());
         connectorViewMBean.start();
         assertTrue(connectorViewMBean.isStarted());
+    }
+
+    @Test(timeout = 30000)
+    public void testSslConnectorRestartKeepsExplicitCredentials() throws Exception {
+        SslBrokerService sslBroker = new SslBrokerService();
+        broker = sslBroker;
+        broker.setBrokerName("ssl-connector-restart");
+        broker.setPersistent(false);
+        broker.getManagementContext().setCreateConnector(false);
+        // The broker context has no server certificate. Only the connector has a key manager.
+        broker.setSslContext(new SslContext());
+        String name = "explicit-ssl";
+        sslBroker.addSslConnector("ssl://127.0.0.1:0", SslBrokerServiceTest.getKeyManager(),
+                SslBrokerServiceTest.getTrustManager(), null).setName(name);
+        broker.start();
+        broker.waitUntilStarted();
+
+        SSLContext clientContext = SSLContext.getInstance("TLS");
+        clientContext.init(null, SslBrokerServiceTest.getTrustManager(), null);
+        Certificate expected = peerCertificate(clientContext, broker.getConnectorByName(name).getConnectUri());
+        ConnectorViewMBean view = JMX.newMBeanProxy(broker.getManagementContext().getMBeanServer(),
+                BrokerMBeanSupport.createConnectorName(broker.getBrokerObjectName(), "clientConnectors", name),
+                ConnectorViewMBean.class);
+        view.stop();
+        view.start();
+
+        assertEquals(expected, peerCertificate(clientContext, broker.getConnectorByName(name).getConnectUri()));
+    }
+
+    private Certificate peerCertificate(SSLContext context, URI uri) throws Exception {
+        try (SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket(uri.getHost(), uri.getPort())) {
+            socket.setSoTimeout(5000);
+            socket.startHandshake();
+            return socket.getSession().getPeerCertificates()[0];
+        }
     }
 
     private void doVerifyClientIdNetwork(boolean duplex) throws Exception {

@@ -59,6 +59,7 @@ public class TransportConnector implements Connector, BrokerServiceAware {
     protected TransportStatusDetector statusDector;
     private BrokerService brokerService;
     private TransportServer server;
+    private TransportServerBinder serverBinder;
     private URI uri;
     private BrokerInfo brokerInfo = new BrokerInfo();
     private TaskRunnerFactory taskRunnerFactory;
@@ -113,6 +114,7 @@ public class TransportConnector implements Connector, BrokerServiceAware {
      */
     public ManagedTransportConnector asManagedConnector(ManagementContext context, ObjectName connectorName) throws IOException, URISyntaxException {
         ManagedTransportConnector rc = new ManagedTransportConnector(context, connectorName, getServer());
+        ((TransportConnector) rc).serverBinder = serverBinder;
         rc.setBrokerInfo(getBrokerInfo());
         rc.setDisableAsyncDispatch(isDisableAsyncDispatch());
         rc.setDiscoveryAgent(getDiscoveryAgent());
@@ -155,6 +157,15 @@ public class TransportConnector implements Connector, BrokerServiceAware {
 
     public void setServer(TransportServer server) {
         this.server = server;
+    }
+
+    @FunctionalInterface
+    interface TransportServerBinder {
+        TransportServer bind(URI uri) throws IOException;
+    }
+
+    void setServerBinder(TransportServerBinder serverBinder) {
+        this.serverBinder = serverBinder;
     }
 
     @Override
@@ -337,7 +348,7 @@ public class TransportConnector implements Connector, BrokerServiceAware {
             throw new IllegalArgumentException(
                     "You must specify the brokerService property. Maybe this connector should be added to a broker?");
         }
-        return TransportFactorySupport.bind(brokerService, uri);
+        return serverBinder != null ? serverBinder.bind(uri) : TransportFactorySupport.bind(brokerService, uri);
     }
 
     public DiscoveryAgent getDiscoveryAgent() throws IOException {
