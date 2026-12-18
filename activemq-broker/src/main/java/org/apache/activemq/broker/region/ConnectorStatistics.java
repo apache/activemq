@@ -36,6 +36,7 @@ public class ConnectorStatistics extends StatsImpl {
     protected PollCountStatisticImpl messagesCached;
     protected CountStatisticImpl openTransactionLimitExceeded;
     protected CountStatisticImpl sslHandshakeFailures;
+    protected CountStatisticImpl invalidTransactionIds;
 
     public ConnectorStatistics() {
 
@@ -47,8 +48,11 @@ public class ConnectorStatistics extends StatsImpl {
         openTransactionLimitExceeded = new CountStatisticImpl("openTransactionLimitExceeded",
                 "The number of transaction begins on the connector refused because an open transaction limit was reached");
         sslHandshakeFailures = new CountStatisticImpl("sslHandshakeFailures", "The number of TLS handshakes on the connector that failed");
+        invalidTransactionIds = new CountStatisticImpl("invalidTransactionIds",
+                "The number of commands on the connector refused because the transaction id did not belong to the client");
 
-        addStatistics(Set.of(enqueues, dequeues, consumers, messages, messagesCached, openTransactionLimitExceeded, sslHandshakeFailures));
+        addStatistics(Set.of(enqueues, dequeues, consumers, messages, messagesCached, openTransactionLimitExceeded,
+                sslHandshakeFailures, invalidTransactionIds));
     }
 
     public CountStatisticImpl getOpenTransactionLimitExceeded() {
@@ -57,6 +61,10 @@ public class ConnectorStatistics extends StatsImpl {
 
     public CountStatisticImpl getSslHandshakeFailures() {
         return sslHandshakeFailures;
+    }
+
+    public CountStatisticImpl getInvalidTransactionIds() {
+        return invalidTransactionIds;
     }
 
     public CountStatisticImpl getEnqueues() {
@@ -85,6 +93,7 @@ public class ConnectorStatistics extends StatsImpl {
         dequeues.reset();
         openTransactionLimitExceeded.reset();
         sslHandshakeFailures.reset();
+        invalidTransactionIds.reset();
     }
 
     public void setEnabled(boolean enabled) {
@@ -96,6 +105,7 @@ public class ConnectorStatistics extends StatsImpl {
         messagesCached.setEnabled(enabled);
         openTransactionLimitExceeded.setEnabled(enabled);
         sslHandshakeFailures.setEnabled(enabled);
+        invalidTransactionIds.setEnabled(enabled);
     }
 
     public void setParent(ConnectorStatistics parent) {
@@ -107,6 +117,7 @@ public class ConnectorStatistics extends StatsImpl {
             messages.setParent(parent.messages);
             openTransactionLimitExceeded.setParent(parent.openTransactionLimitExceeded);
             sslHandshakeFailures.setParent(parent.sslHandshakeFailures);
+            invalidTransactionIds.setParent(parent.invalidTransactionIds);
         } else {
             enqueues.setParent(null);
             dequeues.setParent(null);
@@ -115,6 +126,7 @@ public class ConnectorStatistics extends StatsImpl {
             messages.setParent(null);
             openTransactionLimitExceeded.setParent(null);
             sslHandshakeFailures.setParent(null);
+            invalidTransactionIds.setParent(null);
         }
     }
 

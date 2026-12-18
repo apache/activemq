@@ -21,7 +21,10 @@ import java.security.cert.X509Certificate;
 import java.util.Queue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
+import org.apache.activemq.command.KeepAliveInfo;
+import org.apache.activemq.command.ShutdownInfo;
 import org.apache.activemq.transport.TransportSupport;
 import org.apache.activemq.util.ServiceStopper;
 import org.apache.activemq.wireformat.WireFormat;
@@ -36,6 +39,8 @@ public class BlockingQueueTransport extends TransportSupport {
     public static final long MAX_TIMEOUT = 30000L;
 
     private BlockingQueue<Object> queue;
+    // Fair, so that the commands are handled in the order in which the requests came.
+    private final ReentrantLock commandLock = new ReentrantLock(true);
 
     public BlockingQueueTransport(BlockingQueue<Object> channel) {
         this.queue = channel;
@@ -43,6 +48,29 @@ public class BlockingQueueTransport extends TransportSupport {
 
     public BlockingQueue<Object> getQueue() {
         return queue;
+    }
+
+    /**
+     * Each request has a thread, but the commands of a connection share its state in the broker,
+     * so they are handled one after the other, as on the other transports. A command can take
+     * long, for example a send that waits for space. The client must be able to end the
+     * connection meanwhile, and to show that it is still there.
+     */
+    @Override
+    public void doConsume(Object command) {
+        if (command instanceof ShutdownInfo || command instanceof KeepAliveInfo) {
+            super.doConsume(command);
+            return;
+        }
+        commandLock.lock();
+        try {
+            // The connection can have ended while the command waited.
+            if (!isStopped()) {
+                super.doConsume(command);
+            }
+        } finally {
+            commandLock.unlock();
+        }
     }
 
     @Override

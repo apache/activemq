@@ -45,5 +45,13 @@ public interface TransactionStore extends Service {
 
     void rollback(TransactionId txid) throws IOException;
 
+    /**
+     * @return true if the store uses such an id for transactions of its own, so that the broker
+     *         must not accept it from a client
+     */
+    default boolean isReservedTransactionId(TransactionId txid) {
+        return false;
+    }
+
     void recover(TransactionRecoveryListener listener) throws IOException;
 }
