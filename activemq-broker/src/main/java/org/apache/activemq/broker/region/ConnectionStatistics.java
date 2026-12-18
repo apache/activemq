@@ -31,6 +31,7 @@ public class ConnectionStatistics extends StatsImpl {
     private CountStatisticImpl enqueues;
     private CountStatisticImpl dequeues;
     private CountStatisticImpl openTransactionLimitExceeded;
+    private CountStatisticImpl invalidTransactionIds;
 
     public ConnectionStatistics() {
 
@@ -38,8 +39,10 @@ public class ConnectionStatistics extends StatsImpl {
         dequeues = new CountStatisticImpl("dequeues", "The number of messages that have been dispatched from the connection");
         openTransactionLimitExceeded = new CountStatisticImpl("openTransactionLimitExceeded",
                 "The number of transaction begins on the connection refused because an open transaction limit was reached");
+        invalidTransactionIds = new CountStatisticImpl("invalidTransactionIds",
+                "The number of commands on the connection refused because the transaction id did not belong to the client");
 
-        addStatistics(Set.of(enqueues, dequeues, openTransactionLimitExceeded));
+        addStatistics(Set.of(enqueues, dequeues, openTransactionLimitExceeded, invalidTransactionIds));
     }
 
     public CountStatisticImpl getEnqueues() {
@@ -54,11 +57,16 @@ public class ConnectionStatistics extends StatsImpl {
         return openTransactionLimitExceeded;
     }
 
+    public CountStatisticImpl getInvalidTransactionIds() {
+        return invalidTransactionIds;
+    }
+
     public void reset() {
         super.reset();
         enqueues.reset();
         dequeues.reset();
         openTransactionLimitExceeded.reset();
+        invalidTransactionIds.reset();
     }
 
     public void setEnabled(boolean enabled) {
@@ -66,6 +74,7 @@ public class ConnectionStatistics extends StatsImpl {
         enqueues.setEnabled(enabled);
         dequeues.setEnabled(enabled);
         openTransactionLimitExceeded.setEnabled(enabled);
+        invalidTransactionIds.setEnabled(enabled);
     }
 
     public void setParent(ConnectorStatistics parent) {
@@ -73,10 +82,12 @@ public class ConnectionStatistics extends StatsImpl {
             enqueues.setParent(parent.getEnqueues());
             dequeues.setParent(parent.getDequeues());
             openTransactionLimitExceeded.setParent(parent.getOpenTransactionLimitExceeded());
+            invalidTransactionIds.setParent(parent.getInvalidTransactionIds());
         } else {
             enqueues.setParent(null);
             dequeues.setParent(null);
             openTransactionLimitExceeded.setParent(null);
+            invalidTransactionIds.setParent(null);
         }
     }
 
