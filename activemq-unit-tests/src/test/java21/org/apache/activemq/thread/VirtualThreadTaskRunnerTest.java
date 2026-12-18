@@ -355,6 +355,42 @@ public class VirtualThreadTaskRunnerTest {
     }
 
     @Test(timeout = 30000)
+    public void testInterruptWhileParkedDoesNotEndRunner() throws Exception {
+        var appender = CapturingAppender.attach();
+        try {
+            var taskThread = new AtomicReference<Thread>();
+            var completed = new AtomicInteger();
+            var runner = factory.createTaskRunner(() -> {
+                taskThread.set(Thread.currentThread());
+                completed.incrementAndGet();
+                return false;
+            }, "interrupted-while-parked");
+            try {
+                within(5000, () -> taskThread.get() != null && taskThread.get().getState() == Thread.State.WAITING,
+                        "task to park");
+                var worker = taskThread.get();
+                var before = completed.get();
+                // nothing is shutting down, the interrupt comes from outside the runner
+                worker.interrupt();
+                // wait until the parked thread has taken the interrupt, so the wakeup
+                // below cannot hide it
+                within(5000, () -> !worker.isAlive()
+                        || (!worker.isInterrupted() && worker.getState() == Thread.State.WAITING),
+                        "interrupt to be handled");
+                runner.wakeup();
+                within(5000, () -> completed.get() > before, "wakeup after the interrupt");
+                assertTrue("the interrupt ended the runner thread", worker.isAlive());
+                assertTrue("interrupt must not log an error: " + appender.messages,
+                        appender.messages.isEmpty());
+            } finally {
+                runner.shutdown(1000);
+            }
+        } finally {
+            appender.detach();
+        }
+    }
+
+    @Test(timeout = 30000)
     public void testThreadReleasedAfterShutdown() throws Exception {
         var taskThread = new AtomicReference<Thread>();
         var runner = factory.createTaskRunner(() -> {

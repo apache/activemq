@@ -67,4 +67,38 @@ public class JmsSessionCloseTest {
             }
         }
     }
+
+    /**
+     * Connection.start() works on a snapshot of its sessions, so it can reach a
+     * session that another thread has closed in the meantime. The closed session
+     * has to stay stopped, and a later wakeup must not give it a dispatch thread.
+     */
+    @Test(timeout = 30000)
+    public void testStartAfterCloseCreatesNoRunner() throws Exception {
+        var factory = new ActiveMQConnectionFactory("vm://closed-session-start?broker.persistent=false&broker.useJmx=false");
+        factory.setAlwaysSessionAsync(true);
+        factory.setUseDedicatedTaskRunner(true);
+        var queue = new ActiveMQQueue("CLOSED.SESSION.START");
+
+        try (var connection = factory.createConnection()) {
+            var session = (ActiveMQSession) connection.createSession();
+            session.createConsumer(queue).setMessageListener(message -> {
+            });
+            connection.start();
+            // the dedicated runner names its thread after the session
+            var dispatchThreadName = "ActiveMQ Session: " + session.getSessionId();
+            session.close();
+            assertFalse("Dispatch thread exists after close", threadExists(dispatchThreadName));
+
+            // what Connection.start() calls for each session in its snapshot
+            session.start();
+            assertFalse("Closed session was started again", session.executor.isRunning());
+            session.executor.wakeup();
+            assertFalse("Closed session got a dispatch thread", threadExists(dispatchThreadName));
+        }
+    }
+
+    private static boolean threadExists(String name) {
+        return Thread.getAllStackTraces().keySet().stream().anyMatch(thread -> name.equals(thread.getName()));
+    }
 }

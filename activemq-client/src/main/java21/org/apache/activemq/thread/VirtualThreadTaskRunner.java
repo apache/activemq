@@ -141,11 +141,11 @@ class VirtualThreadTaskRunner implements TaskRunner {
                     failing = true;
                     more = true;
                 }
-                // A listener can restore its interrupt flag before returning. If we carry
-                // it into await(), the only worker exits and future wakeups are lost.
+                // A listener can restore its interrupt flag before returning. Clear it so
+                // it is not left set for the next iterate() call.
                 // Preserve an interrupt when the executor is shutting down so shutdownNow()
                 // can still terminate a worker that was interrupted during iterate().
-                if (Thread.interrupted() && executor instanceof ExecutorService service && service.isShutdown()) {
+                if (Thread.interrupted() && isExecutorShutdown()) {
                     Thread.currentThread().interrupt();
                     break;
                 }
@@ -160,7 +160,17 @@ class VirtualThreadTaskRunner implements TaskRunner {
                 lock.lock();
                 try {
                     while (!pending.get() && !shutdown) {
-                        wakeupCondition.await();
+                        try {
+                            wakeupCondition.await();
+                        } catch (InterruptedException e) {
+                            // An interrupt can also reach this thread while it is idle, for
+                            // example from a timeout guard that fires after the listener has
+                            // returned. Ending the loop here would leave later wakeups with no
+                            // worker, so only an executor that is shutting down ends it.
+                            if (isExecutorShutdown()) {
+                                throw e;
+                            }
+                        }
                     }
                 } finally {
                     lock.unlock();
@@ -177,5 +187,9 @@ class VirtualThreadTaskRunner implements TaskRunner {
                 lock.unlock();
             }
         }
+    }
+
+    private boolean isExecutorShutdown() {
+        return executor instanceof ExecutorService service && service.isShutdown();
     }
 }
