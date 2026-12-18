@@ -29,6 +29,7 @@ import org.apache.activemq.command.TransactionId;
 import org.apache.activemq.command.XATransactionId;
 import org.apache.activemq.store.TransactionStore;
 import org.apache.activemq.util.HexSupport;
+import org.apache.activemq.util.XASupport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -71,8 +72,9 @@ public class XATransaction extends Transaction {
 
         switch (getState()) {
         case START_STATE:
-            // 1 phase commit, no work done.
+            // No work accepted, but an asynchronous operation may have failed.
             checkForPreparedState(onePhase);
+            doPrePrepare();
             setStateFinished();
             break;
         case IN_USE_STATE:
@@ -137,6 +139,10 @@ public class XATransaction extends Transaction {
         try {
             prePrepare();
         } catch (XAException e) {
+            if (XASupport.isRollbackCode(e.errorCode)) {
+                // The transaction manager does not send rollback after an XA_RB* result.
+                rollbackAfterFailedPrepare(e);
+            }
             throw e;
         } catch (Throwable e) {
             LOG.warn("PRE-PREPARE FAILED: ", e);
@@ -144,6 +150,15 @@ public class XATransaction extends Transaction {
             XAException xae = newXAException("PRE-PREPARE FAILED: Transaction rolled back", XAException.XA_RBOTHER);
             xae.initCause(e);
             throw xae;
+        }
+    }
+
+    private void rollbackAfterFailedPrepare(XAException prepareFailure) {
+        try {
+            rollback();
+        } catch (Throwable rollbackFailure) {
+            LOG.warn("Rollback of XA transaction {} after its prepare failed did not complete", xid, rollbackFailure);
+            prepareFailure.addSuppressed(rollbackFailure);
         }
     }
 
@@ -203,7 +218,8 @@ public class XATransaction extends Transaction {
 
         switch (getState()) {
         case START_STATE:
-            // No work done.. no commit/rollback needed.
+            // Vote read-only only if no asynchronous operation failed.
+            doPrePrepare();
             setStateFinished();
             return XAResource.XA_RDONLY;
         case IN_USE_STATE:
