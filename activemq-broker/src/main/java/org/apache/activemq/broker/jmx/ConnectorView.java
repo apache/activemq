@@ -91,6 +91,11 @@ public class ConnectorView implements ConnectorViewMBean {
         return connector.getStatistics().getOpenTransactionLimitExceeded().getCount();
     }
 
+    @Override
+    public long getInvalidTransactionIdCount() {
+        return connector.getStatistics().getInvalidTransactionIds().getCount();
+    }
+
     /**
      * Returns the number of current connections
      */

@@ -20,6 +20,8 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.net.Socket;
 import java.net.SocketException;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -34,6 +36,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import javax.transaction.xa.XAException;
 import javax.transaction.xa.XAResource;
@@ -61,6 +65,7 @@ import org.apache.activemq.command.ExceptionResponse;
 import org.apache.activemq.command.FlushCommand;
 import org.apache.activemq.command.IntegerResponse;
 import org.apache.activemq.command.KeepAliveInfo;
+import org.apache.activemq.command.LocalTransactionId;
 import org.apache.activemq.command.Message;
 import org.apache.activemq.command.MessageAck;
 import org.apache.activemq.command.MessageDispatch;
@@ -78,6 +83,7 @@ import org.apache.activemq.command.ShutdownInfo;
 import org.apache.activemq.command.TransactionId;
 import org.apache.activemq.command.TransactionInfo;
 import org.apache.activemq.command.WireFormatInfo;
+import org.apache.activemq.command.XATransactionId;
 import org.apache.activemq.network.DemandForwardingBridge;
 import org.apache.activemq.network.MBeanNetworkListener;
 import org.apache.activemq.network.NetworkBridgeConfiguration;
@@ -109,12 +115,20 @@ import org.apache.activemq.util.XASupport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.slf4j.event.Level;
 
 
 public class TransportConnection implements Connection, Task, CommandVisitor {
     private static final Logger LOG = LoggerFactory.getLogger(TransportConnection.class);
     private static final Logger TRANSPORTLOG = LoggerFactory.getLogger(TransportConnection.class.getName() + ".Transport");
     private static final Logger SERVICELOG = LoggerFactory.getLogger(TransportConnection.class.getName() + ".Service");
+    private static final String INVALID_CONNECTION_ID = "Invalid connection id.";
+    private static final String INVALID_TRANSACTION_ID = "Invalid transaction id.";
+    // Control characters and the Unicode line and paragraph separators.
+    private static final Pattern LOG_CONTROL_CHARACTERS = Pattern.compile("[\\p{Cc}\\p{Zl}\\p{Zp}]");
+    // A whole pair is one character for the pattern, so this matches only a half without the other.
+    private static final Pattern HALF_SURROGATE_PAIR = Pattern.compile("\\p{Cs}");
+    private static final int MAX_LOGGED_CLIENT_TEXT = 128;
     // Keeps track of the broker and connector that created this connection.
     protected final Broker broker;
     protected final BrokerService brokerService;
@@ -140,6 +154,8 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
     // Set once a begin on this connection is refused by an open transaction limit;
     // until then commands skip the refused transaction lookup.
     private volatile boolean beginRefused;
+    private final AtomicBoolean invalidTransactionIdWarned = new AtomicBoolean();
+    private final AtomicBoolean invalidConnectionIdWarned = new AtomicBoolean();
     private final ConnectionStatistics statistics = new ConnectionStatistics();
     private boolean manageable;
     private boolean slow;
@@ -318,9 +334,9 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
         } else if (!stopping.get() && !inServiceException) {
             inServiceException = true;
             try {
-                if (BrokerService.isOpenTransactionLimitExceeded(e)) {
-                    // Counted by the broker; a client can repeat a refused begin at will,
-                    // so do not warn on every attempt.
+                if (BrokerService.isOpenTransactionLimitExceeded(e) || isInvalidTransactionId(e) || isInvalidConnectionId(e)) {
+                    // Counted or already warned of by the broker; a client can repeat a refused
+                    // command at will, so do not warn on every attempt.
                     SERVICELOG.debug("Async error occurred: {}", e.getMessage());
                 } else if (SERVICELOG.isDebugEnabled()) {
                     SERVICELOG.debug("Async error occurred: {}", e.getMessage(), e);
@@ -403,7 +419,9 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
     }
 
     private void forceRollbackOnlyOnFailedAsyncTransactionOp(Throwable e, Command command) {
-        if (brokerService.isRollbackOnlyOnAsyncException() && !(e instanceof IOException) && isInTransaction(command)) {
+        // A refused id does not name a transaction of the client, so there is none to mark.
+        if (brokerService.isRollbackOnlyOnAsyncException() && !(e instanceof IOException) && !isInvalidTransactionId(e)
+                && isInTransaction(command)) {
             Transaction transaction = getActiveTransaction(command);
             if (transaction != null && !transaction.isRollbackOnly()) {
                 LOG.debug("on async exception, force rollback of transaction for: {}", command, e);
@@ -477,6 +495,84 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
         return null;
     }
 
+    /**
+     * The stores know the unfinished work of a transaction only by its id, for all connections,
+     * so each connection has ids of its own: a local id has the connection id of the command and a
+     * number that is not reserved for the broker. An XA id can be any that the store does not use
+     * itself for local transactions. A command for a connection that is not registered on this
+     * transport fails, here or when its connection, producer or consumer is looked up. Every
+     * command of a client with a transaction id comes through here. This is not checked in the
+     * TransactionBroker, where the broker and plugins begin their own transactions (see
+     * ConnectionContext.nextInternalTransactionId).
+     */
+    private void checkTransactionId(String connectionId, TransactionId transactionId) throws XAException {
+        if (transactionId instanceof LocalTransactionId
+                ? isOwnTransactionId(connectionId, (LocalTransactionId) transactionId) : !isReservedXaId(transactionId)) {
+            return;
+        }
+        TransportConnectionState cs = lookupConnectionState(connectionId);
+        if (cs == null) {
+            // The lookup throws this itself, unless the transport has more than one connection.
+            throw new IllegalStateException("Cannot lookup a connection that had not been registered: " + connectionId);
+        }
+        ConnectionInfo connectionInfo = cs.getInfo();
+        statistics.getInvalidTransactionIds().increment();
+        logInvalidTransactionId(connectionInfo, transactionId);
+        // The same error for every such id. The log has the details.
+        if (transactionId.isXATransaction()) {
+            throw Transaction.newXAException(INVALID_TRANSACTION_ID, XAException.XAER_INVAL);
+        }
+        throw new IllegalArgumentException(INVALID_TRANSACTION_ID);
+    }
+
+    private static boolean isOwnTransactionId(String connectionId, LocalTransactionId txid) {
+        return txid.getConnectionId() != null && connectionId.equals(txid.getConnectionId().getValue())
+                && !ConnectionContext.isInternalTransactionId(txid);
+    }
+
+    /** A store can keep local transactions under XA ids, MultiKahaDB does. */
+    private boolean isReservedXaId(TransactionId transactionId) {
+        TransactionBroker transactionBroker = brokerService.getTransactionBroker();
+        return transactionId != null && transactionBroker != null && transactionBroker.isReservedTransactionId(transactionId);
+    }
+
+    private static boolean isInvalidTransactionId(Throwable e) {
+        return (e instanceof IllegalArgumentException || e instanceof XAException)
+                && e.getMessage() != null && e.getMessage().startsWith(INVALID_TRANSACTION_ID);
+    }
+
+    /**
+     * Logs the details that are not in the response. Only the first refusal on a connection is a
+     * warning, because a client can repeat the command.
+     */
+    private void logInvalidTransactionId(ConnectionInfo connectionInfo, TransactionId transactionId) {
+        Level level = invalidTransactionIdWarned.compareAndSet(false, true) ? Level.WARN : Level.DEBUG;
+        if (SERVICELOG.isEnabledForLevel(level)) {
+            SERVICELOG.atLevel(level).log("Refused transaction {}: the id does not belong to the client."
+                            + " Connection: {}, client id: {}, user: {}, address: {}."
+                            + " Further refusals on this connection are logged at debug level.",
+                    forLog(transactionId), forLog(connectionInfo.getConnectionId()),
+                    forLog(connectionInfo.getClientId()), forLog(connectionInfo.getUserName()), getRemoteAddress());
+        }
+    }
+
+    /** Client supplied text, cut to a limit, with control characters replaced and half surrogate pairs spelled out. */
+    private static String forLog(Object clientText) {
+        String text;
+        try {
+            text = String.valueOf(clientText);
+        } catch (RuntimeException e) {
+            text = "incomplete"; // an XA id without its parts
+        }
+        if (text.length() > MAX_LOGGED_CLIENT_TEXT) {
+            text = text.substring(0, MAX_LOGGED_CLIENT_TEXT) + "...";
+        }
+        text = LOG_CONTROL_CHARACTERS.matcher(text).replaceAll("_");
+        // Half of a surrogate pair would be written as a '?', and the text would read as another one.
+        return HALF_SURROGATE_PAIR.matcher(text).replaceAll(
+                half -> Matcher.quoteReplacement(String.format("\\u%04X", (int) half.group().charAt(0))));
+    }
+
     @Override
     public Response processBeginTransaction(TransactionInfo info) throws Exception {
         TransportConnectionState cs = lookupConnectionState(info.getConnectionId());
@@ -487,6 +583,7 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
         if (cs == null) {
             throw new NullPointerException("Context is null");
         }
+        checkTransactionId(info.getConnectionId().getValue(), info.getTransactionId());
         // Only local transactions are limited per connection; XA transactions
         // count toward the broker-wide limit only.
         int limit = brokerService.getMaxOpenLocalTransactionsPerConnection();
@@ -592,6 +689,7 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
         if (cs == null) {
             throw new NullPointerException("Context is null");
         }
+        checkTransactionId(info.getConnectionId().getValue(), info.getTransactionId());
         TransactionState transactionState = cs.getTransactionState(info.getTransactionId());
         if (transactionState == null) {
             String reason = beginRefused ? cs.getRefusedTransaction(info.getTransactionId()) : null;
@@ -642,6 +740,7 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
         // shared context field, which the finally block below would then read.
         ConnectionContext connectionContext = cs.getContext();
         context = connectionContext;
+        checkTransactionId(info.getConnectionId().getValue(), info.getTransactionId());
         if (beginRefused) {
             // The client drops the transaction after a failed commit, so forget it.
             String reason = cs.removeRefusedTransaction(info.getTransactionId());
@@ -665,6 +764,7 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
     public Response processRollbackTransaction(TransactionInfo info) throws Exception {
         TransportConnectionState cs = lookupConnectionState(info.getConnectionId());
         context = cs.getContext();
+        checkTransactionId(info.getConnectionId().getValue(), info.getTransactionId());
         if (beginRefused && cs.removeRefusedTransaction(info.getTransactionId()) != null) {
             // The begin was refused, so there is nothing to roll back.
             return null;
@@ -678,6 +778,7 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
     public Response processForgetTransaction(TransactionInfo info) throws Exception {
         TransportConnectionState cs = lookupConnectionState(info.getConnectionId());
         context = cs.getContext();
+        checkTransactionId(info.getConnectionId().getValue(), info.getTransactionId());
         broker.forgetTransaction(context, info.getTransactionId());
         return null;
     }
@@ -687,12 +788,17 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
         TransportConnectionState cs = lookupConnectionState(info.getConnectionId());
         context = cs.getContext();
         TransactionId[] preparedTransactions = broker.getPreparedTransactions(context);
-        return new DataArrayResponse(preparedTransactions);
+        // The store completes its own transactions, or an operator does over JMX. The client cannot.
+        return new DataArrayResponse(Arrays.stream(preparedTransactions)
+                .filter(transactionId -> !isReservedXaId(transactionId)).toArray(XATransactionId[]::new));
     }
 
     @Override
     public Response processMessage(Message messageSend) throws Exception {
         ProducerId producerId = messageSend.getProducerId();
+        if (messageSend.getTransactionId() != null) {
+            checkTransactionId(producerId.getConnectionId(), messageSend.getTransactionId());
+        }
         if (beginRefused && messageSend.getTransactionId() != null) {
             rejectIfBeginRefused(lookupConnectionState(producerId), messageSend.getTransactionId());
         }
@@ -705,6 +811,9 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
 
     @Override
     public Response processMessageAck(MessageAck ack) throws Exception {
+        if (ack.getTransactionId() != null) {
+            checkTransactionId(ack.getConsumerId().getConnectionId(), ack.getTransactionId());
+        }
         if (beginRefused && ack.isInTransaction()) {
             rejectIfBeginRefused(lookupConnectionState(ack.getConsumerId()), ack.getTransactionId());
         }
@@ -914,8 +1023,35 @@ public class TransportConnection implements Connection, Task, CommandVisitor {
         return null;
     }
 
+    /**
+     * The stores write the connection id of a local transaction in UTF-8. Half of a surrogate pair
+     * has no UTF-8 form and is written as a '?', so the stores could not tell the transactions of two
+     * such connections apart. Every other id has a UTF-8 form of its own.
+     */
+    private void checkConnectionId(ConnectionInfo info) {
+        String connectionId = info.getConnectionId() != null ? info.getConnectionId().getValue() : null;
+        if (connectionId != null && StandardCharsets.UTF_8.newEncoder().canEncode(connectionId)) {
+            return;
+        }
+        // Only the first refusal is a warning, because a client can repeat the command.
+        Level level = invalidConnectionIdWarned.compareAndSet(false, true) ? Level.WARN : Level.DEBUG;
+        if (SERVICELOG.isEnabledForLevel(level)) {
+            SERVICELOG.atLevel(level).log("Refused connection {}: the connection id is missing or has no UTF-8 form."
+                            + " Client id: {}, user: {}, address: {}."
+                            + " Further refusals on this connection are logged at debug level.",
+                    forLog(connectionId), forLog(info.getClientId()), forLog(info.getUserName()), getRemoteAddress());
+        }
+        // Nothing is registered for the connection yet, so there is nothing to undo or to close.
+        throw new IllegalArgumentException(INVALID_CONNECTION_ID);
+    }
+
+    private static boolean isInvalidConnectionId(Throwable e) {
+        return e instanceof IllegalArgumentException && INVALID_CONNECTION_ID.equals(e.getMessage());
+    }
+
     @Override
     public Response processAddConnection(ConnectionInfo info) throws Exception {
+        checkConnectionId(info);
         // Older clients should have been defaulting this field to true.. but
         // they were not.
         if (wireFormatInfo != null && wireFormatInfo.getVersion() <= 2) {

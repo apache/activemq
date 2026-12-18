@@ -62,6 +62,13 @@ public interface ConnectorViewMBean extends Service {
     long getOpenTransactionLimitExceededCount();
 
     /**
+     * @return the number of commands on this connector's connections refused because
+     * the transaction id did not belong to the client
+     */
+    @MBeanInfo("The number of commands on this connector's connections refused because the transaction id did not belong to the client")
+    long getInvalidTransactionIdCount();
+
+    /**
      * Returns true if link stealing is enabled on this Connector
      *
      * @return true if link stealing is enabled.
