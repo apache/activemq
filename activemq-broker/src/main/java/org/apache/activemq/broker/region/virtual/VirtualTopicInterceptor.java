@@ -18,6 +18,7 @@ package org.apache.activemq.broker.region.virtual;
 
 import java.io.IOException;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
 import org.apache.activemq.broker.Broker;
@@ -28,7 +29,6 @@ import org.apache.activemq.broker.region.Destination;
 import org.apache.activemq.broker.region.Topic;
 import org.apache.activemq.command.ActiveMQDestination;
 import org.apache.activemq.command.ActiveMQQueue;
-import org.apache.activemq.command.ConnectionId;
 import org.apache.activemq.command.LocalTransactionId;
 import org.apache.activemq.command.Message;
 import org.apache.activemq.util.LRUCache;
@@ -75,13 +75,16 @@ public class VirtualTopicInterceptor extends BaseVirtualDestinationFilter {
     }
 
     @Override
-    protected void send(final ProducerBrokerExchange context, final Message message, ActiveMQDestination destination) throws Exception {
-        final Broker broker = context.getConnectionContext().getBroker();
+    protected void send(final ProducerBrokerExchange exchange, final Message message, ActiveMQDestination destination) throws Exception {
+        final Broker broker = exchange.getConnectionContext().getBroker();
         final Set<Destination> destinations = broker.getDestinations(destination);
         final int numDestinations = destinations.size();
 
-        final LocalTransactionId localBrokerTransactionToCoalesceJournalSync =
-                beginLocalTransaction(numDestinations, context.getConnectionContext(), message);
+        final Broker transactionBroker = transactedSend && numDestinations > 1 && message.isPersistent() && message.getTransactionId() == null
+                ? getTransactionBroker(exchange.getConnectionContext()) : null;
+        final ProducerBrokerExchange context = transactionBroker != null ? createFanOutExchange(exchange) : exchange;
+        final LocalTransactionId localBrokerTransactionToCoalesceJournalSync = transactionBroker != null
+                ? beginLocalTransaction(transactionBroker, context.getConnectionContext(), message) : null;
         try {
             if (concurrentSend && numDestinations > 1) {
 
@@ -132,7 +135,11 @@ public class VirtualTopicInterceptor extends BaseVirtualDestinationFilter {
                 }
             }
         } finally {
-            commit(localBrokerTransactionToCoalesceJournalSync, context.getConnectionContext(), message);
+            if (context != exchange && context.getConnectionContext().isDontSendReponse()) {
+                // A queue without space answers later, and the connection looks at its own context.
+                exchange.getConnectionContext().setDontSendReponse(true);
+            }
+            commit(transactionBroker, localBrokerTransactionToCoalesceJournalSync, context.getConnectionContext(), message);
         }
     }
 
@@ -145,25 +152,42 @@ public class VirtualTopicInterceptor extends BaseVirtualDestinationFilter {
         return msg;
     }
 
-    private LocalTransactionId beginLocalTransaction(int numDestinations, ConnectionContext connectionContext, Message message) throws Exception {
-        LocalTransactionId result = null;
-        if (transactedSend && numDestinations > 1 && message.isPersistent() && message.getTransactionId() == null) {
-            result = new LocalTransactionId(new ConnectionId(message.getMessageId().getProducerId().toString()), message.getMessageId().getProducerSequenceId());
-            // Begin on a copy marked internal: the copy shares the transaction map, so the
-            // lookups and commit below are unchanged, and the producer's shared context is
-            // left untouched for any client transaction begun on it at the same time.
-            ConnectionContext fanOutContext = connectionContext.copy();
-            fanOutContext.setInternalTransaction(true);
-            connectionContext.getBroker().beginTransaction(fanOutContext, result);
-            connectionContext.setTransaction(connectionContext.getTransactions().get(result));
-            message.setTransactionId(result);
+    /**
+     * A send of the broker itself, such as a scheduled message, enters the broker below the one
+     * that holds the transactions.
+     */
+    private static Broker getTransactionBroker(ConnectionContext connectionContext) {
+        return connectionContext.getConnectionId() != null ? connectionContext.getBroker()
+                : connectionContext.getBroker().getBrokerService().getTransactionBroker();
+    }
+
+    /**
+     * The fan out has a context of its own for its transaction, because another command of the
+     * producer's connection can use the shared one at the same time. A context of the broker
+     * itself has no transactions, so the copy gets a map for them.
+     */
+    private static ProducerBrokerExchange createFanOutExchange(ProducerBrokerExchange exchange) {
+        ProducerBrokerExchange fanOut = exchange.copy();
+        ConnectionContext connectionContext = fanOut.getConnectionContext();
+        connectionContext.setInternalTransaction(true);
+        connectionContext.setDontSendReponse(false);
+        if (connectionContext.getConnectionId() == null) {
+            connectionContext.setTransactions(new ConcurrentHashMap<>());
         }
+        return fanOut;
+    }
+
+    private LocalTransactionId beginLocalTransaction(Broker transactionBroker, ConnectionContext connectionContext, Message message) throws Exception {
+        LocalTransactionId result = connectionContext.nextInternalTransactionId();
+        transactionBroker.beginTransaction(connectionContext, result);
+        connectionContext.setTransaction(connectionContext.getTransactions().get(result));
+        message.setTransactionId(result);
         return result;
     }
 
-    private void commit(LocalTransactionId tx, ConnectionContext connectionContext, Message message) throws Exception {
+    private void commit(Broker transactionBroker, LocalTransactionId tx, ConnectionContext connectionContext, Message message) throws Exception {
         if (tx != null) {
-            connectionContext.getBroker().commitTransaction(connectionContext, tx, true);
+            transactionBroker.commitTransaction(connectionContext, tx, true);
             connectionContext.getTransactions().remove(tx);
             connectionContext.setTransaction(null);
             message.setTransactionId(null);

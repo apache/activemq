@@ -63,6 +63,13 @@ public interface ConnectorViewMBean extends Service {
     @MBeanInfo("The number of transaction begins on this connector's connections refused because an open transaction limit was reached")
     long getOpenTransactionLimitExceededCount();
 
+    /**
+     * @return the number of commands on this connector's connections refused because
+     * the transaction id did not belong to the client
+     */
+    @MBeanInfo("The number of commands on this connector's connections refused because the transaction id did not belong to the client")
+    long getInvalidTransactionIdCount();
+
     @MBeanInfo("Connections are protected by SSL/TLS")
     boolean isSsl();
 

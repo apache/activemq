@@ -94,6 +94,11 @@ public class ConnectorView implements ConnectorViewMBean {
     }
 
     @Override
+    public long getInvalidTransactionIdCount() {
+        return connector.getStatistics().getInvalidTransactionIds().getCount();
+    }
+
+    @Override
     public boolean isSsl() {
         return connector.isSsl();
     }
