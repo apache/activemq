@@ -17,16 +17,15 @@
 package org.apache.activemq.advisory;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Enumeration;
 import java.util.HashSet;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import jakarta.jms.BytesMessage;
 import jakarta.jms.Connection;
@@ -716,9 +715,6 @@ public class AdvisoryTests {
             @Override
             protected AdvisoryBroker createAdvisoryBroker(Broker broker) {
                 return new AdvisoryBroker(new BrokerFilter(broker) {
-                    // track first connection context used for advisories
-                    private final AtomicReference<ConnectionContext> first = new AtomicReference<>();
-
                     @Override
                     public void send(ProducerBrokerExchange producerExchange,
                             org.apache.activemq.command.Message messageSend) throws Exception {
@@ -727,11 +723,12 @@ public class AdvisoryTests {
                         // This filter is only used by the advisory broker so all published
                         // advisories should be the broker security context
                         if (AdvisorySupport.isAdvisoryTopic(messageSend.getDestination())) {
-                            first.compareAndSet(null, producerExchange.getConnectionContext());
-                            assertEquals(SecurityContext.BROKER_SECURITY_CONTEXT,
-                                    producerExchange.getConnectionContext().getSecurityContext());
-                            // ConnectionContext is reused for each message (but producer exchange is not)
-                            assertSame(first.get(), producerExchange.getConnectionContext());
+                            final ConnectionContext context = producerExchange.getConnectionContext();
+                            assertEquals(SecurityContext.BROKER_SECURITY_CONTEXT, context.getSecurityContext());
+                            // Each advisory is sent with its own copy of the broker context,
+                            // so the object is not the same from one send to the next. The
+                            // copy keeps producer flow control turned off.
+                            assertFalse(context.isProducerFlowControl());
                         }
                     }
                 });
