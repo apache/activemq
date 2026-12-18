@@ -16,9 +16,13 @@
  */
 package org.apache.activemq.broker;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.activemq.command.ConnectionInfo;
+import org.apache.activemq.command.TransactionId;
+import org.apache.activemq.state.TransactionState;
 
 /**
  * 
@@ -30,6 +34,41 @@ public class TransportConnectionState extends org.apache.activemq.state.Connecti
     private TransportConnection connection;
     private AtomicInteger referenceCounter = new AtomicInteger();
     private final Object connectionMutex = new Object();
+
+    /**
+     * The most begins refused by an open transaction limit that a connection
+     * remembers. A client that keeps beginning transactions without finishing
+     * them must not grow the record without bound; for older refusals the
+     * client is told the transaction has not been started.
+     */
+    static final int MAX_REFUSED_TRANSACTIONS = 100;
+
+    /** Outcome of {@link #addTransactionStateWithinLimit(TransactionId, int)}. */
+    public enum TransactionStateAdd {
+        ADDED,
+        /** The transaction is already open, for example a replayed BEGIN. */
+        ALREADY_OPEN,
+        LIMIT_REACHED
+    }
+
+    // Makes the per-connection limit check and the add one step. Commands for one
+    // connection can run at the same time on some transports (the HTTP tunnel runs
+    // each request on its own thread). Removals do not take it: they only lower
+    // the count, so they cannot let a begin past the limit.
+    private final Object transactionLimitLock = new Object();
+    // Open local transactions, kept beside the transaction states because XA
+    // states share that map but are not limited per connection.
+    private final AtomicInteger openLocalTransactions = new AtomicInteger();
+
+    // Begins refused by an open transaction limit, with the reason, so that later
+    // commands in the transaction report the refusal. The JMS client sends BEGIN
+    // one way and only learns of the refusal from its exception listener.
+    private final Map<TransactionId, String> refusedTransactions = new LinkedHashMap<>() {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<TransactionId, String> eldest) {
+            return size() > MAX_REFUSED_TRANSACTIONS;
+        }
+    };
 
     public TransportConnectionState(ConnectionInfo info, TransportConnection transportConnection) {
         super(info);
@@ -71,4 +110,86 @@ public class TransportConnectionState extends org.apache.activemq.state.Connecti
 	public Object getConnectionMutex() {
 		return connectionMutex;
 	}
+
+    /**
+     * Adds the state of a transaction being begun. A local transaction is refused
+     * if the connection already holds {@code localLimit} open local transactions;
+     * XA transactions are not limited per connection.
+     *
+     * @param localLimit the per-connection limit on local transactions, or
+     *        {@link BrokerService#OPEN_TRANSACTION_LIMIT_DISABLED}
+     */
+    public TransactionStateAdd addTransactionStateWithinLimit(TransactionId transactionId, int localLimit) {
+        boolean local = !transactionId.isXATransaction();
+        synchronized (transactionLimitLock) {
+            if (getTransactionState(transactionId) != null) {
+                return TransactionStateAdd.ALREADY_OPEN;
+            }
+            if (local && localLimit != BrokerService.OPEN_TRANSACTION_LIMIT_DISABLED
+                    && openLocalTransactions.get() >= localLimit) {
+                return TransactionStateAdd.LIMIT_REACHED;
+            }
+            addTransactionState(transactionId);
+            if (local) {
+                openLocalTransactions.incrementAndGet();
+            }
+            return TransactionStateAdd.ADDED;
+        }
+    }
+
+    @Override
+    public TransactionState removeTransactionState(TransactionId transactionId) {
+        TransactionState removed = super.removeTransactionState(transactionId);
+        // The map hands back a removed state once, so each local transaction is
+        // released once.
+        if (removed != null && !transactionId.isXATransaction()) {
+            openLocalTransactions.decrementAndGet();
+        }
+        return removed;
+    }
+
+    @Override
+    public void reset(ConnectionInfo info) {
+        synchronized (transactionLimitLock) {
+            super.reset(info);
+            openLocalTransactions.set(0);
+        }
+    }
+
+    /**
+     * @return the number of open local transactions, the count the per-connection
+     * limit applies to
+     */
+    public int getOpenLocalTransactionCount() {
+        return openLocalTransactions.get();
+    }
+
+    /**
+     * Records that the begin of a transaction was refused by an open transaction limit.
+     */
+    public void addRefusedTransaction(TransactionId transactionId, String reason) {
+        synchronized (refusedTransactions) {
+            refusedTransactions.put(transactionId, reason);
+        }
+    }
+
+    /**
+     * @return why the begin of the transaction was refused, or null if it was not
+     */
+    public String getRefusedTransaction(TransactionId transactionId) {
+        synchronized (refusedTransactions) {
+            return refusedTransactions.get(transactionId);
+        }
+    }
+
+    /**
+     * Forgets a refused begin.
+     *
+     * @return why the begin of the transaction was refused, or null if it was not
+     */
+    public String removeRefusedTransaction(TransactionId transactionId) {
+        synchronized (refusedTransactions) {
+            return refusedTransactions.remove(transactionId);
+        }
+    }
 }

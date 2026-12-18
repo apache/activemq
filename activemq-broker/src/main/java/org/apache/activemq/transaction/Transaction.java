@@ -246,6 +246,14 @@ public abstract class Transaction {
         }
     }
 
+    /**
+     * @return true if the XA error code is one of the XA_RB* codes, which mean
+     * the transaction has been rolled back
+     */
+    protected static boolean isRollbackCode(int errorCode) {
+        return errorCode >= XAException.XA_RBBASE && errorCode <= XAException.XA_RBEND;
+    }
+
     public static XAException newXAException(String s, int errorCode) {
         XAException xaException = new XAException(s + " " + TransactionContext.xaErrorCodeMarker + errorCode);
         xaException.errorCode = errorCode;

@@ -33,6 +33,7 @@ public class ConnectorStatistics extends StatsImpl {
     protected CountStatisticImpl consumers;
     protected CountStatisticImpl messages;
     protected PollCountStatisticImpl messagesCached;
+    protected CountStatisticImpl openTransactionLimitExceeded;
 
     public ConnectorStatistics() {
 
@@ -41,12 +42,19 @@ public class ConnectorStatistics extends StatsImpl {
         consumers = new CountStatisticImpl("consumers", "The number of consumers that that are subscribing to messages from the destination");
         messages = new CountStatisticImpl("messages", "The number of messages that that are being held by the destination");
         messagesCached = new PollCountStatisticImpl("messagesCached", "The number of messages that are held in the destination's memory cache");
+        openTransactionLimitExceeded = new CountStatisticImpl("openTransactionLimitExceeded",
+                "The number of transaction begins on the connector refused because an open transaction limit was reached");
 
         addStatistic("enqueues", enqueues);
         addStatistic("dequeues", dequeues);
         addStatistic("consumers", consumers);
         addStatistic("messages", messages);
         addStatistic("messagesCached", messagesCached);
+        addStatistic("openTransactionLimitExceeded", openTransactionLimitExceeded);
+    }
+
+    public CountStatisticImpl getOpenTransactionLimitExceeded() {
+        return openTransactionLimitExceeded;
     }
 
     public CountStatisticImpl getEnqueues() {
@@ -73,6 +81,7 @@ public class ConnectorStatistics extends StatsImpl {
         super.reset();
         enqueues.reset();
         dequeues.reset();
+        openTransactionLimitExceeded.reset();
     }
 
     public void setEnabled(boolean enabled) {
@@ -82,6 +91,7 @@ public class ConnectorStatistics extends StatsImpl {
         consumers.setEnabled(enabled);
         messages.setEnabled(enabled);
         messagesCached.setEnabled(enabled);
+        openTransactionLimitExceeded.setEnabled(enabled);
     }
 
     public void setParent(ConnectorStatistics parent) {
@@ -91,12 +101,14 @@ public class ConnectorStatistics extends StatsImpl {
             consumers.setParent(parent.consumers);
             messagesCached.setParent(parent.messagesCached);
             messages.setParent(parent.messages);
+            openTransactionLimitExceeded.setParent(parent.openTransactionLimitExceeded);
         } else {
             enqueues.setParent(null);
             dequeues.setParent(null);
             consumers.setParent(null);
             messagesCached.setParent(null);
             messages.setParent(null);
+            openTransactionLimitExceeded.setParent(null);
         }
     }
 
