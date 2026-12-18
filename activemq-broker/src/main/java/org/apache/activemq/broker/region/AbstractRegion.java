@@ -548,12 +548,15 @@ public abstract class AbstractRegion implements Region {
     public void send(final ProducerBrokerExchange producerExchange, Message messageSend) throws Exception {
         final ConnectionContext context = producerExchange.getConnectionContext();
 
-        if (producerExchange.isMutable() || producerExchange.getRegionDestination() == null) {
-            final Destination regionDestination = lookup(context, messageSend.getDestination(),false);
+        // A message that is processed at the same time can change the exchange, so compare and use the same object.
+        Destination regionDestination = producerExchange.getRegionDestination();
+        if (producerExchange.isMutable() || regionDestination == null || regionDestination.isDisposed()
+            || !messageSend.getDestination().equals(regionDestination.getActiveMQDestination())) {
+            regionDestination = lookup(context, messageSend.getDestination(), false);
             producerExchange.setRegionDestination(regionDestination);
         }
 
-        producerExchange.getRegionDestination().send(producerExchange, messageSend);
+        regionDestination.send(producerExchange, messageSend);
 
         if (producerExchange.getProducerState() != null && producerExchange.getProducerState().getInfo() != null){
             producerExchange.getProducerState().getInfo().incrementSentCount();
