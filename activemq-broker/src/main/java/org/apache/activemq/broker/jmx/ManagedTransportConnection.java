@@ -72,12 +72,29 @@ public class ManagedTransportConnection extends TransportConnection {
     @Override
     public void stopAsync() {
         super.stopAsync();
-        synchronized (this) {
-            unregisterMBean(byClientIdName);
-            unregisterMBean(byAddressName);
-            byClientIdName = null;
-            byAddressName = null;
+        // Not when the stop found no thread to run on: the connection is still open then,
+        // unless it stops because it did not start.
+        if (isStopping() || isPendingStop()) {
+            unregisterMBeans();
         }
+    }
+
+    /**
+     * The cleanup lets go of the connection id and the client id, and a connection that takes
+     * them over registers an MBean with the same name. The thread that asked for the stop can
+     * still be on its way to remove the MBeans then, so the cleanup removes them first.
+     */
+    @Override
+    protected void doStop() throws Exception {
+        unregisterMBeans();
+        super.doStop();
+    }
+
+    private synchronized void unregisterMBeans() {
+        unregisterMBean(byClientIdName);
+        unregisterMBean(byAddressName);
+        byClientIdName = null;
+        byAddressName = null;
     }
 
     @Override

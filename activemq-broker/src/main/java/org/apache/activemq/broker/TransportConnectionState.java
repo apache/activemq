@@ -31,9 +31,11 @@ import org.apache.activemq.state.TransactionState;
 public class TransportConnectionState extends org.apache.activemq.state.ConnectionState {
 
     private ConnectionContext context;
-    private TransportConnection connection;
+    private final TransportConnection connection;
+    // Captured before publication in the broker map; removal can clear the context's security context.
+    private String takeoverIdentity;
+    private boolean takeoverSecurityContext;
     private AtomicInteger referenceCounter = new AtomicInteger();
-    private final Object connectionMutex = new Object();
 
     /**
      * The most begins refused by an open transaction limit that a connection
@@ -87,8 +89,17 @@ public class TransportConnectionState extends org.apache.activemq.state.Connecti
         this.context = context;
     }
 
-    public void setConnection(TransportConnection connection) {
-        this.connection = connection;
+    String getTakeoverIdentity() {
+        return takeoverIdentity;
+    }
+
+    boolean hasTakeoverSecurityContext() {
+        return takeoverSecurityContext;
+    }
+
+    void setTakeoverIdentity(String identity, boolean hasSecurityContext) {
+        takeoverIdentity = identity;
+        takeoverSecurityContext = hasSecurityContext;
     }
 
     public int incrementReference() {
@@ -105,10 +116,6 @@ public class TransportConnectionState extends org.apache.activemq.state.Connecti
 
 	public void setReferenceCounter(AtomicInteger referenceCounter) {
 		this.referenceCounter = referenceCounter;
-	}
-
-	public Object getConnectionMutex() {
-		return connectionMutex;
 	}
 
     /**

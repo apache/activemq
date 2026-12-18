@@ -83,6 +83,14 @@ public class JaasAuthenticationBroker extends AbstractAuthenticationBroker {
             return first != null ? first : userName;
         }
 
+        // Stacked modules can contribute several user principals, for example an optional guest.
+        // Neither principal order nor the name supplied by the client identifies the owner.
+        @Override
+        public String getConnectionTakeoverIdentity() {
+            Set<UserPrincipal> users = subject.getPrincipals(UserPrincipal.class);
+            return users.size() == 1 ? users.iterator().next().getName() : null;
+        }
+
         /**
          * The login module records its decision on the ConnectionPrincipal when
          * clientId authorization is configured; with no ConnectionPrincipal the

@@ -140,6 +140,7 @@ public class BrokerService implements Service {
     public static final long DEFAULT_START_TIMEOUT = 600000L;
     public static final int MAX_SCHEDULER_REPEAT_ALLOWED = 1000;
     public static final int DEFAULT_MAX_UNCOMMITTED_COUNT = 0;
+    public static final long DEFAULT_CONNECTION_TAKEOVER_TIMEOUT = 10_000;
     /**
      * JMS error code carried by the ResourceAllocationException that refuses a
      * begin because an open transaction limit was reached.
@@ -286,6 +287,10 @@ public class BrokerService implements Service {
     private int storeOpenWireVersion = OpenWireFormat.DEFAULT_STORE_VERSION;
     private final List<Runnable> preShutdownHooks = new CopyOnWriteArrayList<>();
 
+    private boolean connectionTakeoverSameUserOnly = true;
+    private long connectionTakeoverTimeout = DEFAULT_CONNECTION_TAKEOVER_TIMEOUT;
+    private final CountStatisticImpl invalidConnectionUserIdTakeovers = new CountStatisticImpl("invalidConnectionUserIdTakeovers",
+            "The number of connects refused because the connection id is in use by a different user");
     private int maxUncommittedCount = DEFAULT_MAX_UNCOMMITTED_COUNT;
     private volatile int maxOpenLocalTransactionsPerConnection = OPEN_TRANSACTION_LIMIT_DISABLED;
     private volatile int maxOpenTransactions = OPEN_TRANSACTION_LIMIT_DISABLED;
@@ -2493,6 +2498,7 @@ public class BrokerService implements Service {
         openTransactionLimitExceeded.setEnabled(enableStatistics);
         invalidTransactionIds.setEnabled(enableStatistics);
         regionBroker.setAllowTempAutoCreationOnSend(isAllowTempAutoCreationOnSend());
+        invalidConnectionUserIdTakeovers.setEnabled(enableStatistics);
         if (brokerId != null) {
             regionBroker.setBrokerId(brokerId);
         }
@@ -3702,5 +3708,67 @@ public class BrokerService implements Service {
      */
     public void setMaxInflatedDataSize(int maxInflatedDataSize) {
         this.maxInflatedDataSize = maxInflatedDataSize;
+    }
+
+    public boolean isConnectionTakeoverSameUserOnly() {
+        return connectionTakeoverSameUserOnly;
+    }
+
+    /**
+     * A connect with the connection id of an open connection replaces that connection, which
+     * is how a client reconnects when the broker has not noticed yet that the old connection
+     * is dead. By default this is limited to the user of the open connection, so that a user
+     * cannot disconnect the clients of another user.
+     * <p>
+     * If neither connection has a security context, their supplied usernames are compared (two
+     * omitted names match). Otherwise both must have the same verified identity. JAAS requires
+     * exactly one ActiveMQ {@code UserPrincipal}; an optional guest module can add a second
+     * principal, and realms such as Karaf can supply none. Without a matching identity, a reconnect
+     * must wait until the old connection closes. Set to false to let any connection that passes
+     * the broker's authentication checks replace the connection.
+     */
+    public void setConnectionTakeoverSameUserOnly(boolean connectionTakeoverSameUserOnly) {
+        this.connectionTakeoverSameUserOnly = connectionTakeoverSameUserOnly;
+    }
+
+    public long getConnectionTakeoverTimeout() {
+        return connectionTakeoverTimeout;
+    }
+
+    /**
+     * The time in milliseconds that a connect waits for the previous connection with the same
+     * connection id to finish closing. After that the connect is refused and the client has to
+     * try again. It cannot be accepted earlier, because the transactions, consumers and client
+     * id of the previous connection are still in the broker.
+     */
+    public void setConnectionTakeoverTimeout(long connectionTakeoverTimeout) {
+        this.connectionTakeoverTimeout = connectionTakeoverTimeout;
+    }
+
+    /**
+     * @return the number of connects refused because the connection id is in use by a different
+     * user (see {@link #setConnectionTakeoverSameUserOnly(boolean)}). This is not about link
+     * stealing, where a connection replaces another one that has the same client id. Like the
+     * other broker statistics it is only counted while statistics are enabled (see
+     * {@link #setEnableStatistics(boolean)}).
+     */
+    public long getInvalidConnectionUserIdTakeoverCount() {
+        return invalidConnectionUserIdTakeovers.getCount();
+    }
+
+    void countInvalidConnectionUserIdTakeover() {
+        invalidConnectionUserIdTakeovers.increment();
+    }
+
+    public void resetInvalidConnectionUserIdTakeoverCount() {
+        invalidConnectionUserIdTakeovers.reset();
+    }
+
+    /**
+     * Enables or disables counting of refused connection takeovers, as JMX
+     * enable/disableStatistics does for the broker's destination statistics.
+     */
+    public void setInvalidConnectionUserIdTakeoverStatisticEnabled(boolean enabled) {
+        invalidConnectionUserIdTakeovers.setEnabled(enabled);
     }
 }
