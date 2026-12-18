@@ -28,6 +28,7 @@ import javax.net.ssl.TrustManager;
 import org.apache.activemq.transport.TransportFactorySupport;
 import org.apache.activemq.transport.TransportServer;
 import org.apache.activemq.transport.tcp.SslTransportFactory;
+import org.apache.activemq.util.IOExceptionSupport;
 
 /**
  * A BrokerService that allows access to the key and trust managers used by SSL
@@ -69,7 +70,20 @@ public class SslBrokerService extends BrokerService {
      * @throws Exception
      */
     public TransportConnector addSslConnector(URI bindAddress, KeyManager[] km, TrustManager[] tm, SecureRandom random) throws Exception {
-        return addConnector(createSslTransportServer(bindAddress, km, tm, random));
+        TransportConnector connector = addConnector(createSslTransportServer(bindAddress, km, tm, random));
+        if ("ssl".equals(bindAddress.getScheme())) {
+            // Keep the explicit TLS credentials when the connector discards its bound server on stop.
+            KeyManager[] keyManagers = km == null ? null : km.clone();
+            TrustManager[] trustManagers = tm == null ? null : tm.clone();
+            connector.setServerBinder(uri -> {
+                try {
+                    return createSslTransportServer(uri, keyManagers, trustManagers, random);
+                } catch (KeyManagementException e) {
+                    throw IOExceptionSupport.create(e);
+                }
+            });
+        }
+        return connector;
     }
 
     /**
