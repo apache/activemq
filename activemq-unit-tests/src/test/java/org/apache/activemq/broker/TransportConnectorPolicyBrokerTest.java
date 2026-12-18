@@ -232,8 +232,8 @@ public class TransportConnectorPolicyBrokerTest {
     @Test(timeout = 60000)
     public void testJmxAttributesReportConfiguredData() throws Exception {
         var policy = new RemoteAddressConnectorPolicy();
-        policy.setAllowList("10.20.0.0/16," + LOOPBACK);
-        policy.setDenyList("10.20.0.53/32,not-a-cidr");
+        policy.setAllowList("10.20.0.0/16,not-a-cidr," + LOOPBACK);
+        policy.setDenyList("10.20.0.53/32");
         startBroker(policy);
 
         var mbeanServer = broker.getManagementContext().getMBeanServer();
@@ -242,12 +242,12 @@ public class TransportConnectorPolicyBrokerTest {
 
         assertEquals("remoteAddress", mbeanServer.getAttribute(objectName, "Name"));
         assertEquals(Boolean.TRUE, mbeanServer.getAttribute(objectName, "Enabled"));
-        assertEquals("10.20.0.0/16," + LOOPBACK, mbeanServer.getAttribute(objectName, "AllowList"));
-        assertEquals("10.20.0.53/32,not-a-cidr", mbeanServer.getAttribute(objectName, "DenyList"));
+        assertEquals("10.20.0.0/16,not-a-cidr," + LOOPBACK, mbeanServer.getAttribute(objectName, "AllowList"));
+        assertEquals("10.20.0.53/32", mbeanServer.getAttribute(objectName, "DenyList"));
         assertEquals(2L, mbeanServer.getAttribute(objectName, "AllowListCount"));
         assertEquals(1L, mbeanServer.getAttribute(objectName, "DenyListCount"));
-        assertEquals(0L, mbeanServer.getAttribute(objectName, "AllowListInvalidCount"));
-        assertEquals(1L, mbeanServer.getAttribute(objectName, "DenyListInvalidCount"));
+        assertEquals(1L, mbeanServer.getAttribute(objectName, "AllowListInvalidCount"));
+        assertEquals(0L, mbeanServer.getAttribute(objectName, "DenyListInvalidCount"));
         assertEquals(0L, mbeanServer.getAttribute(objectName, "AllowedCount"));
         assertEquals(0L, mbeanServer.getAttribute(objectName, "DeniedCount"));
     }
