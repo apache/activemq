@@ -18,6 +18,8 @@
 package org.apache.activemq.transport.tcp;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.net.URI;
 
 import junit.framework.TestCase;
@@ -62,6 +64,19 @@ public class SslTransportServerTest extends TestCase {
             String options = "wantClientAuth=" + (getWantClientAuth(i) ? "true" : "false") +
                 "&needClientAuth=" + (getNeedClientAuth(i) ? "true" : "false");
             singleTest(i, options);
+        }
+    }
+
+    public void testRefusedOptionReleasesThePort() throws Exception {
+        int port;
+        try (ServerSocket free = new ServerSocket(0)) {
+            port = free.getLocalPort();
+        }
+        try {
+            new SslTransportFactory().doBind(new URI("ssl://localhost:" + port + "?transport.enabledCipherSuites=NONE"));
+            fail("Cipher suite should be refused");
+        } catch (IOException expected) {
+            new ServerSocket(port, 1, InetAddress.getByName("localhost")).close();
         }
     }
 

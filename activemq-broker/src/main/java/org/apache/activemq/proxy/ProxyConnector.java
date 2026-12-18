@@ -26,6 +26,7 @@ import org.apache.activemq.transport.TransportFactory;
 import org.apache.activemq.transport.TransportFactorySupport;
 import org.apache.activemq.transport.TransportFilter;
 import org.apache.activemq.transport.TransportServer;
+import org.apache.activemq.transport.tcp.SslParameterSupport;
 import org.apache.activemq.util.ServiceStopper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -142,6 +143,7 @@ public class ProxyConnector implements Service {
     }
 
     public void setServer(TransportServer server) {
+        SslParameterSupport.checkBoundElsewhere(server);
         this.server = server;
     }
 

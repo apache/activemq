@@ -36,9 +36,11 @@ import org.apache.activemq.broker.BrokerServiceAware;
 import org.apache.activemq.transport.Transport;
 import org.apache.activemq.transport.TransportAcceptListener;
 import org.apache.activemq.transport.TransportFactory;
+import org.apache.activemq.transport.TransportSupport;
 import org.apache.activemq.transport.util.HttpTransportUtils;
 import org.apache.activemq.transport.ws.WSTransportProxy;
 import org.eclipse.jetty.http.HttpStatus;
+import org.eclipse.jetty.io.EndPoint;
 import org.eclipse.jetty.websocket.api.Session;
 import org.eclipse.jetty.ee11.websocket.server.JettyServerUpgradeRequest;
 import org.eclipse.jetty.ee11.websocket.server.JettyServerUpgradeResponse;
@@ -134,6 +136,11 @@ public class WSServlet extends JettyWebSocketServlet implements BrokerServiceAwa
                     default:
                         resp.sendError(HttpStatus.BAD_REQUEST_400, "Unsupported WebSocket subprotocol");
                         return null;
+                }
+
+                if (socket instanceof TransportSupport transport
+                        && req.getServletAttribute(EndPoint.SslSessionData.ATTRIBUTE) instanceof EndPoint.SslSessionData ssl) {
+                    transport.setSslSession(ssl.sslSession());
                 }
 
                 if (socket != null) {
