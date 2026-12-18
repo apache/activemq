@@ -17,11 +17,14 @@
 package org.apache.activemq.store.kahadb;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeFalse;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.mock;
 
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
@@ -100,6 +103,7 @@ public class DurableSubscriptionKeyConflictTest {
     private final CountDownLatch finishRollback = new CountDownLatch(1);
     private volatile TopicCreationRace topicCreationRace;
     private final ActiveMQTopic reconnectTopic = new ActiveMQTopic("reconnect.removed");
+    private final ActiveMQTopic wrappedTopic = new ActiveMQTopic("wrapped.removed");
     private final AtomicReference<Pause> pauseReconnect = new AtomicReference<>();
     private BrokerService broker;
     private KahaDBPersistenceAdapter adapter;
@@ -122,6 +126,10 @@ public class DurableSubscriptionKeyConflictTest {
         broker.setDestinationInterceptors(new DestinationInterceptor[] {new DestinationInterceptor() {
             @Override
             public Destination intercept(Destination destination) {
+                if (wrappedTopic.equals(destination.getActiveMQDestination())) {
+                    // DestinationInterceptor does not require wrappers to extend DestinationFilter.
+                    return mock(Destination.class, delegatesTo(destination));
+                }
                 if (!reconnectTopic.equals(destination.getActiveMQDestination())) {
                     return destination;
                 }
@@ -481,6 +489,21 @@ public class DurableSubscriptionKeyConflictTest {
 
             assertGetsConflictingTopicOnceOwnerIsGone(composite, own, conflicting);
         }
+    }
+
+    @Test(timeout = 30000)
+    public void testRemoveTopicWithCustomDestinationWrapper() throws Exception {
+        send(wrappedTopic, "before removal");
+        broker.getAdminView().removeTopic(wrappedTopic.getPhysicalName());
+
+        assertFalse("Removal must unregister the wrapped topic",
+                broker.getRegionBroker().getDestinationMap().containsKey(wrappedTopic));
+        assertFalse("Removal must delete the wrapped topic's store",
+                adapter.getDestinations().contains(wrappedTopic));
+
+        createOfflineSubscription(otherClientId, wrappedTopic, otherSubscription);
+        send(wrappedTopic, "after recreation");
+        assertReceived(wrappedTopic, "after recreation");
     }
 
     @Test(timeout = 30000)
