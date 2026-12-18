@@ -179,6 +179,11 @@ public class ConnectionView implements ConnectionViewMBean {
     }
 
     @Override
+    public long getOpenTransactionLimitExceededCount() {
+        return connection.getStatistics().getOpenTransactionLimitExceeded().getCount();
+    }
+
+    @Override
     public boolean isFaultTolerantConnection() {
         return connection.isFaultTolerantConnection();
     }

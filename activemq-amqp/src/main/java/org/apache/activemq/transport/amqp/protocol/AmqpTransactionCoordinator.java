@@ -23,6 +23,8 @@ import java.io.IOException;
 import java.util.HashSet;
 import java.util.Set;
 
+import javax.jms.ResourceAllocationException;
+
 import org.apache.activemq.command.ActiveMQDestination;
 import org.apache.activemq.command.ConnectionId;
 import org.apache.activemq.command.ExceptionResponse;
@@ -39,6 +41,7 @@ import org.apache.qpid.proton.amqp.messaging.Rejected;
 import org.apache.qpid.proton.amqp.transaction.Declare;
 import org.apache.qpid.proton.amqp.transaction.Declared;
 import org.apache.qpid.proton.amqp.transaction.Discharge;
+import org.apache.qpid.proton.amqp.transport.AmqpError;
 import org.apache.qpid.proton.amqp.transport.ErrorCondition;
 import org.apache.qpid.proton.engine.Delivery;
 import org.apache.qpid.proton.engine.Receiver;
@@ -93,16 +96,36 @@ public class AmqpTransactionCoordinator extends AmqpAbstractReceiver {
                 throw new Exception("don't know how to handle a declare /w a set GlobalId");
             }
 
-            LocalTransactionId txId = session.getConnection().getNextTransactionId();
+            final LocalTransactionId txId = session.getConnection().getNextTransactionId();
             TransactionInfo txInfo = new TransactionInfo(connectionId, txId, TransactionInfo.BEGIN);
-            session.getConnection().registerTransaction(txId, this);
-            sendToActiveMQ(txInfo, null);
-            LOG.trace("started transaction {}", txId);
+            sendToActiveMQ(txInfo, new ResponseHandler() {
+                @Override
+                public void onResponse(AmqpProtocolConverter converter, Response response) throws IOException {
+                    if (response.isException()) {
+                        // The broker declined to start the transaction, for
+                        // example because an open transaction limit was
+                        // reached. Reject the declare so the client does not
+                        // believe it holds a transaction the broker never
+                        // started, and do not register it on this connection.
+                        ExceptionResponse er = (ExceptionResponse) response;
+                        Symbol condition = er.getException() instanceof ResourceAllocationException
+                                ? AmqpError.RESOURCE_LIMIT_EXCEEDED : Symbol.valueOf("failed");
+                        Rejected rejected = new Rejected();
+                        rejected.setError(new ErrorCondition(condition, er.getException().getMessage()));
+                        delivery.disposition(rejected);
+                    } else {
+                        session.getConnection().registerTransaction(txId, AmqpTransactionCoordinator.this);
+                        LOG.trace("started transaction {}", txId);
 
-            Declared declared = new Declared();
-            declared.setTxnId(new Binary(toBytes(txId.getValue())));
-            delivery.disposition(declared);
-            delivery.settle();
+                        Declared declared = new Declared();
+                        declared.setTxnId(new Binary(toBytes(txId.getValue())));
+                        delivery.disposition(declared);
+                    }
+
+                    delivery.settle();
+                    session.pumpProtonToSocket();
+                }
+            });
         } else if (action instanceof Discharge) {
             final Discharge discharge = (Discharge) action;
             final LocalTransactionId txId = new LocalTransactionId(connectionId, toLong(discharge.getTxnId()));

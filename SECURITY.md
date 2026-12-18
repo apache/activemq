@@ -57,6 +57,21 @@ Users are advised to secure their environments
 
 9. Normal users need permission to create advisory topics but should generally **not** be given permission to read/write to those topics as those messages are meant for admins. A notable exception is for temporary destination advisory topics. For more information see the authorization section [here](https://activemq.apache.org/components/classic/documentation/security#authorization).
 
+### Open transaction limits
+
+`maxOpenLocalTransactionsPerConnection` caps local transactions per connection.
+`maxOpenTransactions` caps local and XA transactions across the broker. Both
+default to `-1` (disabled); `0` refuses new client transactions covered by that
+limit. Start with a per-connection limit of 1000 and adjust it for legitimate
+concurrency, such as pooled connections. The broker counts recovered XA
+transactions and transactions it starts internally, but does not refuse them.
+
+On Java 17 and later, both endpoints of the OpenWire HTTP tunnel need
+`--add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/java.util=ALL-UNNAMED`
+to send and receive exceptions. `bin/activemq` supplies them for the broker;
+embedded brokers and client applications must add them. Without them, the
+connection can fail and its other open transactions are rolled back.
+
 ### Wildcard publishing authorization
 
 `DefaultAuthorizationMap` (including the standard XML `<authorizationMap>`),

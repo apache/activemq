@@ -250,27 +250,43 @@ public class TransactionBroker extends BrokerFilter {
         return rc;
     }
 
+    /**
+     * Determines whether a transaction begun with the given context is excluded
+     * from the open transaction limits. Prepared XA transactions recovered at
+     * startup and transactions the broker starts for its own work are excluded:
+     * they are still counted as open transactions but are never refused.
+     */
+    protected boolean isExcludedFromTransactionLimit(ConnectionContext context) {
+        return context.isInRecoveryMode() || context.isInternalTransaction();
+    }
+
     public void beginTransaction(ConnectionContext context, TransactionId xid) throws Exception {
-        // the transaction may have already been started.
-        if (xid.isXATransaction()) {
-            XATransaction transaction = null;
+        BrokerService brokerService = getBrokerService();
+        if (xid instanceof XATransactionId) {
+            XATransactionId xaId = (XATransactionId) xid;
             synchronized (xaTransactions) {
-                transaction = xaTransactions.get(xid);
-                if (transaction != null) {
+                if (xaTransactions.containsKey(xaId)) {
                     return;
                 }
-                transaction = new XATransaction(transactionStore, (XATransactionId) xid, this,
-                        context.getConnectionId(), authenticatedUser(context));
-                xaTransactions.put(xid, transaction);
+                brokerService.reserveOpenTransaction(isExcludedFromTransactionLimit(context));
+                try {
+                    xaTransactions.put(xaId, new XATransaction(transactionStore, xaId, this, context.getConnectionId(), authenticatedUser(context)));
+                } catch (RuntimeException e) {
+                    brokerService.releaseOpenTransaction();
+                    throw e;
+                }
             }
         } else {
             Map<TransactionId, Transaction> transactionMap = context.getTransactions();
-            Transaction transaction = transactionMap.get(xid);
-            if (transaction != null) {
-                throw new JMSException("Transaction '" + xid + "' has already been started.");
+            brokerService.reserveOpenTransaction(isExcludedFromTransactionLimit(context));
+            try {
+                if (transactionMap.putIfAbsent(xid, new LocalTransaction(transactionStore, (LocalTransactionId) xid, context, brokerService)) != null) {
+                    throw new JMSException("Transaction '" + xid + "' has already been started.");
+                }
+            } catch (JMSException | RuntimeException e) {
+                brokerService.releaseOpenTransaction();
+                throw e;
             }
-            transaction = new LocalTransaction(transactionStore, (LocalTransactionId)xid, context);
-            transactionMap.put(xid, transaction);
         }
     }
 
@@ -355,14 +371,12 @@ public class TransactionBroker extends BrokerFilter {
     }
 
     public void removeConnection(ConnectionContext context, ConnectionInfo info, Throwable error) throws Exception {
-        for (Iterator<Transaction> iter = context.getTransactions().values().iterator(); iter.hasNext();) {
+        for (Transaction transaction : context.getTransactions().values()) {
             try {
-                Transaction transaction = iter.next();
                 transaction.rollback();
             } catch (Exception e) {
                 LOG.warn("ERROR Rolling back disconnected client's transactions: ", e);
             }
-            iter.remove();
         }
 
         synchronized (xaTransactions) {
@@ -419,9 +433,11 @@ public class TransactionBroker extends BrokerFilter {
         }
     }
 
-    public void removeTransaction(XATransactionId xid) {
+    public void removeTransaction(XATransaction transaction) {
         synchronized (xaTransactions) {
-            xaTransactions.remove(xid);
+            if (xaTransactions.remove(transaction.getTransactionId(), transaction)) {
+                getBrokerService().releaseOpenTransaction();
+            }
         }
     }
 

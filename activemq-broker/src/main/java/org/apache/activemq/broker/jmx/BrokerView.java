@@ -251,18 +251,21 @@ public class BrokerView implements BrokerViewMBean {
     public void resetStatistics() {
         safeGetBroker().getDestinationStatistics().reset();
         brokerService.resetInvalidXATransactionOwnerIdCount();
+        brokerService.resetOpenTransactionLimitExceededCount();
     }
 
     @Override
     public void enableStatistics() {
         safeGetBroker().getDestinationStatistics().setEnabled(true);
         brokerService.setInvalidXATransactionOwnerIdStatisticEnabled(true);
+        brokerService.setOpenTransactionLimitExceededStatisticEnabled(true);
     }
 
     @Override
     public void disableStatistics() {
         safeGetBroker().getDestinationStatistics().setEnabled(false);
         brokerService.setInvalidXATransactionOwnerIdStatisticEnabled(false);
+        brokerService.setOpenTransactionLimitExceededStatisticEnabled(false);
     }
 
     @Override
@@ -569,6 +572,36 @@ public class BrokerView implements BrokerViewMBean {
     @Override
     public long getInvalidXATransactionOwnerIdCount() {
         return brokerService.getInvalidXATransactionOwnerIdCount();
+    }
+
+    @Override
+    public int getMaxOpenLocalTransactionsPerConnection() {
+        return brokerService.getMaxOpenLocalTransactionsPerConnection();
+    }
+
+    @Override
+    public void setMaxOpenLocalTransactionsPerConnection(int maxOpenLocalTransactionsPerConnection) {
+        brokerService.setMaxOpenLocalTransactionsPerConnection(maxOpenLocalTransactionsPerConnection);
+    }
+
+    @Override
+    public int getMaxOpenTransactions() {
+        return brokerService.getMaxOpenTransactions();
+    }
+
+    @Override
+    public void setMaxOpenTransactions(int maxOpenTransactions) {
+        brokerService.setMaxOpenTransactions(maxOpenTransactions);
+    }
+
+    @Override
+    public int getCurrentOpenTransactionCount() {
+        return brokerService.getCurrentOpenTransactionCount();
+    }
+
+    @Override
+    public long getOpenTransactionLimitExceededCount() {
+        return brokerService.getOpenTransactionLimitExceededCount();
     }
 
 }

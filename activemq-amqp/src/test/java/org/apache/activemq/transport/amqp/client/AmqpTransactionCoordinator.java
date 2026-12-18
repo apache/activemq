@@ -100,6 +100,8 @@ public class AmqpTransactionCoordinator extends AmqpAbstractResource<Sender> {
                     } else {
                         failureCause = new JMSException(cause.getMessage());
                     }
+                    // Keep the exception mapped from the remote error condition reachable.
+                    failureCause.initCause(cause);
 
                     pendingRequest.onFailure(failureCause);
                 } else {

@@ -36,6 +36,7 @@ import org.apache.activemq.ActiveMQPrefetchPolicy;
 import org.apache.activemq.advisory.AdvisorySupport;
 import org.apache.activemq.broker.BrokerContext;
 import org.apache.activemq.broker.BrokerContextAware;
+import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.command.ActiveMQDestination;
 import org.apache.activemq.command.ActiveMQMessage;
 import org.apache.activemq.command.ActiveMQTempQueue;
@@ -283,7 +284,11 @@ public class ProtocolConverter {
     }
 
     protected void handleException(Throwable exception, StompFrame command) throws IOException {
-        if (command == null) {
+        if (BrokerService.isOpenTransactionLimitExceeded(exception)) {
+            // Counted by the broker; a client can repeat a refused begin at will,
+            // so do not warn on every attempt.
+            LOG.debug("Exception occurred for client {} ({}) processing: {} -> {}", connectionInfo.getClientId(), connectionInfo.getClientIp(), safeGetAction(command), exception.toString());
+        } else if (command == null) {
             LOG.warn("Exception occurred while processing a command: {}", exception.toString());
         } else {
             if (exception instanceof JMSException) {
@@ -516,7 +521,16 @@ public class ProtocolConverter {
         tx.setTransactionId(activemqTx);
         tx.setType(TransactionInfo.BEGIN);
 
-        sendToActiveMQ(tx, createResponseHandler(command));
+        ResponseHandler receiptHandler = createResponseHandler(command);
+        // Even without a receipt, we need the broker reply to discard a rejected ID.
+        sendToActiveMQ(tx, (converter, response) -> {
+            if (response.isException()) {
+                transactions.remove(stompTx, activemqTx);
+                handleException(((ExceptionResponse) response).getException(), command);
+            } else if (receiptHandler != null) {
+                receiptHandler.onResponse(converter, response);
+            }
+        });
     }
 
     protected void onStompCommit(StompFrame command) throws ProtocolException {

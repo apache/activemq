@@ -338,4 +338,23 @@ public interface BrokerViewMBean extends Service {
 
     @MBeanInfo(value="The number of requests refused because the XA transaction belongs to a different user")
     long getInvalidXATransactionOwnerIdCount();
+
+    @MBeanInfo(value="Returns the configured max number of local transactions a single connection may hold open at once; XA transactions count only toward MaxOpenTransactions (-1 disables the check, 0 permits no local transactions)")
+    int getMaxOpenLocalTransactionsPerConnection();
+
+    @MBeanInfo(value="Temporarily set the max number of local transactions a single connection may hold open at once; XA transactions count only toward MaxOpenTransactions (-1 disables the check, 0 permits no local transactions)")
+    void setMaxOpenLocalTransactionsPerConnection(int maxOpenLocalTransactionsPerConnection);
+
+    @MBeanInfo(value="Returns the configured max number of local and XA transactions the broker may hold open at once across all connections (-1 disables the check, 0 permits no client transactions)")
+    int getMaxOpenTransactions();
+
+    @MBeanInfo(value="Temporarily set the max number of local and XA transactions the broker may hold open at once across all connections (-1 disables the check, 0 permits no client transactions)")
+    void setMaxOpenTransactions(int maxOpenTransactions);
+
+    @MBeanInfo(value="The number of transactions currently open across all connections")
+    int getCurrentOpenTransactionCount();
+
+    @MBeanInfo(value="The number of transaction begins refused because the per-connection or broker-wide open transaction limit was reached")
+    long getOpenTransactionLimitExceededCount();
+
 }

@@ -140,7 +140,7 @@ public class XATransaction extends Transaction {
             prePrepare();
         } catch (XAException e) {
             if (XASupport.isRollbackCode(e.errorCode)) {
-                // The transaction manager does not send rollback after an XA_RB* result.
+                // Release the quota slot: no rollback command follows an XA_RB* result.
                 rollbackAfterFailedPrepare(e);
             }
             throw e;
@@ -237,7 +237,7 @@ public class XATransaction extends Transaction {
 
     private void setStateFinished() {
         setState(Transaction.FINISHED_STATE);
-        broker.removeTransaction(xid);
+        broker.removeTransaction(this);
     }
 
     /**
