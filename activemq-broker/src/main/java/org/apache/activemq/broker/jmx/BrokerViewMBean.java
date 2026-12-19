@@ -69,6 +69,12 @@ public interface BrokerViewMBean extends Service {
     long getTotalConnectionsCount();
 
     /**
+     * @return The number of connects refused because the connection id is in use by a different user.
+     */
+    @MBeanInfo("The number of connects refused because the connection id is in use by a different user")
+    long getInvalidConnectionUserIdTakeoverCount();
+
+    /**
      * The Broker will flush it's caches so that the garbage collector can
      * reclaim more memory.
      *
