@@ -23,6 +23,9 @@ import java.net.URISyntaxException;
 import java.net.URL;
 import java.net.URLConnection;
 
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLSocketFactory;
+
 import jakarta.jms.JMSException;
 
 import org.apache.activemq.command.ActiveMQBlobMessage;
@@ -54,6 +57,10 @@ public class DefaultStrategy {
         }
         final HttpURLConnection http = (HttpURLConnection) connection;
         http.setInstanceFollowRedirects(false);
+        final SSLSocketFactory socketFactory = transferPolicy.getSslSocketFactory();
+        if (socketFactory != null && http instanceof HttpsURLConnection) {
+            ((HttpsURLConnection) http).setSSLSocketFactory(socketFactory);
+        }
         return http;
     }
 

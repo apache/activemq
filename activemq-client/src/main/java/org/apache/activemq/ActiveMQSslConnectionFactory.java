@@ -35,6 +35,7 @@ import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
 
+import org.apache.activemq.blob.BlobTransferPolicy;
 import org.apache.activemq.broker.SslContext;
 import org.apache.activemq.broker.DefaultSslContext;
 import org.apache.activemq.transport.Transport;
@@ -135,6 +136,20 @@ public class ActiveMQSslConnectionFactory extends ActiveMQConnectionFactory {
             return super.createTransport();
         } catch (Exception e) {
             throw JMSExceptionSupport.create("Could not create Transport. Reason: " + e, e);
+        }
+    }
+
+    /**
+     * Overriding to use the key and trust managers for blob transfers too, unless the blob
+     * transfer policy has its own SSL context or is set not to use them.
+     */
+    @Override
+    protected void configureConnection(ActiveMQConnection connection) throws JMSException {
+        super.configureConnection(connection);
+        final BlobTransferPolicy blobTransferPolicy = connection.getBlobTransferPolicy();
+        if (blobTransferPolicy.getSslContext() == null && blobTransferPolicy.isUseConnectionFactorySslContext()
+                && (keyManager != null || trustManager != null)) {
+            blobTransferPolicy.setSslContext(new DefaultSslContext(keyManager, trustManager, secureRandom));
         }
     }
 
