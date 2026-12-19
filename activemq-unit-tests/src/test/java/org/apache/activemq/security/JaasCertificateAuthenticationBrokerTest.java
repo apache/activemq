@@ -109,6 +109,7 @@ public class JaasCertificateAuthenticationBrokerTest extends TestCase {
         SecurityContext securityContext = connectionContext.getSecurityContext();
         assertEquals("O=SPIRE, C=US", securityContext.getUserName());
         assertEquals(user, securityContext.getAuthenticatedUserName());
+        assertEquals(user, securityContext.getConnectionTakeoverIdentity());
     }
 
     /** With a guest module that is optional every certificate has the user principal guest too. */
@@ -118,7 +119,20 @@ public class JaasCertificateAuthenticationBrokerTest extends TestCase {
 
         authBroker.addConnection(connectionContext, connectionInfo);
 
-        assertEquals("CN=orders, O=Example", connectionContext.getSecurityContext().getAuthenticatedUserName());
+        SecurityContext securityContext = connectionContext.getSecurityContext();
+        assertEquals("CN=orders, O=Example", securityContext.getAuthenticatedUserName());
+        assertNull(securityContext.getConnectionTakeoverIdentity());
+    }
+
+    public void testTakeoverIdentityWithoutUserPrincipal() throws Exception {
+        setConfiguration(Set.of(), Set.of("testGroup1"), true);
+        connectionInfo.setTransportContext(new StubX509Certificate[] {new StubX509Certificate(new UserPrincipal("O=SPIRE, C=US"))});
+
+        authBroker.addConnection(connectionContext, connectionInfo);
+
+        SecurityContext securityContext = connectionContext.getSecurityContext();
+        assertEquals("O=SPIRE, C=US", securityContext.getAuthenticatedUserName());
+        assertNull(securityContext.getConnectionTakeoverIdentity());
     }
 
     public void testAddConnectionSuccess() {
