@@ -388,6 +388,10 @@ public class DurableTopicSubscription extends PrefetchSubscription implements Us
         return md;
     }
 
+    boolean needsStoredMessageDuringActivation() {
+        return activating && !keepDurableSubsActive && !active.get();
+    }
+
     @Override
     public void add(MessageReference node) throws Exception {
         if (activating && !keepDurableSubsActive && node.isPersistent()) {

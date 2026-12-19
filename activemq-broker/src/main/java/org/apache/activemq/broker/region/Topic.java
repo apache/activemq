@@ -671,11 +671,41 @@ public class Topic extends BaseDestination implements Task {
 
         } else {
             try {
-                dispatch(context, message);
+                if (result != null && !result.isDone()) {
+                    dispatchWithPendingStoreWrite(context, message, result);
+                } else {
+                    dispatch(context, message);
+                    awaitPersistence(result);
+                }
             } finally {
                 message.decrementReferenceCount();
             }
-            awaitPersistence(result);
+        }
+    }
+
+    private void dispatchWithPendingStoreWrite(ConnectionContext context, Message message, Future<Object> write)
+            throws Exception {
+        boolean activating = false;
+        // Use the same consumer list as dispatch: activation adds the durable under the write lock.
+        dispatchLock.readLock().lock();
+        try {
+            for (Subscription consumer : consumers) {
+                if (consumer instanceof DurableTopicSubscription durable && durable.needsStoredMessageDuringActivation()) {
+                    activating = true;
+                    break;
+                }
+            }
+            if (!activating) {
+                dispatch(context, message);
+            }
+        } finally {
+            dispatchLock.readLock().unlock();
+        }
+        // An activating durable relies on its store count, so don't present a message to it
+        // before the store can count it. Never wait for the write under the dispatch lock.
+        awaitPersistence(write);
+        if (activating && !write.isCancelled()) {
+            dispatch(context, message);
         }
     }
 

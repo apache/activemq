@@ -24,6 +24,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeFalse;
 import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 
 import java.io.IOException;
@@ -63,8 +64,10 @@ import org.apache.activemq.command.ActiveMQDestination;
 import org.apache.activemq.command.ActiveMQTopic;
 import org.apache.activemq.command.ConsumerId;
 import org.apache.activemq.command.ConsumerInfo;
+import org.apache.activemq.command.Message;
 import org.apache.activemq.command.SubscriptionInfo;
 import org.apache.activemq.store.DurableSubscriptionConflictException;
+import org.apache.activemq.store.ListenableFuture;
 import org.apache.activemq.store.ProxyTopicMessageStore;
 import org.apache.activemq.store.TopicMessageStore;
 import org.apache.activemq.util.SubscriptionKey;
@@ -120,6 +123,7 @@ public class DurableSubscriptionKeyConflictTest {
     private final AtomicReference<Pause> pauseActivation = new AtomicReference<>();
     private final AtomicReference<Pause> pauseBeforeCursorCount = new AtomicReference<>();
     private final AtomicReference<Pause> pauseAfterCursorCount = new AtomicReference<>();
+    private final CountDownLatch waitingForWrite = new CountDownLatch(1);
     private BrokerService broker;
     private KahaDBPersistenceAdapter adapter;
     private ActiveMQConnectionFactory factory;
@@ -134,6 +138,10 @@ public class DurableSubscriptionKeyConflictTest {
 
     @Before
     public void startBroker() throws Exception {
+        startBroker(false);
+    }
+
+    private void startBroker(boolean asyncStore) throws Exception {
         broker = new BrokerService();
         broker.setBrokerName(BROKER_NAME);
         broker.setKeepDurableSubsActive(keepDurableSubsActive);
@@ -233,6 +241,26 @@ public class DurableSubscriptionKeyConflictTest {
                     }
 
                     @Override
+                    @SuppressWarnings("unchecked")
+                    public ListenableFuture<Object> asyncAddTopicMessage(ConnectionContext context, Message message,
+                            boolean canOptimize) throws IOException {
+                        var write = super.asyncAddTopicMessage(context, message, canOptimize);
+                        if (!asyncStore || !reconnectTopic.equals(destination)) {
+                            return write;
+                        }
+                        var observed = (ListenableFuture<Object>) mock(ListenableFuture.class, delegatesTo(write));
+                        try {
+                            doAnswer(call -> {
+                                waitingForWrite.countDown();
+                                return write.get();
+                            }).when(observed).get();
+                        } catch (InterruptedException | java.util.concurrent.ExecutionException e) {
+                            throw new AssertionError(e);
+                        }
+                        return observed;
+                    }
+
+                    @Override
                     public void addSubscription(SubscriptionInfo info, boolean retroactive) throws IOException {
                         super.addSubscription(info, retroactive);
                         if (rejectAfterStoreAdd.get() && otherClientId.equals(info.getClientId())
@@ -262,6 +290,7 @@ public class DurableSubscriptionKeyConflictTest {
         };
         adapter.setDirectory(temporaryFolder.getRoot());
         adapter.setEnableSubscriptionStatistics(true);
+        adapter.setConcurrentStoreAndDispatchTopics(asyncStore);
         adapter.setCheckpointInterval(0);
         adapter.setCleanupInterval(0);
         broker.setPersistenceAdapter(adapter);
@@ -690,7 +719,20 @@ public class DurableSubscriptionKeyConflictTest {
         assertSentDuringActivationIsDelivered(pauseBeforeCursorCount);
     }
 
+    @Test(timeout = 30000)
+    public void testAsyncWriteCompletesAfterActivation() throws Exception {
+        assumeFalse(keepDurableSubsActive);
+        stopBroker();
+        startBroker(true);
+        assertSentDuringActivationIsDelivered(pauseAfterCursorCount, true);
+    }
+
     private void assertSentDuringActivationIsDelivered(AtomicReference<Pause> pauseCursor) throws Exception {
+        assertSentDuringActivationIsDelivered(pauseCursor, false);
+    }
+
+    private void assertSentDuringActivationIsDelivered(AtomicReference<Pause> pauseCursor, boolean asyncStore)
+            throws Exception {
         // With keepDurableSubsActive a durable is activated on a topic whenever it is attached.
         assumeFalse(keepDurableSubsActive);
         var wildcard = new ActiveMQTopic("reconnect.*");
@@ -701,6 +743,7 @@ public class DurableSubscriptionKeyConflictTest {
         var activation = new Pause();
         pauseActivation.set(activation);
         var cursor = new Pause();
+        var write = new CountDownLatch(1);
         var connection = new AtomicReference<Connection>();
         var executor = Executors.newFixedThreadPool(2);
         try {
@@ -714,17 +757,33 @@ public class DurableSubscriptionKeyConflictTest {
             // The reconnect is activating the durable on its topics. Replace one of them meanwhile.
             broker.getAdminView().removeTopic(reconnectTopic.getPhysicalName());
             broker.getDestination(reconnectTopic);
+            if (asyncStore) {
+                var worker = new CountDownLatch(1);
+                adapter.getStore().topicExecutor.submit(() -> {
+                    worker.countDown();
+                    return write.await(10, TimeUnit.SECONDS);
+                });
+                assertTrue("Async writer must be held before the send", worker.await(5, TimeUnit.SECONDS));
+            }
             pauseCursor.set(cursor);
             activation.resume.countDown();
 
             cursor.entered.get(5, TimeUnit.SECONDS);
-            // The send is stored and dispatched while the activation is paused. It must not wait.
-            executor.submit(() -> {
+            var publisher = executor.submit(() -> {
                 send(reconnectTopic, "recreated");
                 return null;
-            }).get(5, TimeUnit.SECONDS);
+            });
+            if (asyncStore) {
+                assertTrue("The send must reach the persistence wait before activation finishes",
+                        waitingForWrite.await(5, TimeUnit.SECONDS));
+                assertFalse("The async write must still be held", publisher.isDone());
+            } else {
+                publisher.get(5, TimeUnit.SECONDS);
+            }
             cursor.resume.countDown();
             MessageConsumer consumer = subscriber.get(5, TimeUnit.SECONDS);
+            write.countDown();
+            publisher.get(5, TimeUnit.SECONDS);
 
             // No second send and no reconnect: the same consumer must get the message.
             var message = consumer.receive(5000);
@@ -738,6 +797,7 @@ public class DurableSubscriptionKeyConflictTest {
         } finally {
             activation.resume.countDown();
             cursor.resume.countDown();
+            write.countDown();
             executor.shutdownNow();
             if (connection.get() != null) {
                 connection.get().close();
