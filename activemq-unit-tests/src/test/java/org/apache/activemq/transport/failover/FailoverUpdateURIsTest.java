@@ -18,6 +18,8 @@ package org.apache.activemq.transport.failover;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicReference;
 
 import jakarta.jms.Connection;
 import jakarta.jms.Message;
@@ -28,10 +30,13 @@ import jakarta.jms.Session;
 
 import junit.framework.TestCase;
 
+import org.apache.activemq.ActiveMQConnection;
 import org.apache.activemq.ActiveMQConnectionFactory;
 import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.TransportConnector;
+import org.apache.activemq.command.ConnectionControl;
 import org.apache.activemq.network.NetworkConnector;
+import org.apache.activemq.transport.DefaultTransportListener;
 import org.apache.activemq.util.Wait;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -131,6 +136,23 @@ public class FailoverUpdateURIsTest extends TestCase {
 
         final ActiveMQConnectionFactory cf = new ActiveMQConnectionFactory("failover:(" + firstTcpUri + ")");
         connection = cf.createConnection();
+
+        // Keep the last broker list that broker 1 sends the client. The failover transport
+        // updates its own URI list from the same ConnectionControl before it reaches this listener.
+        final AtomicReference<String> clientBrokerList = new AtomicReference<>("");
+        ((ActiveMQConnection) connection).addTransportListener(new DefaultTransportListener() {
+            @Override
+            public void onCommand(final Object command) {
+                if (command instanceof ConnectionControl) {
+                    final String connectedBrokers = ((ConnectionControl) command).getConnectedBrokers();
+                    if (connectedBrokers != null && !connectedBrokers.isEmpty()) {
+                        LOG.info("client got broker list: {}", connectedBrokers);
+                        clientBrokerList.set(connectedBrokers);
+                    }
+                }
+            }
+        });
+
         connection.start();
         final Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
         final Queue theQueue = session.createQueue(QUEUE_NAME);
@@ -148,8 +170,13 @@ public class FailoverUpdateURIsTest extends TestCase {
         LOG.info("started brokerService 2");
         bs2.waitUntilStarted();
 
-        assertTrue("bs2 bridge started in time", Wait.waitFor(() ->
-            !bs2.getNetworkConnectors().get(0).activeBridges().isEmpty(), 10000, 200));
+        // The bridge is in activeBridges() before it has connected to broker 1, and broker 1
+        // sends the client the address of broker 2 only once the bridge is connected. If broker 1
+        // stops before that, the client has no other broker to reconnect to and the send below
+        // waits forever.
+        final String secondTcpUri = bs2.getTransportConnectors().get(0).getPublishableConnectString();
+        assertTrue("client got the address of broker 2 in time", Wait.waitFor(() ->
+            Arrays.asList(clientBrokerList.get().split(",")).contains(secondTcpUri), 10000, 200));
 
         LOG.info("stopping brokerService 1");
         bs1.stop();
