@@ -60,6 +60,8 @@ public class TopicRegion extends AbstractRegion {
     protected final ConcurrentMap<SubscriptionKey, DurableTopicSubscription> durableSubscriptions = new ConcurrentHashMap<SubscriptionKey, DurableTopicSubscription>();
     // Reserve the identity until attach, rollback, or unsubscribe has finished.
     private final ConcurrentMap<SubscriptionKey, DurableChange> durableChanges = new ConcurrentHashMap<>();
+    // Keep the original topic's lock even if an interceptor replaces its wrapper.
+    private final ConcurrentMap<ActiveMQDestination, Object> topicLifecycleLocks = new ConcurrentHashMap<>();
     private final LongSequenceGenerator recoveredDurableSubIdGenerator = new LongSequenceGenerator();
     private final SessionId recoveredDurableSubSessionId = new SessionId(new ConnectionId("OFFLINE"), recoveredDurableSubIdGenerator.getNextSequenceId());
     private boolean keepDurableSubsActive;
@@ -444,12 +446,45 @@ public class TopicRegion extends AbstractRegion {
     }
 
     @Override
+    void clearDestinations() {
+        super.clearDestinations();
+        topicLifecycleLocks.clear();
+    }
+
+    @Override
+    void onDestinationAdded(ActiveMQDestination destination, Destination original) {
+        topicLifecycleLocks.put(destination, original instanceof Topic topic ? topic.durableLifecycleLock : new Object());
+    }
+
+    @Override
+    void onDestinationRemoved(ActiveMQDestination destination) {
+        topicLifecycleLocks.remove(destination);
+    }
+
+    @Override
+    public void removeDestination(ConnectionContext context, ActiveMQDestination destination, long timeout) throws Exception {
+        Object lock;
+        while ((lock = topicLifecycleLocks.get(destination)) != null) {
+            // Wait before taking destinationsLock: durable attachment can wait for dispatch,
+            // which may need the region lock to create another destination.
+            synchronized (lock) {
+                if (topicLifecycleLocks.get(destination) == lock) {
+                    super.removeDestination(context, destination, timeout);
+                    return;
+                }
+            }
+        }
+    }
+
+    @Override
     void removeSubscriptionsForDestination(ConnectionContext context, Destination dest) throws Exception {
         super.removeSubscriptionsForDestination(context, dest);
-        // A durable that was restored from the store is not in subscriptions until its client connects.
+        // The scan above goes by the subscriptions map. A durable that was restored from the store
+        // is not in it until its client connects, and a reconnect takes the durable out and puts it
+        // back under its new consumer id, so that scan can miss a durable that is in the map again
+        // by now. Detach every durable that is still attached.
         for (DurableTopicSubscription sub : durableSubscriptions.values()) {
-            if (subscriptions.get(sub.getConsumerInfo().getConsumerId()) != sub
-                    && sub.matches(dest.getActiveMQDestination())) {
+            if (sub.hasDurableDestination(dest.getActiveMQDestination())) {
                 dest.removeSubscription(context, sub, 0L);
             }
         }
