@@ -22,10 +22,16 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.Socket;
+import java.net.SocketAddress;
+import java.net.URI;
 import java.security.cert.X509Certificate;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.management.remote.JMXPrincipal;
 import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
 
 import junit.framework.TestCase;
 import org.apache.activemq.command.ConnectionInfo;
@@ -117,6 +123,80 @@ public class SslTransportTest extends TestCase {
 
     public void testHandshakeRuntimeExceptionClosesSocketBeforeReadingCommands() throws Exception {
         assertHandshakeFailureClosesSocket(new IllegalStateException("TLS provider failed"));
+    }
+
+    public void testConnectingSideHandshakesOnce() throws Exception {
+        AtomicInteger handshakes = new AtomicInteger();
+        SSLSocket socket = new StubSSLSocket(null) {
+            @Override
+            public void connect(SocketAddress endpoint, int timeout) {
+            }
+
+            @Override
+            public InputStream getInputStream() {
+                return new ByteArrayInputStream(new byte[0]);
+            }
+
+            @Override
+            public OutputStream getOutputStream() {
+                return new ByteArrayOutputStream();
+            }
+
+            @Override
+            public void startHandshake() {
+                handshakes.incrementAndGet();
+            }
+        };
+        SSLSocketFactory factory = new SSLSocketFactory() {
+            @Override
+            public Socket createSocket() {
+                return socket;
+            }
+
+            @Override
+            public Socket createSocket(Socket s, String host, int port, boolean autoClose) {
+                return socket;
+            }
+
+            @Override
+            public Socket createSocket(String host, int port) {
+                return socket;
+            }
+
+            @Override
+            public Socket createSocket(String host, int port, InetAddress localHost, int localPort) {
+                return socket;
+            }
+
+            @Override
+            public Socket createSocket(InetAddress host, int port) {
+                return socket;
+            }
+
+            @Override
+            public Socket createSocket(InetAddress address, int port, InetAddress localAddress, int localPort) {
+                return socket;
+            }
+
+            @Override
+            public String[] getDefaultCipherSuites() {
+                return new String[0];
+            }
+
+            @Override
+            public String[] getSupportedCipherSuites() {
+                return new String[0];
+            }
+        };
+        SslTransport transport = new SslTransport(new OpenWireFormat(), factory, new URI("ssl://localhost:61617"), null, false);
+        transport.setCloseAsync(false);
+        transport.setTransportListener(new StubTransportListener());
+        try {
+            transport.start();
+            assertEquals("a second handshake renegotiates the connection", 1, handshakes.get());
+        } finally {
+            transport.stop();
+        }
     }
 
     private void assertHandshakeFailureClosesSocket(Throwable failure) throws Exception {
