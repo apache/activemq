@@ -114,7 +114,7 @@ public class JobSchedulerJmxManagementTests extends JobSchedulerTestSupport {
         final JobSchedulerViewMBean view = getJobSchedulerMBean();
         assertNotNull(view);
         assertTrue(view.getAllJobs().isEmpty());
-        scheduleMessage(10000, 1000, 10);
+        scheduleMessage(2000, 1000, 10);
         assertFalse(view.getAllJobs().isEmpty());
         TabularData jobs = view.getAllJobs();
         assertEquals(1, jobs.size());
@@ -133,7 +133,7 @@ public class JobSchedulerJmxManagementTests extends JobSchedulerTestSupport {
             public boolean isSatisified() throws Exception {
                 return view.getExecutionCount(fixedJobId) > 0;
             }
-        }));
+        }, 10000, 10));
     }
 
     @Override

@@ -17,16 +17,17 @@
 package org.apache.activemq.advisory;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Enumeration;
 import java.util.HashSet;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import jakarta.jms.BytesMessage;
 import jakarta.jms.Connection;
@@ -59,6 +60,7 @@ import org.apache.activemq.command.ActiveMQTopic;
 import org.apache.activemq.command.MessageDispatch;
 import org.apache.activemq.security.SecurityContext;
 import org.apache.activemq.test.annotations.ParallelTest;
+import org.apache.activemq.util.Wait;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -75,12 +77,19 @@ import org.junit.runners.Parameterized.Parameters;
 public class AdvisoryTests {
 
     protected static final int MESSAGE_COUNT = 100;
+    // How long to look for an advisory that must not be sent. A test first waits for
+    // the event that would have caused the advisory, so this only has to cover the
+    // delivery of the advisory to the client.
+    protected static final int NO_ADVISORY_WAIT = 100;
     protected BrokerService broker;
     protected Connection connection;
     protected String bindAddress = ActiveMQConnectionFactory.DEFAULT_BROKER_BIND_URL;
     protected final boolean includeBodyForAdvisory;
     protected final boolean persistent;
-    protected final int EXPIRE_MESSAGE_PERIOD = 3000;
+    protected final int EXPIRE_MESSAGE_PERIOD = 200;
+    // The longest wait for the advisory of a message that the periodic expiry check
+    // has to find. The wait ends when the advisory arrives.
+    protected final int EXPIRE_TASK_TIMEOUT = 5000;
     protected final int DEFAULT_PREFETCH = 50;
 
     @Parameters(name = "includeBodyForAdvisory={0}, persistent={1}")
@@ -108,9 +117,11 @@ public class AdvisoryTests {
         Session s = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
         Queue queue = s.createQueue(getClass().getName());
         MessageConsumer consumer = s.createConsumer(queue);
+        final CountDownLatch consumed = new CountDownLatch(MESSAGE_COUNT);
         consumer.setMessageListener(new MessageListener() {
             @Override
             public void onMessage(Message message) {
+                consumed.countDown();
             }
         });
 
@@ -124,7 +135,10 @@ public class AdvisoryTests {
             m.writeBytes(new byte[1024]);
             producer.send(m);
         }
-        Message msg = advisoryConsumer.receive(1000);
+        // A consumer is reported as slow while it is full and more messages wait for
+        // it. That can no longer happen once it has taken every message.
+        assertTrue(consumed.await(30, TimeUnit.SECONDS));
+        Message msg = advisoryConsumer.receive(NO_ADVISORY_WAIT);
         assertNull(msg);
     }
 
@@ -291,8 +305,9 @@ public class AdvisoryTests {
         assertTrue(enumeration.hasMoreElements());
         assertNotNull(enumeration.nextElement());
 
-        //We should not be sending an advisory for dispatching to a browser
-        Message msg = advisoryConsumer.receive(1000);
+        //We should not be sending an advisory for dispatching to a browser.
+        //The browser has the message, so the dispatch is done.
+        Message msg = advisoryConsumer.receive(NO_ADVISORY_WAIT);
         assertNull(msg);
     }
 
@@ -423,8 +438,8 @@ public class AdvisoryTests {
 
     @Test(timeout = 60000)
     public void testMessageExpiredAdvisoryQueueSubServerTask() throws Exception {
-        testMessageExpiredAdvisoryQueue(new ActiveMQQueue(getClass().getName()), 1000,false,
-            EXPIRE_MESSAGE_PERIOD * 2);
+        testMessageExpiredAdvisoryQueue(new ActiveMQQueue(getClass().getName()), 100,false,
+            EXPIRE_TASK_TIMEOUT);
     }
 
     private void testMessageExpiredAdvisoryQueue(ActiveMQQueue dest, int ttl, boolean createConsumer, int receiveTimeout) throws Exception {
@@ -481,12 +496,16 @@ public class AdvisoryTests {
         // start throwing messages at the consumer
         MessageProducer producer = s.createProducer(dest);
         producer.setTimeToLive(10);
+        long expiration = 0;
         for (int i = 0; i < 10; i++) {
             BytesMessage m = s.createBytesMessage();
             m.writeBytes(new byte[1024]);
             producer.send(m);
+            expiration = m.getJMSExpiration();
         }
-        Thread.sleep(500);
+        //The last message expires last, so after that all of them are expired
+        final long lastExpiration = expiration;
+        assertTrue(Wait.waitFor(() -> System.currentTimeMillis() > lastExpiration, 5000, 10));
 
         //Receiving will trigger the server to discard on dispatch when acks are received
         //Currently the advisory is only fired on dispatch from server or messages added to ta topic
@@ -496,9 +515,6 @@ public class AdvisoryTests {
             assertNull(consumer.receive(10));
         }
 
-        //Should no longer receive discard advisories for expiration
-        assertNull(discardedAdvisoryConsumer.receive(1000));
-
         Message msg = expiredAdvisoryConsumer.receive(1000);
         assertNotNull(msg);
         ActiveMQMessage message = (ActiveMQMessage) msg;
@@ -506,6 +522,10 @@ public class AdvisoryTests {
 
         // should have also gotten advisory for the DLQ
         assertNotNull(dlqConsumer.receive(1000));
+
+        //Should no longer receive discard advisories for expiration. The broker has
+        //expired the messages at this point, as the advisories above show.
+        assertNull(discardedAdvisoryConsumer.receive(NO_ADVISORY_WAIT));
 
         //This should be set
         assertNotNull(message.getProperty(AdvisorySupport.MSG_PROPERTY_ORIGIN_BROKER_URL));
@@ -528,7 +548,7 @@ public class AdvisoryTests {
 
     @Test(timeout = 60000)
     public void testMessageExpiredAdvisoryDurableServerTask() throws Exception {
-        testMessageExpiredDurableAdvisory(getClass().getName(), 2000,false, EXPIRE_MESSAGE_PERIOD * 2);
+        testMessageExpiredDurableAdvisory(getClass().getName(), 100,false, EXPIRE_TASK_TIMEOUT);
     }
 
     private void testMessageExpiredDurableAdvisory(String topic, int ttl, boolean bringDurableOnline,
@@ -670,7 +690,8 @@ public class AdvisoryTests {
         producer.send(m);
 
         Message msg = null;
-        while ((msg = advisoryConsumer.receive(1000)) != null) {
+        // done as soon as there was an advisory for each of the three destinations
+        while (!dests.isEmpty() && (msg = advisoryConsumer.receive(1000)) != null) {
             ActiveMQMessage message = (ActiveMQMessage) msg;
             String dest = (String) message.getProperty(AdvisorySupport.MSG_PROPERTY_DESTINATION);
             dests.remove(dest);
@@ -716,9 +737,6 @@ public class AdvisoryTests {
             @Override
             protected AdvisoryBroker createAdvisoryBroker(Broker broker) {
                 return new AdvisoryBroker(new BrokerFilter(broker) {
-                    // track first connection context used for advisories
-                    private final AtomicReference<ConnectionContext> first = new AtomicReference<>();
-
                     @Override
                     public void send(ProducerBrokerExchange producerExchange,
                             org.apache.activemq.command.Message messageSend) throws Exception {
@@ -727,11 +745,12 @@ public class AdvisoryTests {
                         // This filter is only used by the advisory broker so all published
                         // advisories should be the broker security context
                         if (AdvisorySupport.isAdvisoryTopic(messageSend.getDestination())) {
-                            first.compareAndSet(null, producerExchange.getConnectionContext());
-                            assertEquals(SecurityContext.BROKER_SECURITY_CONTEXT,
-                                    producerExchange.getConnectionContext().getSecurityContext());
-                            // ConnectionContext is reused for each message (but producer exchange is not)
-                            assertSame(first.get(), producerExchange.getConnectionContext());
+                            final ConnectionContext context = producerExchange.getConnectionContext();
+                            assertEquals(SecurityContext.BROKER_SECURITY_CONTEXT, context.getSecurityContext());
+                            // Each advisory is sent with its own copy of the broker context,
+                            // so the object is not the same from one send to the next. The
+                            // copy keeps producer flow control turned off.
+                            assertFalse(context.isProducerFlowControl());
                         }
                     }
                 });
