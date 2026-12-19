@@ -122,6 +122,15 @@ public abstract class SecurityContext {
         return getUserName();
     }
 
+    /**
+     * The verified user name for replacing a live connection. Return null if authentication
+     * did not establish a unique identity. Override this when {@link #getAuthenticatedUserName()}
+     * can fall back to a name that is not the verified identity.
+     */
+    public String getConnectionTakeoverIdentity() {
+        return getAuthenticatedUserName();
+    }
+
     public ConcurrentMap<ActiveMQDestination, ActiveMQDestination> getAuthorizedWriteDests() {
         return authorizedWriteDests;
     }
