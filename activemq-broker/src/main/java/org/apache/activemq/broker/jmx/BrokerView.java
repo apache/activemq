@@ -99,6 +99,11 @@ public class BrokerView implements BrokerViewMBean {
     }
 
     @Override
+    public long getInvalidConnectionUserIdTakeoverCount() {
+        return brokerService.getInvalidConnectionUserIdTakeoverCount();
+    }
+
+    @Override
     public void gc() throws Exception {
         brokerService.getBroker().gc();
         try {
@@ -249,6 +254,7 @@ public class BrokerView implements BrokerViewMBean {
 
     @Override
     public void resetStatistics() {
+        brokerService.resetInvalidConnectionUserIdTakeoverCount();
         safeGetBroker().getDestinationStatistics().reset();
         brokerService.resetInvalidXATransactionOwnerIdCount();
         brokerService.resetOpenTransactionLimitExceededCount();
@@ -257,6 +263,7 @@ public class BrokerView implements BrokerViewMBean {
 
     @Override
     public void enableStatistics() {
+        brokerService.setInvalidConnectionUserIdTakeoverStatisticEnabled(true);
         safeGetBroker().getDestinationStatistics().setEnabled(true);
         brokerService.setInvalidXATransactionOwnerIdStatisticEnabled(true);
         brokerService.setOpenTransactionLimitExceededStatisticEnabled(true);
@@ -265,6 +272,7 @@ public class BrokerView implements BrokerViewMBean {
 
     @Override
     public void disableStatistics() {
+        brokerService.setInvalidConnectionUserIdTakeoverStatisticEnabled(false);
         safeGetBroker().getDestinationStatistics().setEnabled(false);
         brokerService.setInvalidXATransactionOwnerIdStatisticEnabled(false);
         brokerService.setOpenTransactionLimitExceededStatisticEnabled(false);

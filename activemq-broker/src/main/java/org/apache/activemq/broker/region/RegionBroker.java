@@ -44,6 +44,7 @@ import org.apache.activemq.broker.ConsumerBrokerExchange;
 import org.apache.activemq.broker.EmptyBroker;
 import org.apache.activemq.broker.ProducerBrokerExchange;
 import org.apache.activemq.broker.TransportConnection;
+import org.apache.activemq.broker.TransportConnectionState;
 import org.apache.activemq.broker.TransportConnector;
 import org.apache.activemq.broker.region.policy.DeadLetterStrategy;
 import org.apache.activemq.broker.region.policy.PolicyMap;
@@ -259,6 +260,14 @@ public class RegionBroker extends EmptyBroker {
         // Clean up existing duplex network connection if this is a reconnect attempt
         // This was moved from TransportConnection
         cleanupExistingDuplexNetworkConnection(context);
+
+        // Replaces a connection with the same connection id. The plugins that authenticate
+        // are in front of this broker, so a connect they refuse does not get here.
+        if (context.getConnection() instanceof TransportConnection
+                && context.getConnectionState() instanceof TransportConnectionState) {
+            ((TransportConnection) context.getConnection()).claimConnectionId(context,
+                    (TransportConnectionState) context.getConnectionState());
+        }
 
         ConnectionContext oldContext = null;
 
