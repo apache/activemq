@@ -17,6 +17,7 @@
 package org.apache.activemq.bugs;
 
 import org.apache.activemq.ActiveMQConnectionFactory;
+import org.apache.activemq.ActiveMQXAConnectionFactory;
 import org.apache.activemq.broker.BrokerPlugin;
 import org.apache.activemq.broker.BrokerPluginSupport;
 import org.apache.activemq.broker.BrokerService;
@@ -50,7 +51,9 @@ import org.slf4j.LoggerFactory;
 import jakarta.jms.Connection;
 import jakarta.jms.MessageProducer;
 import jakarta.jms.Session;
+import jakarta.jms.XAConnection;
 import javax.management.ObjectName;
+import javax.transaction.xa.XAResource;
 import java.io.IOException;
 import java.io.File;
 import java.io.RandomAccessFile;
@@ -355,6 +358,12 @@ public class MKahaDBTxRecoveryTest {
             ObjectName matchAllPendingTx = new ObjectName("org.apache.activemq:type=Broker,brokerName=localhost,transactionType=RecoveredXaTransaction,xid=*");
             Set<ObjectName> pendingTx = broker.getManagementContext().queryNames(matchAllPendingTx, null);
             assertFalse(pendingTx.isEmpty());
+
+            // it is a local transaction of the broker, so a transaction manager does not get to see it
+            try (XAConnection xaConnection = new ActiveMQXAConnectionFactory("vm://localhost?create=false").createXAConnection()) {
+                XAResource resource = xaConnection.createXASession().getXAResource();
+                assertEquals(0, resource.recover(XAResource.TMSTARTRSCAN).length);
+            }
 
             for (ObjectName pendingXAtxOn: pendingTx) {
                 RecoveredXATransactionViewMBean proxy = (RecoveredXATransactionViewMBean) broker.getManagementContext().newProxyInstance(pendingXAtxOn,

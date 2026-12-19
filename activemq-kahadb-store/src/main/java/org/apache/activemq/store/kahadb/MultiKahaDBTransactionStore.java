@@ -346,6 +346,16 @@ public class MultiKahaDBTransactionStore implements TransactionStore {
         }
     }
 
+    /**
+     * The stores know a local transaction by an XA id that the transactionIdTransformer makes
+     * from it. The same id from a client would be the same transaction for them, and after a
+     * restart it would be finished as a local one.
+     */
+    @Override
+    public boolean isReservedTransactionId(TransactionId txid) {
+        return multiKahaDBPersistenceAdapter.isLocalXid(txid);
+    }
+
     @Override
     public void start() throws Exception {
         if (started.compareAndSet(false, true)) {

@@ -375,6 +375,9 @@ public interface BrokerViewMBean extends Service {
     @MBeanInfo(value="The number of transaction begins refused because the per-connection or broker-wide open transaction limit was reached")
     long getOpenTransactionLimitExceededCount();
 
+    @MBeanInfo(value="The number of commands refused because the transaction id did not belong to the client")
+    long getInvalidTransactionIdCount();
+
     @MBeanInfo("Dedicated Task Runner enabled.")
     boolean isDedicatedTaskRunner();
 

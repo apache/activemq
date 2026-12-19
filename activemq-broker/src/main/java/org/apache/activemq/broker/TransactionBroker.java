@@ -261,6 +261,14 @@ public class TransactionBroker extends BrokerFilter {
         return context.isInRecoveryMode() || context.isInternalTransaction();
     }
 
+    /**
+     * @return true if the store uses such an id for transactions of its own. A client must not
+     *         use it, but the store finishes its own transactions here after a restart.
+     */
+    boolean isReservedTransactionId(TransactionId xid) {
+        return transactionStore.isReservedTransactionId(xid);
+    }
+
     public void beginTransaction(ConnectionContext context, TransactionId xid) throws Exception {
         BrokerService brokerService = getBrokerService();
         if (xid instanceof XATransactionId xaId) {
