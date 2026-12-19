@@ -479,10 +479,12 @@ public class TopicRegion extends AbstractRegion {
     @Override
     void removeSubscriptionsForDestination(ConnectionContext context, Destination dest) throws Exception {
         super.removeSubscriptionsForDestination(context, dest);
-        // A durable that was restored from the store is not in subscriptions until its client connects.
+        // The scan above goes by the subscriptions map. A durable that was restored from the store
+        // is not in it until its client connects, and a reconnect takes the durable out and puts it
+        // back under its new consumer id, so that scan can miss a durable that is in the map again
+        // by now. Detach every durable that is still attached.
         for (DurableTopicSubscription sub : durableSubscriptions.values()) {
-            if (subscriptions.get(sub.getConsumerInfo().getConsumerId()) != sub
-                    && sub.matches(dest.getActiveMQDestination())) {
+            if (sub.hasDurableDestination(dest.getActiveMQDestination())) {
                 dest.removeSubscription(context, sub, 0L);
             }
         }

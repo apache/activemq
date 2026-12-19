@@ -30,8 +30,10 @@ import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Map;
 import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -40,6 +42,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import jakarta.jms.Connection;
 import jakarta.jms.JMSException;
+import jakarta.jms.MessageConsumer;
 import jakarta.jms.MessageProducer;
 import jakarta.jms.Session;
 
@@ -48,10 +51,14 @@ import org.apache.activemq.broker.Broker;
 import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.ConnectionContext;
 import org.apache.activemq.broker.jmx.BrokerViewMBean;
+import org.apache.activemq.broker.region.AbstractRegion;
 import org.apache.activemq.broker.region.Destination;
 import org.apache.activemq.broker.region.DestinationFilter;
 import org.apache.activemq.broker.region.DestinationInterceptor;
+import org.apache.activemq.broker.region.DurableTopicSubscription;
+import org.apache.activemq.broker.region.RegionBroker;
 import org.apache.activemq.broker.region.Subscription;
+import org.apache.activemq.broker.region.TopicRegion;
 import org.apache.activemq.command.ActiveMQDestination;
 import org.apache.activemq.command.ActiveMQTopic;
 import org.apache.activemq.command.ConsumerId;
@@ -60,6 +67,7 @@ import org.apache.activemq.command.SubscriptionInfo;
 import org.apache.activemq.store.DurableSubscriptionConflictException;
 import org.apache.activemq.store.ProxyTopicMessageStore;
 import org.apache.activemq.store.TopicMessageStore;
+import org.apache.activemq.util.SubscriptionKey;
 import org.apache.activemq.util.Wait;
 import org.junit.After;
 import org.junit.Before;
@@ -105,6 +113,13 @@ public class DurableSubscriptionKeyConflictTest {
     private final ActiveMQTopic reconnectTopic = new ActiveMQTopic("reconnect.removed");
     private final ActiveMQTopic wrappedTopic = new ActiveMQTopic("wrapped.removed");
     private final AtomicReference<Pause> pauseReconnect = new AtomicReference<>();
+    private final AtomicReference<Pause> pauseRemoval = new AtomicReference<>();
+    private final AtomicReference<SubscriptionKey> removalPausedOn = new AtomicReference<>();
+    private final Map<SubscriptionKey, Integer> removals = new ConcurrentHashMap<>();
+    private final ActiveMQTopic pausedTopic = new ActiveMQTopic("reconnect.paused");
+    private final AtomicReference<Pause> pauseActivation = new AtomicReference<>();
+    private final AtomicReference<Pause> pauseBeforeCursorCount = new AtomicReference<>();
+    private final AtomicReference<Pause> pauseAfterCursorCount = new AtomicReference<>();
     private BrokerService broker;
     private KahaDBPersistenceAdapter adapter;
     private ActiveMQConnectionFactory factory;
@@ -142,6 +157,20 @@ public class DurableSubscriptionKeyConflictTest {
                         }
                         super.addSubscription(context, subscription);
                     }
+
+                    @Override
+                    public void removeSubscription(ConnectionContext context, Subscription subscription,
+                            long lastDeliveredSequenceId) throws Exception {
+                        if (subscription instanceof DurableTopicSubscription durable) {
+                            removals.merge(durable.getSubscriptionKey(), 1, Integer::sum);
+                            Pause pause = pauseRemoval.getAndSet(null);
+                            if (pause != null) {
+                                removalPausedOn.set(durable.getSubscriptionKey());
+                                pause.pause();
+                            }
+                        }
+                        super.removeSubscription(context, subscription, lastDeliveredSequenceId);
+                    }
                 };
             }
 
@@ -162,6 +191,12 @@ public class DurableSubscriptionKeyConflictTest {
                 return new ProxyTopicMessageStore(store) {
                     @Override
                     public SubscriptionInfo lookupSubscription(String clientId, String name) throws IOException {
+                        if (pausedTopic.equals(destination)) {
+                            Pause pause = pauseActivation.getAndSet(null);
+                            if (pause != null) {
+                                pause.pause();
+                            }
+                        }
                         SubscriptionInfo stored = super.lookupSubscription(clientId, name);
                         if (stored == null && rejectAfterStoreAdd.get() && otherClientId.equals(clientId)
                                 && otherSubscription.equals(name)) {
@@ -177,6 +212,24 @@ public class DurableSubscriptionKeyConflictTest {
                             }
                         }
                         return stored;
+                    }
+
+                    @Override
+                    public int getMessageCount(String clientId, String subscriberName) throws IOException {
+                        if (reconnectTopic.equals(destination)) {
+                            Pause pause = pauseBeforeCursorCount.getAndSet(null);
+                            if (pause != null) {
+                                pause.pause();
+                            }
+                        }
+                        int count = super.getMessageCount(clientId, subscriberName);
+                        if (reconnectTopic.equals(destination)) {
+                            Pause pause = pauseAfterCursorCount.getAndSet(null);
+                            if (pause != null) {
+                                pause.pause();
+                            }
+                        }
+                        return count;
                     }
 
                     @Override
@@ -543,6 +596,155 @@ public class DurableSubscriptionKeyConflictTest {
         }
     }
 
+    @Test(timeout = 30000)
+    public void testTopicRemovalDetachesDurableThatReconnects() throws Exception {
+        var wildcard = new ActiveMQTopic("reconnect.*");
+        var first = new SubscriptionKey("reconnect-first", "first");
+        var second = new SubscriptionKey("reconnect-second", "second");
+        broker.getDestination(reconnectTopic);
+        createOfflineSubscription(first.getClientId(), wildcard, first.getSubscriptionName());
+        createOfflineSubscription(second.getClientId(), wildcard, second.getSubscriptionName());
+        // After a restart a durable is not registered under a consumer id until its client connects.
+        stopBroker();
+        startBroker();
+
+        var pause = new Pause();
+        pauseRemoval.set(pause);
+        var connection = new AtomicReference<Connection>();
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var removal = executor.submit(() -> {
+                broker.getAdminView().removeTopic(reconnectTopic.getPhysicalName());
+                return null;
+            });
+            pause.entered.get(5, TimeUnit.SECONDS);
+            // The removal is past the registered subscriptions and is detaching the first durable.
+            // The other durable reconnects, and is registered again before the removal gets to it.
+            var reconnecting = first.equals(removalPausedOn.get()) ? second : first;
+            var subscriber = executor.submit(() -> {
+                connection.set(connect(reconnecting.getClientId()));
+                connection.get().start();
+                return connection.get().createSession(false, Session.AUTO_ACKNOWLEDGE)
+                        .createDurableSubscriber(wildcard, reconnecting.getSubscriptionName());
+            });
+            var region = (AbstractRegion) ((RegionBroker) broker.getRegionBroker()).getTopicRegion();
+            assertTrue("Reconnect must register the durable while the removal is paused",
+                    Wait.waitFor(() -> region.getSubscriptions().values().stream().anyMatch(
+                            sub -> sub instanceof DurableTopicSubscription durable
+                                    && reconnecting.equals(durable.getSubscriptionKey())), 5000, 10));
+            pause.resume.countDown();
+            removal.get(5, TimeUnit.SECONDS);
+            subscriber.get(5, TimeUnit.SECONDS);
+            connection.get().close();
+
+            // The durable must be attached to the recreated topic like any other, and keep
+            // what is published while its client is offline.
+            broker.getDestination(reconnectTopic);
+            createOfflineSubscription(reconnecting.getClientId(), wildcard, reconnecting.getSubscriptionName());
+            send(reconnectTopic, "recreated");
+            assertReceived(reconnecting.getClientId(), reconnecting.getSubscriptionName(), wildcard, "recreated");
+        } finally {
+            pause.resume.countDown();
+            executor.shutdownNow();
+            if (connection.get() != null) {
+                connection.get().close();
+            }
+        }
+    }
+
+    @Test(timeout = 30000)
+    public void testTopicRemovalDetachesEachDurableOnce() throws Exception {
+        var wildcard = new ActiveMQTopic("reconnect.*");
+        var restored = new SubscriptionKey("removal-restored", "restored");
+        var offline = new SubscriptionKey("removal-offline", "offline");
+        var connected = new SubscriptionKey("removal-connected", "connected");
+        broker.getDestination(reconnectTopic);
+        createOfflineSubscription(restored.getClientId(), wildcard, restored.getSubscriptionName());
+        // After a restart this durable is not registered under a consumer id.
+        stopBroker();
+        startBroker();
+        // These two are registered: one has disconnected, the other is still connected.
+        createOfflineSubscription(offline.getClientId(), reconnectTopic, offline.getSubscriptionName());
+        try (Connection connection = connect(connected.getClientId())) {
+            connection.createSession(false, Session.AUTO_ACKNOWLEDGE)
+                    .createDurableSubscriber(wildcard, connected.getSubscriptionName());
+            removals.clear();
+            broker.getAdminView().removeTopic(reconnectTopic.getPhysicalName());
+        }
+
+        assertEquals("A destination wrapper must see each durable removed once",
+                Map.of(restored, 1, offline, 1, connected, 1), removals);
+    }
+
+    @Test(timeout = 30000)
+    public void testTopicRecreatedDuringReconnectIsActivated() throws Exception {
+        // The cursor has counted what the store holds on the recreated topic, and the durable
+        // is not active yet. What is sent now is not in that count.
+        assertSentDuringActivationIsDelivered(pauseAfterCursorCount);
+    }
+
+    @Test(timeout = 30000)
+    public void testMessageStoredBeforeCursorCountIsCountedOnce() throws Exception {
+        // The cursor is about to count what the store holds on the recreated topic. What is
+        // sent now is stored first, so it is in that count.
+        assertSentDuringActivationIsDelivered(pauseBeforeCursorCount);
+    }
+
+    private void assertSentDuringActivationIsDelivered(AtomicReference<Pause> pauseCursor) throws Exception {
+        // With keepDurableSubsActive a durable is activated on a topic whenever it is attached.
+        assumeFalse(keepDurableSubsActive);
+        var wildcard = new ActiveMQTopic("reconnect.*");
+        broker.getDestination(pausedTopic);
+        broker.getDestination(reconnectTopic);
+        createOfflineSubscription(otherClientId, wildcard, otherSubscription);
+
+        var activation = new Pause();
+        pauseActivation.set(activation);
+        var cursor = new Pause();
+        var connection = new AtomicReference<Connection>();
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var subscriber = executor.submit(() -> {
+                connection.set(connect(otherClientId));
+                connection.get().start();
+                return connection.get().createSession(false, Session.AUTO_ACKNOWLEDGE)
+                        .createDurableSubscriber(wildcard, otherSubscription);
+            });
+            activation.entered.get(5, TimeUnit.SECONDS);
+            // The reconnect is activating the durable on its topics. Replace one of them meanwhile.
+            broker.getAdminView().removeTopic(reconnectTopic.getPhysicalName());
+            broker.getDestination(reconnectTopic);
+            pauseCursor.set(cursor);
+            activation.resume.countDown();
+
+            cursor.entered.get(5, TimeUnit.SECONDS);
+            // The send is stored and dispatched while the activation is paused. It must not wait.
+            executor.submit(() -> {
+                send(reconnectTopic, "recreated");
+                return null;
+            }).get(5, TimeUnit.SECONDS);
+            cursor.resume.countDown();
+            MessageConsumer consumer = subscriber.get(5, TimeUnit.SECONDS);
+
+            // No second send and no reconnect: the same consumer must get the message.
+            var message = consumer.receive(5000);
+            assertNotNull("Durable must receive what was sent to the recreated topic during its reconnect", message);
+            assertEquals("recreated", message.getBody(String.class));
+
+            var durable = ((TopicRegion) ((RegionBroker) broker.getRegionBroker()).getTopicRegion())
+                    .lookupSubscription(otherSubscription, otherClientId);
+            assertTrue("Cursor must count the message once, pending: " + durable.getPendingQueueSize(),
+                    Wait.waitFor(() -> durable.getPendingQueueSize() == 0, 5000, 10));
+        } finally {
+            activation.resume.countDown();
+            cursor.resume.countDown();
+            executor.shutdownNow();
+            if (connection.get() != null) {
+                connection.get().close();
+            }
+        }
+    }
+
     private void assertGetsConflictingTopicOnceOwnerIsGone(ActiveMQTopic subscribed, ActiveMQTopic own,
             ActiveMQTopic conflicting) throws Exception {
         // Both can connect while the owner has the record, the other one without the topic.
@@ -563,11 +765,16 @@ public class DurableSubscriptionKeyConflictTest {
     }
 
     private void assertReceived(ActiveMQTopic subscribed, String... expected) throws Exception {
+        assertReceived(otherClientId, otherSubscription, subscribed, expected);
+    }
+
+    private void assertReceived(String clientId, String subscription, ActiveMQTopic subscribed, String... expected)
+            throws Exception {
         var received = new TreeSet<String>();
-        try (Connection connection = connect(otherClientId)) {
+        try (Connection connection = connect(clientId)) {
             connection.start();
             Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
-            try (var subscriber = session.createDurableSubscriber(subscribed, otherSubscription)) {
+            try (var subscriber = session.createDurableSubscriber(subscribed, subscription)) {
                 for (int i = 0; i < expected.length; i++) {
                     var message = subscriber.receive(2000);
                     if (message != null) {
