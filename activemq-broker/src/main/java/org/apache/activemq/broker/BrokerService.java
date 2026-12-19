@@ -176,6 +176,7 @@ public class BrokerService implements Service {
     private File dataDirectoryFile;
     private File tmpDataDirectory;
     private Broker broker;
+    private volatile TransactionBroker transactionBroker;
     private BrokerView adminView;
     private ManagementContext managementContext;
     private ObjectName brokerObjectName;
@@ -293,10 +294,12 @@ public class BrokerService implements Service {
     private volatile int maxOpenLocalTransactionsPerConnection = OPEN_TRANSACTION_LIMIT_DISABLED;
     private volatile int maxOpenTransactions = OPEN_TRANSACTION_LIMIT_DISABLED;
     private final AtomicInteger openTransactionCount = new AtomicInteger();
-    // Broker-wide total; each connector's count is its child and each connection's
+    // Broker-wide totals; each connector's count is a child and each connection's
     // count is the connector's child, so a refusal counted on a connection rolls up.
     private final CountStatisticImpl openTransactionLimitExceeded = new CountStatisticImpl("openTransactionLimitExceeded",
             "The number of transaction begins refused because an open transaction limit was reached");
+    private final CountStatisticImpl invalidTransactionIds = new CountStatisticImpl("invalidTransactionIds",
+            "The number of commands refused because the transaction id did not belong to the client");
     private int maxInflatedDataSize = OpenWireFormat.DEFAULT_MAX_INFLATED_DATA_SIZE;
 
     static {
@@ -2492,6 +2495,7 @@ public class BrokerService implements Service {
         regionBroker.getDestinationStatistics().setEnabled(enableStatistics);
         invalidXATransactionOwnerIds.setEnabled(enableStatistics);
         openTransactionLimitExceeded.setEnabled(enableStatistics);
+        invalidTransactionIds.setEnabled(enableStatistics);
         regionBroker.setAllowTempAutoCreationOnSend(isAllowTempAutoCreationOnSend());
         invalidConnectionUserIdTakeovers.setEnabled(enableStatistics);
         if (brokerId != null) {
@@ -2559,7 +2563,8 @@ public class BrokerService implements Service {
             }
         }
         broker = new CompositeDestinationBroker(broker);
-        broker = new TransactionBroker(broker, getPersistenceAdapter().createTransactionStore());
+        transactionBroker = new TransactionBroker(broker, getPersistenceAdapter().createTransactionStore());
+        broker = transactionBroker;
         if (isPopulateJMSXUserID()) {
             UserIDBroker userIDBroker = new UserIDBroker(broker);
             userIDBroker.setUseAuthenticatePrincipal(isUseAuthenticatedPrincipalForJMSXUserID());
@@ -2843,6 +2848,7 @@ public class BrokerService implements Service {
         }
         connector.getStatistics().setEnabled(enableStatistics);
         connector.getStatistics().getOpenTransactionLimitExceeded().setParent(openTransactionLimitExceeded);
+        connector.getStatistics().getInvalidTransactionIds().setParent(invalidTransactionIds);
         if(connector.isAutoStart()) {
             connector.start();
         }
@@ -2966,6 +2972,15 @@ public class BrokerService implements Service {
             }
         }
         return this.scheduler;
+    }
+
+    /**
+     * @return the broker that holds the transactions, also while this broker stops, or null if
+     *         the broker has not been created. For work that the broker does by itself below it,
+     *         such as sending a scheduled message.
+     */
+    public TransactionBroker getTransactionBroker() {
+        return transactionBroker;
     }
 
     public Broker getRegionBroker() {
@@ -3632,6 +3647,29 @@ public class BrokerService implements Service {
      */
     public void setOpenTransactionLimitExceededStatisticEnabled(boolean enabled) {
         openTransactionLimitExceeded.setEnabled(enabled);
+    }
+
+    /**
+     * @return the number of commands refused because the transaction id did not belong to
+     * the client, summed over the transport connectors of the broker. The connector that the
+     * vm transport creates by itself is not one of them. ActiveMQ clients only use ids of their
+     * own connection, so the count is normally zero. Like the other broker statistics it is
+     * only counted while statistics are enabled (see {@link #setEnableStatistics(boolean)}).
+     */
+    public long getInvalidTransactionIdCount() {
+        return invalidTransactionIds.getCount();
+    }
+
+    public void resetInvalidTransactionIdCount() {
+        invalidTransactionIds.reset();
+    }
+
+    /**
+     * Enables or disables counting of invalid transaction ids at the broker level, as JMX
+     * enable/disableStatistics does for the broker's destination statistics.
+     */
+    public void setInvalidTransactionIdStatisticEnabled(boolean enabled) {
+        invalidTransactionIds.setEnabled(enabled);
     }
 
     public int getMaxInflatedDataSize() {
