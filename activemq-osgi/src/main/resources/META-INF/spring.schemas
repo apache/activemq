@@ -103,6 +103,7 @@ http\://activemq.apache.org/schema/core/activemq-core-5.19.10.xsd=activemq.xsd
 http\://activemq.apache.org/schema/core/activemq-core-5.19.11.xsd=activemq.xsd
 http\://activemq.apache.org/schema/core/activemq-core-5.19.12.xsd=activemq.xsd
 http\://activemq.apache.org/schema/core/activemq-core-5.19.13.xsd=activemq.xsd
+http\://activemq.apache.org/schema/core/activemq-core-5.19.14.xsd=activemq.xsd
 
 http\://camel.apache.org/schema/spring/camel-spring.xsd=camel-spring.xsd
 
