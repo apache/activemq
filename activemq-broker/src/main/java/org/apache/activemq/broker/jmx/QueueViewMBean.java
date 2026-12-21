@@ -229,6 +229,23 @@ public interface QueueViewMBean extends DestinationViewMBean {
      */
     void setUseMessageGroups(@MBeanInfo("useMessageGroups") boolean useMessageGroups);
 
+    /**
+     * @return true if all consumers of this queue are exclusive, also without the exclusive option
+     */
+    @MBeanInfo("All consumers of this queue are exclusive by default, only one at a time gets messages")
+    boolean isAllConsumersExclusiveByDefault();
+
+    /**
+     * @param allConsumersExclusiveByDefault true to send the messages to only one consumer at a time
+     */
+    void setAllConsumersExclusiveByDefault(@MBeanInfo("allConsumersExclusiveByDefault") boolean allConsumersExclusiveByDefault);
+
+    /**
+     * @return the ConsumerId of the consumer that is selected as the exclusive one, null if there is none
+     */
+    @MBeanInfo("ConsumerId of the exclusive consumer that gets the messages now, null if there is none")
+    String getExclusiveConsumer();
+
     @MBeanInfo("pause dispatch to consumers")
     void pause();
 

@@ -259,6 +259,25 @@ public class QueueView extends DestinationView implements QueueViewMBean {
     }
 
     @Override
+    public boolean isAllConsumersExclusiveByDefault() {
+        var queue = (Queue) destination;
+        return queue.isAllConsumersExclusiveByDefault();
+    }
+
+    @Override
+    public void setAllConsumersExclusiveByDefault(boolean allConsumersExclusiveByDefault) {
+        var queue = (Queue) destination;
+        queue.setAllConsumersExclusiveByDefault(allConsumersExclusiveByDefault);
+    }
+
+    @Override
+    public String getExclusiveConsumer() {
+        var queue = (Queue) destination;
+        var consumerId = queue.getExclusiveConsumerId();
+        return consumerId != null ? consumerId.toString() : null;
+    }
+
+    @Override
     public void pause() {
         Queue queue = (Queue) destination;
         queue.pauseDispatch();
