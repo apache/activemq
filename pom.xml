@@ -101,7 +101,7 @@
     <prometheus-metrics-version>1.8.0</prometheus-metrics-version>
     <rome-version>2.1.2</rome-version>
     <shiro-version>2.2.1</shiro-version>
-    <opentelemetry-version>1.69.0</opentelemetry-version>
+    <opentelemetry-version>1.69.1</opentelemetry-version>
     <slf4j-version>2.0.20</slf4j-version>
     <spring-version>7.1.1</spring-version>
     <spring-version-range>[7,8)</spring-version-range>
