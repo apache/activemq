@@ -545,7 +545,7 @@ public abstract class AbstractInactivityMonitor extends TransportFilter {
     private static void cancelTimers(ScheduledThreadPoolExecutor... timers) {
         for (ScheduledThreadPoolExecutor timer : timers) {
             if (timer != null) {
-                timer.shutdownNow();
+                timer.shutdown();
             }
         }
     }
