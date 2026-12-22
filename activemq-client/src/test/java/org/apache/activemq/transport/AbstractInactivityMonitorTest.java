@@ -27,6 +27,7 @@ import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntSupplier;
@@ -86,6 +87,35 @@ public class AbstractInactivityMonitorTest {
     }
 
     @Test(timeout = 30_000)
+    public void connectTimeoutIsNotLostWhenItIsDueBeforeTheTaskIsStored() throws Exception {
+        final CountDownLatch timedOut = new CountDownLatch(1);
+        final TestMonitor monitor = monitor(NEVER);
+        monitor.setTransportListener(new DefaultTransportListener() {
+            @Override
+            public void onException(IOException error) {
+                timedOut.countDown();
+            }
+        });
+
+        // The check is due, and its thread has time to run it, before schedule() returns
+        setTimer("READ_CHECK_TIMER", new ScheduledThreadPoolExecutor(1) {
+            @Override
+            public ScheduledFuture<?> schedule(Runnable command, long delay, TimeUnit unit) {
+                final ScheduledFuture<?> task = super.schedule(command, delay, unit);
+                try {
+                    task.get(500, TimeUnit.MILLISECONDS);
+                } catch (Exception stillRunning) {
+                    // it waits for the caller of this method
+                }
+                return task;
+            }
+        });
+
+        monitor.startConnectCheckTask(1);
+        assertTrue(timedOut.await(10, TimeUnit.SECONDS));
+    }
+
+    @Test(timeout = 30_000)
     public void checksGoOnAfterOneFails() throws Exception {
         final CountDownLatch checks = new CountDownLatch(3);
         final TestMonitor monitor = new TestMonitor(20, () -> {
@@ -107,6 +137,12 @@ public class AbstractInactivityMonitorTest {
         final Field field = AbstractInactivityMonitor.class.getDeclaredField(name);
         field.setAccessible(true);
         return (ScheduledThreadPoolExecutor) field.get(null);
+    }
+
+    private static void setTimer(String name, ScheduledThreadPoolExecutor timer) throws Exception {
+        final Field field = AbstractInactivityMonitor.class.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(null, timer);
     }
 
     /** A transport that does nothing. Each read check asks it for its receive counter. */

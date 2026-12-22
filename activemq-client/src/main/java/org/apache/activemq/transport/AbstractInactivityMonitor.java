@@ -84,16 +84,23 @@ public abstract class AbstractInactivityMonitor extends TransportFilter {
 
     private final Runnable connectChecker = new Runnable() {
 
-        private final long startTime = System.currentTimeMillis();
-
         @Override
         public void run() {
-            long now = System.currentTimeMillis();
+            // The check runs once, after the timeout. The lock makes it wait until
+            // startConnectCheckTask() has stored the task, or it could look too early,
+            // find none and leave the connection without a timeout.
+            final ThreadPoolExecutor asyncTasks;
+            synchronized (AbstractInactivityMonitor.this) {
+                if (connectCheckerTask == null) {
+                    return;
+                }
+                asyncTasks = ASYNC_TASKS;
+            }
 
-            if ((now - startTime) >= connectAttemptTimeout && connectCheckerTask != null && !ASYNC_TASKS.isShutdown()) {
+            if (!asyncTasks.isShutdown()) {
                 LOG.debug("No connection attempt made in time for {}! Throwing InactivityIOException.", AbstractInactivityMonitor.this.toString());
                 try {
-                    ASYNC_TASKS.execute(new Runnable() {
+                    asyncTasks.execute(new Runnable() {
                         @Override
                         public void run() {
                             onException(new InactivityIOException(
@@ -101,7 +108,7 @@ public abstract class AbstractInactivityMonitor extends TransportFilter {
                         }
                     });
                 } catch (RejectedExecutionException ex) {
-                    if (!ASYNC_TASKS.isShutdown()) {
+                    if (!asyncTasks.isShutdown()) {
                         LOG.error("Async connection timeout task was rejected from the executor: ", ex);
                         throw ex;
                     }
