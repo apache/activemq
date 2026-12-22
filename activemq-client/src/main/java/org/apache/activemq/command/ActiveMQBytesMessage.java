@@ -899,7 +899,6 @@ public class ActiveMQBytesMessage extends ActiveMQMessage implements BytesMessag
 
     protected byte[] decompress(ByteSequence dataSequence) throws IOException {
         Inflater inflater = new Inflater();
-        ByteArrayOutputStream decompressed = new ByteArrayOutputStream();
         try {
             length = ByteSequenceData.readIntBig(dataSequence);
             // verify the length of the buffer is not larger than maxInflatedDataSize
@@ -911,13 +910,11 @@ public class ActiveMQBytesMessage extends ActiveMQMessage implements BytesMessag
             if (count != length) {
                 throw new IllegalStateException("Inflated buffer size is different than expected size of " + length);
             }
-            decompressed.write(buffer, 0, count);
-            return decompressed.toByteArray();
+            return buffer;
         } catch (Exception e) {
             throw new IOException(e);
         } finally {
             inflater.end();
-            decompressed.close();
         }
     }
 
