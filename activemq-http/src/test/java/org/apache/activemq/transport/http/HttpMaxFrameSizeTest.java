@@ -52,18 +52,12 @@ public class HttpMaxFrameSizeTest {
 
     @Test
     public void sendOversizedMessageTest() throws Exception {
-
         try {
-
             send(5000);
-
             Assert.fail("Expected JMSException: maxFrameSize should have been enforced");
-
         } catch (JMSException jmsException) {
             Assert.assertTrue(jmsException.getMessage().contains("405 Method Not Allowed"));
-
         }
-
     }
 
     @Test
