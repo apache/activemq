@@ -471,9 +471,10 @@ public final class IOHelper {
     }
 
     public static void copySingleFile(File src, File dest) throws IOException {
-        FileInputStream fileSrc = new FileInputStream(src);
-        FileOutputStream fileDest = new FileOutputStream(dest);
-        copyInputStream(fileSrc, fileDest);
+        try (FileInputStream fileSrc = new FileInputStream(src);
+             FileOutputStream fileDest = new FileOutputStream(dest)) {
+            copyInputStream(fileSrc, fileDest);
+        }
     }
 
     public static void copyInputStream(InputStream in, OutputStream out) throws IOException {
