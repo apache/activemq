@@ -26,15 +26,20 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.activemq.broker.BrokerService;
+import org.apache.activemq.command.ActiveMQTextMessage;
+import org.apache.activemq.command.ActiveMQTopic;
 import org.apache.activemq.command.Command;
 import org.apache.activemq.command.ConnectionInfo;
 import org.apache.activemq.command.ProducerInfo;
 import org.apache.activemq.command.RemoveInfo;
 import org.apache.activemq.command.Response;
+import org.apache.activemq.transport.mqtt.strategy.MQTTDefaultSubscriptionStrategy;
 import org.apache.activemq.transport.mqtt.strategy.MQTTSubscriptionStrategy;
+import org.fusesource.mqtt.client.QoS;
 import org.fusesource.mqtt.codec.CONNACK;
 import org.fusesource.mqtt.codec.CONNECT;
 import org.fusesource.mqtt.codec.MQTTFrame;
+import org.fusesource.mqtt.codec.PUBLISH;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.experimental.categories.Category;
@@ -133,5 +138,34 @@ public class MQTTProtocolConverterTest {
         ArgumentCaptor<RemoveInfo> removeInfo = ArgumentCaptor.forClass(RemoveInfo.class);
         Mockito.verify(transport, times(1)).sendToActiveMQ(removeInfo.capture());
 
+    }
+
+    @Test
+    public void testConvertPersistentMessageUsesAtLeastOnce() throws Exception {
+        assertEquals(QoS.AT_LEAST_ONCE, convertMessage(true, null).qos());
+    }
+
+    @Test
+    public void testConvertNonPersistentMessageUsesAtMostOnce() throws Exception {
+        assertEquals(QoS.AT_MOST_ONCE, convertMessage(false, null).qos());
+    }
+
+    @Test
+    public void testConvertMessagePrefersQoSProperty() throws Exception {
+        assertEquals(QoS.AT_MOST_ONCE, convertMessage(true, QoS.AT_MOST_ONCE).qos());
+        assertEquals(QoS.EXACTLY_ONCE, convertMessage(false, QoS.EXACTLY_ONCE).qos());
+    }
+
+    private PUBLISH convertMessage(boolean persistent, QoS qosProperty) throws Exception {
+        MQTTProtocolConverter converter = new MQTTProtocolConverter(transport, broker);
+        converter.setSubsciptionStrategy(new MQTTDefaultSubscriptionStrategy());
+
+        ActiveMQTextMessage message = new ActiveMQTextMessage();
+        message.setDestination(new ActiveMQTopic("foo"));
+        message.setPersistent(persistent);
+        if (qosProperty != null) {
+            message.setIntProperty(MQTTProtocolConverter.QOS_PROPERTY_NAME, qosProperty.ordinal());
+        }
+        return converter.convertMessage(message);
     }
 }

@@ -80,6 +80,12 @@ public class MQTTVirtualTopicSubscriptionsTest extends MQTTTest {
     }
 
     @Override
+    @Test(timeout = 60 * 1000)
+    public void testUnackedPersistentJMSMessageIsRedelivered() throws Exception {
+        doTestUnackedPersistentJMSMessageIsRedelivered("VirtualTopic.foo.far");
+    }
+
+    @Override
     @Test(timeout = 30 * 10000)
     public void testJmsMapping() throws Exception {
         doTestJmsMapping("VirtualTopic.test.foo");

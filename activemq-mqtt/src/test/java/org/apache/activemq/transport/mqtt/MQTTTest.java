@@ -42,6 +42,7 @@ import java.util.regex.Pattern;
 
 import jakarta.jms.BytesMessage;
 import jakarta.jms.Connection;
+import jakarta.jms.DeliveryMode;
 import jakarta.jms.Destination;
 import jakarta.jms.MessageConsumer;
 import jakarta.jms.MessageProducer;
@@ -1130,6 +1131,43 @@ public class MQTTTest extends MQTTTestSupport {
         }
         provider.disconnect();
         activeMQConnection.close();
+    }
+
+    @Test(timeout = 60 * 1000)
+    public void testUnackedPersistentJMSMessageIsRedelivered() throws Exception {
+        doTestUnackedPersistentJMSMessageIsRedelivered("foo.far");
+    }
+
+    protected void doTestUnackedPersistentJMSMessageIsRedelivered(String destinationName) throws Exception {
+        final MQTT mqtt = createMQTTConnection("jms-persistent", false);
+        BlockingConnection connection = mqtt.blockingConnection();
+        connection.connect();
+        connection.subscribe(new Topic[] { new Topic("foo/far", QoS.AT_LEAST_ONCE) });
+
+        ActiveMQConnection activeMQConnection = (ActiveMQConnection) cf.createConnection();
+        activeMQConnection.start();
+        Session s = activeMQConnection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        MessageProducer producer = s.createProducer(s.createTopic(destinationName));
+        producer.setDeliveryMode(DeliveryMode.PERSISTENT);
+        producer.send(s.createTextMessage("persistent"));
+        activeMQConnection.close();
+
+        Message message = connection.receive(5, TimeUnit.SECONDS);
+        assertNotNull("Should get a message", message);
+        assertEquals("persistent", new String(message.getPayload()));
+
+        // reconnect without acknowledging the message
+        connection.disconnect();
+        connection = mqtt.blockingConnection();
+        connection.connect();
+
+        message = connection.receive(5, TimeUnit.SECONDS);
+        assertNotNull("Should get the unacknowledged message again", message);
+        assertEquals("persistent", new String(message.getPayload()));
+        message.ack();
+
+        connection.unsubscribe(new String[] { "foo/far" });
+        connection.disconnect();
     }
 
     // The following test will corrupt a message and test the MQTT

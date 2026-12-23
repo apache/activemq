@@ -587,7 +587,7 @@ public class MQTTProtocolConverter {
             qoS = QoS.values()[ordinal];
 
         } else {
-            qoS = message.isPersistent() ? QoS.AT_MOST_ONCE : QoS.AT_LEAST_ONCE;
+            qoS = message.isPersistent() ? QoS.AT_LEAST_ONCE : QoS.AT_MOST_ONCE;
         }
         result.qos(qoS);
         if (message.getBooleanProperty(RetainedMessageSubscriptionRecoveryPolicy.RETAINED_PROPERTY)) {
