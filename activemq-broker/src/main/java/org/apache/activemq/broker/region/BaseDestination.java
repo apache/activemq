@@ -949,7 +949,7 @@ public abstract class BaseDestination implements Destination {
         destinationStatistics.getDuplicateFromStore().increment();
         ConnectionContext connectionContext = createConnectionContext();
         getLog().warn("{}{}, redirecting {} for dlq processing", DUPLICATE_FROM_STORE_MSG_PREFIX, destination, message.getMessageId());
-        Throwable cause = new Throwable(DUPLICATE_FROM_STORE_MSG_PREFIX + destination);
+        Throwable cause = new DuplicateFromStoreException(DUPLICATE_FROM_STORE_MSG_PREFIX + destination);
         message.setRegionDestination(this);
         if(this.isSendDuplicateFromStoreToDLQ()) {
             broker.getRoot().sendToDeadLetterQueue(connectionContext, message, null, cause);

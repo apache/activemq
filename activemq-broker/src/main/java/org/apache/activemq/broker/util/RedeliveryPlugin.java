@@ -25,6 +25,7 @@ import org.apache.activemq.broker.BrokerPluginSupport;
 import org.apache.activemq.broker.ConnectionContext;
 import org.apache.activemq.broker.ProducerBrokerExchange;
 import org.apache.activemq.broker.region.Destination;
+import org.apache.activemq.broker.region.DuplicateFromStoreException;
 import org.apache.activemq.broker.region.MessageReference;
 import org.apache.activemq.broker.region.Subscription;
 import org.apache.activemq.broker.region.policy.RedeliveryPolicyMap;
@@ -37,8 +38,6 @@ import org.apache.activemq.filter.AnyDestination;
 import org.apache.activemq.state.ProducerState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-
-import static org.apache.activemq.broker.region.BaseDestination.DUPLICATE_FROM_STORE_MSG_PREFIX;
 
 /**
  * Replace regular DLQ handling with redelivery via a resend to the original destination
@@ -130,7 +129,7 @@ public class RedeliveryPlugin extends BrokerPluginSupport {
 
     @Override
     public boolean sendToDeadLetterQueue(ConnectionContext context, MessageReference messageReference, Subscription subscription, Throwable poisonCause) {
-        if (messageReference.isExpired() || (poisonCause != null && poisonCause.getMessage() != null && poisonCause.getMessage().contains(DUPLICATE_FROM_STORE_MSG_PREFIX))) {
+        if (messageReference.isExpired() || poisonCause instanceof DuplicateFromStoreException) {
             // there are three uses of  sendToDeadLetterQueue, we are only interested in valid messages
             return super.sendToDeadLetterQueue(context, messageReference, subscription, poisonCause);
         } else {
