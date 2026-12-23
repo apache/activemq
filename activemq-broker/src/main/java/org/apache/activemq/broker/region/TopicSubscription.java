@@ -408,30 +408,36 @@ public class TopicSubscription extends AbstractSubscription {
         //Allow disabling inflight stats to save memory usage
         if (isUseTopicSubscriptionInflightStats()) {
             synchronized(dispatchLock) {
-                boolean inAckRange = false;
-                List<DispatchedNode> removeList = new ArrayList<>();
-                for (final DispatchedNode node : dispatched) {
-                    MessageId messageId = node.getMessageId();
-                    if (ack.getFirstMessageId() == null
-                            || ack.getFirstMessageId().equals(messageId)) {
-                        inAckRange = true;
+                int first = -1;
+                int end = 0;
+                for (int i = 0; i < dispatched.size(); i++) {
+                    MessageId messageId = dispatched.get(i).getMessageId();
+                    if (first < 0 && (ack.getFirstMessageId() == null
+                            || ack.getFirstMessageId().equals(messageId))) {
+                        first = i;
                     }
-                    if (inAckRange) {
-                        removeList.add(node);
+                    if (first >= 0) {
+                        end = i + 1;
                         if (ack.getLastMessageId().equals(messageId)) {
                             break;
                         }
                     }
                 }
 
-                for (final DispatchedNode node : removeList) {
-                    dispatched.remove(node);
-                    getSubscriptionStatistics().getInflightMessageSize().addSize(-node.getSize());
+                if (first >= 0) {
+                    int next = first;
+                    try {
+                        while (next < end) {
+                            DispatchedNode node = dispatched.get(next++);
+                            getSubscriptionStatistics().getInflightMessageSize().addSize(-node.getSize());
 
-                    final Destination destination = node.getDestination();
-                    incrementStatsOnAck(destination, ack, 1);
-                    if (!ack.isInTransaction()) {
-                        contractPrefetchExtension(1);
+                            incrementStatsOnAck(node.getDestination(), ack, 1);
+                            if (!ack.isInTransaction()) {
+                                contractPrefetchExtension(1);
+                            }
+                        }
+                    } finally {
+                        dispatched.subList(first, next).clear();
                     }
                 }
             }

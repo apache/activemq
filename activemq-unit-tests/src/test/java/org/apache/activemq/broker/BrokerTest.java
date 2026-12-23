@@ -342,6 +342,65 @@ public class BrokerTest extends BrokerTestSupport {
         connection.send(closeConnectionInfo(connectionInfo));
     }
 
+    public void initCombosForTestStandardAckRangeKeepsUnacknowledgedMessages() {
+        addCombinationValues("destinationType",
+                new Object[] {ActiveMQDestination.QUEUE_TYPE, ActiveMQDestination.TOPIC_TYPE});
+    }
+
+    public void testStandardAckRangeKeepsUnacknowledgedMessages() throws Exception {
+        ActiveMQDestination destination = ActiveMQDestination.createDestination("ackRange", destinationType);
+        StubConnection connection = createConnection();
+        try {
+            ConnectionInfo connectionInfo = createConnectionInfo();
+            SessionInfo sessionInfo = createSessionInfo(connectionInfo);
+            ProducerInfo producerInfo = createProducerInfo(sessionInfo);
+            connection.send(connectionInfo);
+            connection.send(sessionInfo);
+            connection.send(producerInfo);
+            ConsumerInfo consumerInfo = createConsumerInfo(sessionInfo, destination);
+            consumerInfo.setPrefetchSize(10);
+            connection.request(consumerInfo);
+
+            List<Message> received = new ArrayList<>();
+            for (int i = 0; i < 10; i++) {
+                connection.request(createMessage(producerInfo, destination));
+            }
+            for (int i = 0; i < 10; i++) {
+                Message message = receiveMessage(connection);
+                assertNotNull(message);
+                received.add(message);
+            }
+
+            var brokerDestination = broker.getDestination(destination);
+            var subscription = brokerDestination.getConsumers().get(0);
+            var statistics = brokerDestination.getDestinationStatistics();
+            long initialSize = subscription.getInFlightMessageSize();
+            assertTrue(initialSize > 0);
+            assertEquals(10, statistics.getInflight().getCount());
+
+            MessageAck middle = createAck(consumerInfo, received.get(5), 4, MessageAck.STANDARD_ACK_TYPE);
+            middle.setFirstMessageId(received.get(2).getMessageId());
+            connection.request(middle);
+            assertEquals(6, subscription.getDispatchedQueueSize());
+            assertEquals(6, statistics.getInflight().getCount());
+            assertEquals(4, statistics.getDequeues().getCount());
+            assertEquals(initialSize * 6 / 10, subscription.getInFlightMessageSize());
+
+            // ACK the original head and tail separately to verify both survived the middle ACK.
+            connection.request(createAck(consumerInfo, received.get(1), 2, MessageAck.STANDARD_ACK_TYPE));
+            assertEquals(4, subscription.getDispatchedQueueSize());
+            MessageAck tail = createAck(consumerInfo, received.get(9), 4, MessageAck.STANDARD_ACK_TYPE);
+            tail.setFirstMessageId(received.get(6).getMessageId());
+            connection.request(tail);
+            assertEquals(0, subscription.getDispatchedQueueSize());
+            assertEquals(0, statistics.getInflight().getCount());
+            assertEquals(10, statistics.getDequeues().getCount());
+            assertEquals(0, subscription.getInFlightMessageSize());
+        } finally {
+            connection.stop();
+        }
+    }
+
     public void initCombosForTestTransactedAckWithPrefetchOfOne() {
         addCombinationValues("deliveryMode", new Object[] {DeliveryMode.NON_PERSISTENT,
                                                            DeliveryMode.PERSISTENT});
