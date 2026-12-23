@@ -22,6 +22,8 @@ import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
+import java.util.Arrays;
+import java.util.Random;
 import java.util.zip.InflaterInputStream;
 
 import jakarta.jms.JMSException;
@@ -580,5 +582,65 @@ public class ActiveMQBytesMessageTest extends TestCase {
             // expected
             assertTrue(ExceptionUtils.getRootCause(e) instanceof ActiveMQUnmarshalEOFException);
         }
+    }
+
+    public void testCompressedBodyCanBeReadAndRewritten() throws Exception {
+        // 1028 is the first buffer size of the stream that holds the body
+        for (int size : new int[] {1, 1027, 1028, 1029, 100000}) {
+            byte[] body = new byte[size];
+            new Random(size).nextBytes(body);
+            ActiveMQBytesMessage msg = createCompressedMessage(body);
+
+            assertEquals(size, msg.getBodyLength());
+            assertBody(body, msg);
+
+            // a copy that is written to again starts with the decompressed body
+            ActiveMQBytesMessage copy = (ActiveMQBytesMessage) msg.copy();
+            copy.setReadOnlyBody(false);
+            copy.writeByte((byte) 7);
+            copy.reset();
+            byte[] longer = Arrays.copyOf(body, size + 1);
+            longer[size] = 7;
+            assertBody(longer, copy);
+
+            // the first message is not changed by the copy
+            msg.reset();
+            assertBody(body, msg);
+        }
+    }
+
+    public void testCompressedBodyShorterThanItsLength() throws Exception {
+        ActiveMQBytesMessage msg = createCompressedMessage(new byte[] {1, 2, 3, 4});
+
+        // the body holds 4 bytes but claims to hold 5
+        ByteSequenceData.writeIntBig(msg.content, 5);
+        msg.content.offset = 0;
+
+        try {
+            msg.readByte();
+            fail("Should have thrown exception");
+        } catch (JMSException e) {
+            assertTrue(ExceptionUtils.getRootCause(e) instanceof IllegalStateException);
+        }
+    }
+
+    private ActiveMQBytesMessage createCompressedMessage(byte[] body) throws JMSException {
+        ActiveMQConnection connection = mock(ActiveMQConnection.class);
+        when(connection.isUseCompression()).thenReturn(true);
+        when(connection.getMaxInflatedDataSize()).thenReturn(Integer.MAX_VALUE);
+
+        ActiveMQBytesMessage msg = new ActiveMQBytesMessage();
+        msg.setConnection(connection);
+        msg.writeBytes(body);
+        msg.reset();
+        assertTrue(msg.isCompressed());
+        return msg;
+    }
+
+    private void assertBody(byte[] expected, ActiveMQBytesMessage msg) throws JMSException {
+        byte[] actual = new byte[expected.length];
+        assertEquals(expected.length, msg.readBytes(actual));
+        assertArrayEquals(expected, actual);
+        assertEquals(-1, msg.readBytes(new byte[1]));
     }
 }
