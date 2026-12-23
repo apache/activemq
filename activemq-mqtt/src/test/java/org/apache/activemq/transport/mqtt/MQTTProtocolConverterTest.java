@@ -30,6 +30,11 @@ import org.apache.activemq.command.ActiveMQTextMessage;
 import org.apache.activemq.command.ActiveMQTopic;
 import org.apache.activemq.command.Command;
 import org.apache.activemq.command.ConnectionInfo;
+import org.apache.activemq.command.ConsumerId;
+import org.apache.activemq.command.ConsumerInfo;
+import org.apache.activemq.command.MessageAck;
+import org.apache.activemq.command.MessageDispatch;
+import org.apache.activemq.command.MessageId;
 import org.apache.activemq.command.ProducerInfo;
 import org.apache.activemq.command.RemoveInfo;
 import org.apache.activemq.command.Response;
@@ -39,6 +44,7 @@ import org.fusesource.mqtt.client.QoS;
 import org.fusesource.mqtt.codec.CONNACK;
 import org.fusesource.mqtt.codec.CONNECT;
 import org.fusesource.mqtt.codec.MQTTFrame;
+import org.fusesource.mqtt.codec.PUBACK;
 import org.fusesource.mqtt.codec.PUBLISH;
 import org.junit.Before;
 import org.junit.Test;
@@ -154,6 +160,43 @@ public class MQTTProtocolConverterTest {
     public void testConvertMessagePrefersQoSProperty() throws Exception {
         assertEquals(QoS.AT_MOST_ONCE, convertMessage(true, QoS.AT_MOST_ONCE).qos());
         assertEquals(QoS.EXACTLY_ONCE, convertMessage(false, QoS.EXACTLY_ONCE).qos());
+    }
+
+    @Test
+    public void testPubAckIsForwardedWithManyMessagesInFlight() throws Exception {
+        MQTTProtocolConverter converter = new MQTTProtocolConverter(transport, broker);
+        MQTTSubscriptionStrategy strategy = Mockito.mock(MQTTSubscriptionStrategy.class);
+        converter.setSubsciptionStrategy(strategy);
+
+        ActiveMQTopic topic = new ActiveMQTopic("foo");
+        ConsumerInfo consumerInfo = new ConsumerInfo(new ConsumerId("1:1:1:1"));
+        consumerInfo.setDestination(topic);
+        Mockito.when(strategy.onSend(topic)).thenReturn("foo");
+        Mockito.when(strategy.getSubscription(consumerInfo.getConsumerId()))
+            .thenReturn(new MQTTSubscription(converter, "foo", QoS.AT_LEAST_ONCE, consumerInfo));
+
+        int inFlight = MQTTProtocolConverter.DEFAULT_CACHE_SIZE + 1;
+        for (int i = 1; i <= inFlight; i++) {
+            ActiveMQTextMessage message = new ActiveMQTextMessage();
+            message.setMessageId(new MessageId("1:1:1:1", i));
+            message.setDestination(topic);
+            message.setPersistent(true);
+
+            MessageDispatch dispatch = new MessageDispatch();
+            dispatch.setConsumerId(consumerInfo.getConsumerId());
+            dispatch.setDestination(topic);
+            dispatch.setMessage(message);
+            converter.onActiveMQCommand(dispatch);
+        }
+
+        // packet ids start at 1, so this acknowledges the oldest message
+        PUBACK pubAck = new PUBACK();
+        pubAck.messageId((short) 1);
+        converter.onMQTTPubAck(pubAck);
+
+        ArgumentCaptor<Command> command = ArgumentCaptor.forClass(Command.class);
+        Mockito.verify(transport).sendToActiveMQ(command.capture());
+        assertEquals(new MessageId("1:1:1:1", 1), ((MessageAck) command.getValue()).getLastMessageId());
     }
 
     private PUBLISH convertMessage(boolean persistent, QoS qosProperty) throws Exception {
