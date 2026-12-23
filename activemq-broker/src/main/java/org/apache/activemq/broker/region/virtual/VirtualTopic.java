@@ -190,7 +190,12 @@ public class VirtualTopic implements VirtualDestination {
     }
 
     /**
-     * When true, dispatch to matching destinations always uses a transaction.
+     * When true, dispatch to matching destinations always uses a transaction. If the
+     * published message is already part of a client transaction, the copies join that
+     * transaction. Otherwise, for a persistent message sent to more than one destination,
+     * the broker starts a local transaction of its own so the copies are stored with a
+     * single sync. That broker-started transaction is counted as an open transaction but
+     * is never refused by the open transaction limits.
      * @param transactedSend
      */
     public void setTransactedSend(boolean transactedSend) {

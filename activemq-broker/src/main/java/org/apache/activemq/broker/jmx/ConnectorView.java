@@ -18,8 +18,10 @@ package org.apache.activemq.broker.jmx;
 
 import org.apache.activemq.broker.Connector;
 import org.apache.activemq.command.BrokerInfo;
+import org.apache.activemq.transport.tcp.SslParameterSupport;
 
 import java.net.URI;
+import java.util.Map;
 
 public class ConnectorView implements ConnectorViewMBean {
 
@@ -84,6 +86,16 @@ public class ConnectorView implements ConnectorViewMBean {
     @Override
     public boolean isStatisticsEnabled() {
         return connector.getStatistics().isEnabled();
+    }
+
+    @Override
+    public long getOpenTransactionLimitExceededCount() {
+        return connector.getStatistics().getOpenTransactionLimitExceeded().getCount();
+    }
+
+    @Override
+    public long getInvalidTransactionIdCount() {
+        return connector.getStatistics().getInvalidTransactionIds().getCount();
     }
 
     @Override
@@ -238,5 +250,35 @@ public class ConnectorView implements ConnectorViewMBean {
     @Override
     public String getName() {
         return this.connector.getName();
+    }
+
+    @Override
+    public String[] getNamedGroups() {
+        return SslParameterSupport.namedGroups(SslView.options(this.connector));
+    }
+
+    @Override
+    public boolean isRequirePostQuantumKeyExchange() {
+        return SslParameterSupport.isPostQuantumRequired(SslView.options(this.connector));
+    }
+
+    @Override
+    public String getSslClientCertificateMode() {
+        return SslView.clientCertificateMode(this.connector);
+    }
+
+    @Override
+    public Long getSslCertificateExpiry() {
+        return SslView.certificateExpiry(this.connector);
+    }
+
+    @Override
+    public Map<String, Integer> getSslConnectionCounts() {
+        return SslView.connectionCounts(this.connector);
+    }
+
+    @Override
+    public long getSslHandshakeFailureCount() {
+        return this.connector.getStatistics().getSslHandshakeFailures().getCount();
     }
 }

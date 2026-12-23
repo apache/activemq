@@ -1359,6 +1359,7 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
             inflightTx = inflightTransactions.remove(key);
             if (inflightTx == null) {
                 inflightTx = preparedTransactions.remove(key);
+                preparedTransactionOwners.remove(key);
             }
         }
         if (inflightTx == null) {
@@ -1394,6 +1395,9 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
             tx = inflightTransactions.remove(key);
             if (tx != null) {
                 preparedTransactions.put(key, tx);
+                if (command.hasUserId()) {
+                    preparedTransactionOwners.put(key, UserIdConversion.fromJournal(command.getUserId()));
+                }
             }
         }
         if (tx != null && !tx.isEmpty()) {
@@ -1416,6 +1420,7 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
             updates = inflightTransactions.remove(key);
             if (updates == null) {
                 updates = preparedTransactions.remove(key);
+                preparedTransactionOwners.remove(key);
             }
         }
         if (key.isXATransaction() && updates != null && !updates.isEmpty()) {
@@ -1634,7 +1639,12 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
     }
 
     protected void updateIndex(Transaction tx, KahaRemoveDestinationCommand command) throws IOException {
-        StoredDestination sd = getStoredDestination(command.getDestination(), tx);
+        KahaDestination destination = command.getDestination();
+        removeDestinationIndexes(tx, destination, getStoredDestination(destination, tx));
+        storeCache.remove(key(destination));
+    }
+
+    private void removeDestinationIndexes(Transaction tx, KahaDestination destination, StoredDestination sd) throws IOException {
         sd.orderIndex.remove(tx);
 
         sd.locationIndex.clear(tx);
@@ -1666,11 +1676,10 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
             tx.free(sd.subLocations.getHeadPageId());
         }
 
-        String key = key(command.getDestination());
+        String key = key(destination);
         storedDestinations.remove(key);
         metadata.destinations.remove(tx, key);
-        clearStoreStats(command.getDestination());
-        storeCache.remove(key(command.getDestination()));
+        clearStoreStats(destination);
     }
 
     protected void updateIndex(Transaction tx, KahaSubscriptionCommand command, Location location) throws IOException {
@@ -1709,11 +1718,9 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
             }
 
             if (sd.subscriptions.isEmpty(tx)) {
-                // remove the stored destination
-                KahaRemoveDestinationCommand removeDestinationCommand = new KahaRemoveDestinationCommand();
-                removeDestinationCommand.setDestination(command.getDestination());
-                updateIndex(tx, removeDestinationCommand);
-                clearStoreStats(command.getDestination());
+                // The broker topic can outlive its last durable subscription. Keep its store
+                // cached so later messages update the same statistics the live topic reads.
+                removeDestinationIndexes(tx, command.getDestination(), sd);
             }
         }
     }
@@ -3212,6 +3219,8 @@ public abstract class MessageDatabase extends ServiceSupport implements BrokerSe
     private final LinkedHashMap<TransactionId, List<Operation>> inflightTransactions = new LinkedHashMap<>();
     @SuppressWarnings("rawtypes")
     protected final LinkedHashMap<TransactionId, List<Operation>> preparedTransactions = new LinkedHashMap<>();
+    // owning user per prepared transaction, when one was recorded at prepare time
+    protected final Map<TransactionId, String> preparedTransactionOwners = new ConcurrentHashMap<>();
 
     @SuppressWarnings("rawtypes")
     private List<Operation> getInflightTx(KahaTransactionInfo info) {

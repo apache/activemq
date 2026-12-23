@@ -35,6 +35,7 @@ import org.apache.activemq.transport.TransportFactory;
 import org.apache.activemq.transport.discovery.DiscoveryAgent;
 import org.apache.activemq.transport.discovery.DiscoveryAgentFactory;
 import org.apache.activemq.transport.discovery.DiscoveryListener;
+import org.apache.activemq.transport.tcp.SslParameterSupport;
 import org.apache.activemq.util.IntrospectionSupport;
 import org.apache.activemq.util.ServiceStopper;
 import org.apache.activemq.util.ServiceSupport;
@@ -64,6 +65,8 @@ public class DiscoveryNetworkConnector extends NetworkConnector implements Disco
     }
 
     public void setUri(URI discoveryURI) throws IOException {
+        // the other options outside of the brackets are for the discovery agent
+        SslParameterSupport.checkOptionNames(discoveryURI, "discovered.", "discovered.nested.");
         this.discoveryUri = discoveryURI;
         setDiscoveryAgent(DiscoveryAgentFactory.createDiscoveryAgent(discoveryURI));
         try {

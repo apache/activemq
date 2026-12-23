@@ -44,13 +44,17 @@ import org.apache.activemq.wireformat.WireFormat;
  * needClientAuth's value must be set before the socket is connected. Otherwise,
  * unexpected situations may occur.
  */
-public class SslTransport extends TcpTransport {
+public class SslTransport extends TcpTransport implements TimeStampStream {
 
     /**
      * Default to null as there are different defaults between server and client, initialiseSocket
      * for more details
      */
     private Boolean verifyHostName = null;
+    // Read by WriteTimeoutFilter's polling thread; -1 means no initial handshake is active.
+    private volatile long handshakeStart = -1;
+    private String[] namedGroups;
+    private boolean requirePostQuantumKeyExchange;
 
     /**
      * Connect to a remote node such as a Broker.
@@ -71,6 +75,81 @@ public class SslTransport extends TcpTransport {
         if (this.socket != null) {
             ((SSLSocket)this.socket).setNeedClientAuth(needClientAuth);
         }
+    }
+
+    /**
+     * Prepares the socket and completes the initial TLS handshake on the startup
+     * thread unless Auto protocol detection has already read application data.
+     *
+     * <p>{@link TcpTransport#doStart()} starts the command reader only after this
+     * method succeeds, rather than letting the first read or a write on another
+     * thread trigger the handshake.
+     *
+     * <p>If startup fails, including with an {@link OutOfMemoryError}, attempts to
+     * close the socket directly. Asynchronous cleanup needs extra objects and an
+     * executor task. Under memory pressure, that setup can fail and leave the
+     * socket open. Closing directly avoids that setup and runs before startup
+     * returns.
+     *
+     * <p>Closing can still throw or block, so it does not guarantee OOM recovery.
+     * Close failures are ignored to preserve the original startup failure.
+     * A failed handshake prevents reader startup even if closing fails.
+     */
+    @Override
+    protected void connect() throws Exception {
+        boolean success = false;
+        try {
+            super.connect();
+            // Prefetched application bytes mean Auto detection already completed TLS.
+            // Calling startHandshake again would initiate another TLS exchange.
+            if (initBuffer == null || initBuffer.readSize == 0) {
+                // AMQ-9569: an explicit handshake bypasses TcpBufferedOutputStream, leaving its
+                // write timestamp idle while JSSE waits for the peer. Report this interval so
+                // WriteTimeoutFilter can enforce soWriteTimeout. Start after TCP connection
+                // establishment so connectionTimeout remains responsible for that phase.
+                handshakeStart = System.currentTimeMillis();
+                try {
+                    ((SSLSocket) socket).startHandshake();
+                } finally {
+                    handshakeStart = -1;
+                }
+            }
+            setSslSession(((SSLSocket) socket).getSession());
+            success = true;
+        } finally {
+            if (!success && socket != null) {
+                try {
+                    // Do not rely on asynchronous cleanup, which may need to allocate after an OOM.
+                    socket.close();
+                } catch (Throwable ignored) {
+                    // Preserve the original startup failure.
+                }
+            }
+        }
+    }
+
+    @Override
+    public <T> T narrow(Class<T> target) {
+        if (target == TimeStampStream.class) {
+            // Expose handshake activity as well as buffered writes to WriteTimeoutFilter.
+            return target.cast(this);
+        }
+        return super.narrow(target);
+    }
+
+    @Override
+    public boolean isWriting() {
+        return getWriteTimestamp() > 0;
+    }
+
+    @Override
+    public long getWriteTimestamp() {
+        long start = handshakeStart;
+        if (start > 0) {
+            return start;
+        }
+        // After the handshake, retain the existing timeout tracking for application writes.
+        return buffOut != null ? buffOut.getWriteTimestamp() : -1;
     }
 
     @Override
@@ -120,7 +199,8 @@ public class SslTransport extends TcpTransport {
 
         // Lets try to configure the SSL SNI field.  Handy in case your using
         // a single proxy to route to different messaging apps.
-        final SSLParameters sslParams = new SSLParameters();
+        // Start from the parameters the socket has, setSSLParameters replaces them all.
+        final SSLParameters sslParams = ((SSLSocket) this.socket).getSSLParameters();
         if (remoteLocation != null) {
             sslParams.setServerNames(Collections.singletonList(new SNIHostName(remoteLocation.getHost())));
         }
@@ -135,6 +215,8 @@ public class SslTransport extends TcpTransport {
         }
 
         super.initialiseSocket(sock);
+        SslParameterSupport.checkOptionNames(remoteLocation, "");
+        SslParameterSupport.apply((SSLSocket) sock, namedGroups, requirePostQuantumKeyExchange);
     }
 
     /**
@@ -174,6 +256,37 @@ public class SslTransport extends TcpTransport {
 
     public void setVerifyHostName(Boolean verifyHostName) {
         this.verifyHostName = verifyHostName;
+    }
+
+    /**
+     * TLS named groups (key exchange algorithms) to offer, in preference order, such as
+     * {@code X25519MLKEM768,x25519}. The order of the connecting side decides, on a
+     * connector the list only limits what is accepted. A list of only post-quantum
+     * groups limits the connection to TLSv1.3. Inside failover:( ) or static:( )
+     * write the comma as %2C.
+     *
+     * <p>Needs SSLParameters.setNamedGroups of Java 20 and later, and the TLS
+     * implementation of Java itself. A group that it does not support is refused, except
+     * for a known post-quantum one when another group is left.
+     */
+    public void setNamedGroups(String namedGroups) {
+        this.namedGroups = SslParameterSupport.parseNamedGroups(namedGroups);
+    }
+
+    /**
+     * Offer only post-quantum key exchange, so a peer without it is refused. Not needed
+     * to use it: a Java version that has it negotiates it with a peer that has it too.
+     * Needs Java 20 or later, also where an update of Java 17 negotiates it.
+     *
+     * <p>With failover write it on every address, or once as
+     * {@code nested.requirePostQuantumKeyExchange}. Both cover the addresses that a broker
+     * sends to its clients. For a network connector write it on each URI inside static:( )
+     * or masterslave:( ).
+     *
+     * @param requirePostQuantumKeyExchange true or false as text, anything else is refused
+     */
+    public void setRequirePostQuantumKeyExchange(String requirePostQuantumKeyExchange) {
+        this.requirePostQuantumKeyExchange = SslParameterSupport.parseRequired(requirePostQuantumKeyExchange);
     }
 
     /**

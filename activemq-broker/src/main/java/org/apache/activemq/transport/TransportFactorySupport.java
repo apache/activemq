@@ -19,6 +19,8 @@ package org.apache.activemq.transport;
 import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.BrokerServiceAware;
 import org.apache.activemq.broker.SslContext;
+import org.apache.activemq.transport.tcp.SslParameterSupport;
+import org.apache.activemq.util.ServiceSupport;
 
 import java.io.IOException;
 import java.net.URI;
@@ -37,7 +39,19 @@ public class TransportFactorySupport {
         if (brokerService != null && tf instanceof BrokerServiceAware) {
             ((BrokerServiceAware) tf).setBrokerService(brokerService);
         }
-        return tf.doBind(location, sslContext);
+        TransportServer server = tf.doBind(location, sslContext);
+        try {
+            SslParameterSupport.checkConnector(location, server, sslContext);
+        } catch (IOException e) {
+            // it may have the port already
+            ServiceSupport.dispose(server);
+            throw e;
+        }
+        if (server instanceof TransportServerSupport support) {
+            support.setSslContext(sslContext);
+            support.markOptionsChecked();
+        }
+        return server;
     }
 
 }

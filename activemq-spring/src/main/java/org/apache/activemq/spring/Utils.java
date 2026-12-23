@@ -19,7 +19,6 @@ package org.apache.activemq.spring;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.net.MalformedURLException;
-import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.Set;
 import org.springframework.core.io.ClassPathResource;
@@ -27,6 +26,7 @@ import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.UrlResource;
 import org.springframework.util.ResourceUtils;
+import org.springframework.util.StringUtils;
 
 public class Utils {
 
@@ -116,15 +116,20 @@ public class Utils {
     // so that we know this is trying to access a remote resource as that will be
     // validated differently
     private static String getProtocolFromScheme(String uriString) throws URISyntaxException {
+        // ResourceUtils.toURI() encodes spaces before parsing, so a path containing a space
+        // (for instance a decoded xbean:file: URI) is accepted. The scheme keeps its case and
+        // other characters that are illegal in a URI are still rejected.
         return isQualifiedRemoteFile(uriString) ? REMOTE_FILE_PROTOCOL :
-                new URI(uriString).getScheme();
+                ResourceUtils.toURI(uriString).getScheme();
     }
 
     private static boolean isUnqualifiedRemoteFile(String uri) {
         return uri.startsWith("//") || uri.startsWith("\\\\");
     }
 
+    // URI schemes are case-insensitive, so FILE:// is a remote file as well
     private static boolean isQualifiedRemoteFile(String uri) {
-        return uri.startsWith(FILE_PROTOCOL + "://") ||  uri.startsWith(FILE_PROTOCOL + ":\\\\");
+        return StringUtils.startsWithIgnoreCase(uri, FILE_PROTOCOL + "://") ||
+                StringUtils.startsWithIgnoreCase(uri, FILE_PROTOCOL + ":\\\\");
     }
 }

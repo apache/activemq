@@ -42,6 +42,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
+import jakarta.jms.ResourceAllocationException;
 import javax.management.InstanceNotFoundException;
 import javax.management.MalformedObjectNameException;
 import javax.management.ObjectName;
@@ -88,6 +89,7 @@ import org.apache.activemq.command.ActiveMQQueue;
 import org.apache.activemq.command.BrokerId;
 import org.apache.activemq.command.ProducerInfo;
 import org.apache.activemq.filter.DestinationFilter;
+import org.apache.activemq.management.CountStatisticImpl;
 import org.apache.activemq.network.DiscoveryNetworkConnector;
 import org.apache.activemq.network.NetworkConnector;
 import org.apache.activemq.network.jms.JmsConnector;
@@ -138,6 +140,17 @@ public class BrokerService implements Service {
     public static final long DEFAULT_START_TIMEOUT = 600000L;
     public static final int MAX_SCHEDULER_REPEAT_ALLOWED = 1000;
     public static final int DEFAULT_MAX_UNCOMMITTED_COUNT = 0;
+    public static final long DEFAULT_CONNECTION_TAKEOVER_TIMEOUT = 10_000;
+    /**
+     * JMS error code carried by the ResourceAllocationException that refuses a
+     * begin because an open transaction limit was reached.
+     */
+    public static final String OPEN_TRANSACTION_LIMIT_ERROR_CODE = "OPEN_TRANSACTION_LIMIT";
+    /**
+     * Value of maxOpenLocalTransactionsPerConnection and maxOpenTransactions that
+     * disables the check. It is the default for both.
+     */
+    public static final int OPEN_TRANSACTION_LIMIT_DISABLED = -1;
     
     private static final Logger LOG = LoggerFactory.getLogger(BrokerService.class);
 
@@ -164,6 +177,7 @@ public class BrokerService implements Service {
     private File dataDirectoryFile;
     private File tmpDataDirectory;
     private Broker broker;
+    private volatile TransactionBroker transactionBroker;
     private BrokerView adminView;
     private ManagementContext managementContext;
     private ObjectName brokerObjectName;
@@ -265,12 +279,28 @@ public class BrokerService implements Service {
     private boolean restartAllowed = true;
     private boolean restartRequested = false;
     private boolean rejectDurableConsumers = false;
+    private boolean scopeXaTransactionsByUser = true;
+    private final CountStatisticImpl invalidXATransactionOwnerIds = new CountStatisticImpl("invalidXATransactionOwnerIds",
+            "The number of requests refused because the XA transaction belongs to a different user");
     private boolean rollbackOnlyOnAsyncException = true;
 
     private int storeOpenWireVersion = OpenWireFormat.DEFAULT_STORE_VERSION;
     private final List<Runnable> preShutdownHooks = new CopyOnWriteArrayList<>();
 
+    private boolean connectionTakeoverSameUserOnly = true;
+    private long connectionTakeoverTimeout = DEFAULT_CONNECTION_TAKEOVER_TIMEOUT;
+    private final CountStatisticImpl invalidConnectionUserIdTakeovers = new CountStatisticImpl("invalidConnectionUserIdTakeovers",
+            "The number of connects refused because the connection id is in use by a different user");
     private int maxUncommittedCount = DEFAULT_MAX_UNCOMMITTED_COUNT;
+    private volatile int maxOpenLocalTransactionsPerConnection = OPEN_TRANSACTION_LIMIT_DISABLED;
+    private volatile int maxOpenTransactions = OPEN_TRANSACTION_LIMIT_DISABLED;
+    private final AtomicInteger openTransactionCount = new AtomicInteger();
+    // Broker-wide totals; each connector's count is a child and each connection's
+    // count is the connector's child, so a refusal counted on a connection rolls up.
+    private final CountStatisticImpl openTransactionLimitExceeded = new CountStatisticImpl("openTransactionLimitExceeded",
+            "The number of transaction begins refused because an open transaction limit was reached");
+    private final CountStatisticImpl invalidTransactionIds = new CountStatisticImpl("invalidTransactionIds",
+            "The number of commands refused because the transaction id did not belong to the client");
     private int maxInflatedDataSize = OpenWireFormat.DEFAULT_MAX_INFLATED_DATA_SIZE;
 
     static {
@@ -886,6 +916,8 @@ public class BrokerService implements Service {
             // Clear SelectorParser cache to free memory
             SelectorParser.clearCache();
         } finally {
+            // Recovery counts any prepared XA transactions again on restart.
+            openTransactionCount.set(0);
             started.set(false);
             stopped.set(true);
             stoppedLatch.countDown();
@@ -2462,7 +2494,11 @@ public class BrokerService implements Service {
         destinationFactory.setRegionBroker(regionBroker);
         regionBroker.setKeepDurableSubsActive(keepDurableSubsActive);
         regionBroker.getDestinationStatistics().setEnabled(enableStatistics);
+        invalidXATransactionOwnerIds.setEnabled(enableStatistics);
+        openTransactionLimitExceeded.setEnabled(enableStatistics);
+        invalidTransactionIds.setEnabled(enableStatistics);
         regionBroker.setAllowTempAutoCreationOnSend(isAllowTempAutoCreationOnSend());
+        invalidConnectionUserIdTakeovers.setEnabled(enableStatistics);
         if (brokerId != null) {
             regionBroker.setBrokerId(brokerId);
         }
@@ -2528,7 +2564,8 @@ public class BrokerService implements Service {
             }
         }
         broker = new CompositeDestinationBroker(broker);
-        broker = new TransactionBroker(broker, getPersistenceAdapter().createTransactionStore());
+        transactionBroker = new TransactionBroker(broker, getPersistenceAdapter().createTransactionStore());
+        broker = transactionBroker;
         if (isPopulateJMSXUserID()) {
             UserIDBroker userIDBroker = new UserIDBroker(broker);
             userIDBroker.setUseAuthenticatePrincipal(isUseAuthenticatedPrincipalForJMSXUserID());
@@ -2811,6 +2848,8 @@ public class BrokerService implements Service {
             connector = registerConnectorMBean(connector);
         }
         connector.getStatistics().setEnabled(enableStatistics);
+        connector.getStatistics().getOpenTransactionLimitExceeded().setParent(openTransactionLimitExceeded);
+        connector.getStatistics().getInvalidTransactionIds().setParent(invalidTransactionIds);
         if(connector.isAutoStart()) {
             connector.start();
         }
@@ -2934,6 +2973,15 @@ public class BrokerService implements Service {
             }
         }
         return this.scheduler;
+    }
+
+    /**
+     * @return the broker that holds the transactions, also while this broker stops, or null if
+     *         the broker has not been created. For work that the broker does by itself below it,
+     *         such as sending a scheduled message.
+     */
+    public TransactionBroker getTransactionBroker() {
+        return transactionBroker;
     }
 
     public Broker getRegionBroker() {
@@ -3364,6 +3412,71 @@ public class BrokerService implements Service {
         this.rejectDurableConsumers = rejectDurableConsumers;
     }
 
+    public boolean isScopeXaTransactionsByUser() {
+        return scopeXaTransactionsByUser;
+    }
+
+    /**
+     * When enabled, recovery and completion of prepared XA transactions are limited to the
+     * user that prepared them, so one authenticated user cannot recover, commit, roll back or
+     * forget another user's prepared branches; the broker reports them as unknown (XAER_NOTA).
+     * The broker counts such requests (InvalidXATransactionOwnerIdCount in JMX) and logs a
+     * warning for the first one on each connection. The user is the one that the broker
+     * authenticated, which is not always the user name that the client sent. Connections that
+     * are logged in as guest are all the same user and share their branches.
+     * Defaults to true. Set it to false to restore the previous behavior where any client may
+     * recover every prepared branch on the broker. Scoping needs an authentication plugin that
+     * sets the security context of the connection, as the ones of ActiveMQ do. Without it the
+     * user name that a client sends makes no difference: its branches have no owner, and it
+     * sees every branch as before, also those with an owner from before authentication was
+     * turned off.
+     * <p>
+     * The owner is stored with the prepared branch, so scoping holds across a restart: in the
+     * KahaDB journal, and for the JDBC store in the optional XID_OWNER column of the message
+     * and ack tables. The JDBC store adds the column at startup when createTablesOnStartup is
+     * enabled; for a schema managed outside the broker, add an XID_OWNER column of type
+     * VARCHAR(128) to both tables. Without the column the owner is not recorded, and a branch
+     * recovered after a restart is not scoped. What is recorded is not the user name but the
+     * SHA-256 hash of its UTF-16 code units, high byte first, in hex. The log shows that hash as
+     * the owner of a branch that was recovered after a restart.
+     * The XID_OWNER column also has a hash of the XID, so that an owner is not used for a later
+     * branch. An older broker does not change the column when it uses the row again.
+     * <p>
+     * A prepared branch with no recorded owner is visible to every user. That covers in-doubt
+     * branches prepared before upgrading to a version that records the owner: the transaction
+     * manager recovers and completes them as before, with scoping left on, and no other step
+     * is needed. Branches prepared after the upgrade are scoped.
+     */
+    public void setScopeXaTransactionsByUser(boolean scopeXaTransactionsByUser) {
+        this.scopeXaTransactionsByUser = scopeXaTransactionsByUser;
+    }
+
+    /**
+     * @return the number of requests refused because the XA transaction belongs to a different
+     * user (see {@link #setScopeXaTransactionsByUser(boolean)}). Like the other broker
+     * statistics it is only counted while statistics are enabled (see
+     * {@link #setEnableStatistics(boolean)}).
+     */
+    public long getInvalidXATransactionOwnerIdCount() {
+        return invalidXATransactionOwnerIds.getCount();
+    }
+
+    void countInvalidXATransactionOwnerId() {
+        invalidXATransactionOwnerIds.increment();
+    }
+
+    public void resetInvalidXATransactionOwnerIdCount() {
+        invalidXATransactionOwnerIds.reset();
+    }
+
+    /**
+     * Enables or disables counting of requests for another user's XA transaction, as JMX
+     * enable/disableStatistics does for the broker's destination statistics.
+     */
+    public void setInvalidXATransactionOwnerIdStatisticEnabled(boolean enabled) {
+        invalidXATransactionOwnerIds.setEnabled(enabled);
+    }
+
     public boolean isUseVirtualDestSubs() {
         return useVirtualDestSubs;
     }
@@ -3414,6 +3527,175 @@ public class BrokerService implements Service {
         this.maxUncommittedCount = maxUncommittedCount;
     }
 
+    /**
+     * @return the maximum number of local transactions a single connection may
+     * hold open at once, 0 if connections may not open local transactions, or
+     * -1 (the default) if the check is disabled.
+     */
+    public int getMaxOpenLocalTransactionsPerConnection() {
+        return maxOpenLocalTransactionsPerConnection;
+    }
+
+    /**
+     * Sets the maximum number of local transactions a single connection may hold
+     * open at once. A transaction is opened by a BEGIN and stays open until its
+     * COMMIT, ROLLBACK or the connection closing, so a connection that keeps
+     * beginning transactions without finishing them accumulates connection
+     * state without bound. Once the limit is reached further local begins on
+     * that connection are rejected until a transaction is finished.
+     * <p>
+     * XA transactions are not counted here: a branch can be joined from
+     * several connections and finished from any of them, and a prepared one
+     * outlives its connection. They count toward {@link #setMaxOpenTransactions(int)}
+     * only.
+     * <p>
+     * The value is read on each begin, so it may be changed at runtime. A value
+     * of 0 refuses every local begin; -1 (the default) disables the check. The
+     * recommended starting value is 1000. Operators need to adjust it to their
+     * environment: it must stay above the number of local transactions a
+     * legitimate client holds open at once on one connection, for example a
+     * pooled connection shared by many transacted sessions.
+     * The default is expected to become 1000 in 7.0.
+     *
+     * @throws IllegalArgumentException if the value is less than -1
+     */
+    public void setMaxOpenLocalTransactionsPerConnection(int maxOpenLocalTransactionsPerConnection) {
+        this.maxOpenLocalTransactionsPerConnection = checkOpenTransactionLimit("maxOpenLocalTransactionsPerConnection",
+                maxOpenLocalTransactionsPerConnection);
+    }
+
+    /**
+     * @return the maximum number of transactions the broker may hold open at
+     * once across all connections, 0 if clients may not open transactions, or
+     * -1 (the default) if the check is disabled.
+     */
+    public int getMaxOpenTransactions() {
+        return maxOpenTransactions;
+    }
+
+    /**
+     * Sets the broker-wide limit on open transactions, local and XA, including
+     * prepared XA transactions that remain open after their original connection
+     * closes. It is the only limit on XA transactions.
+     * <p>
+     * The value is read on each begin, so it may be changed at runtime. A value
+     * of 0 refuses every begin a client makes; -1 (the default) disables the
+     * check. Transactions the broker starts itself are counted but never
+     * refused, even at 0.
+     *
+     * @throws IllegalArgumentException if the value is less than -1
+     */
+    public void setMaxOpenTransactions(int maxOpenTransactions) {
+        this.maxOpenTransactions = checkOpenTransactionLimit("maxOpenTransactions", maxOpenTransactions);
+    }
+
+    private static int checkOpenTransactionLimit(String name, int value) {
+        if (value < OPEN_TRANSACTION_LIMIT_DISABLED) {
+            throw new IllegalArgumentException(name + " must be -1 (disabled), 0 (no transactions) or a positive limit, but was "
+                    + value);
+        }
+        return value;
+    }
+
+    /**
+     * @return the number of open broker transactions, including prepared XA transactions
+     */
+    public int getCurrentOpenTransactionCount() {
+        return openTransactionCount.get();
+    }
+
+    void reserveOpenTransaction(boolean excludedFromLimit) throws ResourceAllocationException {
+        // Recovered prepared transactions and transactions the broker starts for its
+        // own work are counted but never refused, even if the limit was lowered.
+        int limit = maxOpenTransactions;
+        if (excludedFromLimit || limit == OPEN_TRANSACTION_LIMIT_DISABLED) {
+            openTransactionCount.incrementAndGet();
+            return;
+        }
+        // Two connections must not both claim the last slot.
+        int current;
+        do {
+            current = openTransactionCount.get();
+            if (current >= limit) {
+                throw newOpenTransactionLimitException("The broker has reached the maximum number of open transactions ("
+                        + limit + ").");
+            }
+        } while (!openTransactionCount.compareAndSet(current, current + 1));
+    }
+
+    public void releaseOpenTransaction() {
+        if (stopping.get()) {
+            // stop() resets the count to 0, and connections that close after that
+            // still release their transactions, so do not go below zero then.
+            openTransactionCount.updateAndGet(count -> count > 0 ? count - 1 : 0);
+        } else {
+            openTransactionCount.decrementAndGet();
+        }
+    }
+
+    /**
+     * Creates the exception that refuses a begin because an open transaction limit
+     * was reached. The refusal is counted by the connection that made the begin.
+     */
+    ResourceAllocationException newOpenTransactionLimitException(String reason) {
+        return new ResourceAllocationException(reason, OPEN_TRANSACTION_LIMIT_ERROR_CODE);
+    }
+
+    /**
+     * @return true if the error refused a begin because an open transaction limit
+     * was reached. A client can repeat such a begin at will, so callers log it at
+     * debug rather than warning on every attempt.
+     */
+    public static boolean isOpenTransactionLimitExceeded(Throwable error) {
+        return error instanceof ResourceAllocationException refusal
+                && OPEN_TRANSACTION_LIMIT_ERROR_CODE.equals(refusal.getErrorCode());
+    }
+
+    /**
+     * @return the number of begins refused because the per-connection or the
+     * broker-wide open transaction limit was reached, summed over all connectors.
+     * Like the other broker statistics it is only counted while statistics are
+     * enabled (see {@link #setEnableStatistics(boolean)}).
+     */
+    public long getOpenTransactionLimitExceededCount() {
+        return openTransactionLimitExceeded.getCount();
+    }
+
+    public void resetOpenTransactionLimitExceededCount() {
+        openTransactionLimitExceeded.reset();
+    }
+
+    /**
+     * Enables or disables counting of refused begins at the broker level, as JMX
+     * enable/disableStatistics does for the broker's destination statistics.
+     */
+    public void setOpenTransactionLimitExceededStatisticEnabled(boolean enabled) {
+        openTransactionLimitExceeded.setEnabled(enabled);
+    }
+
+    /**
+     * @return the number of commands refused because the transaction id did not belong to
+     * the client, summed over the transport connectors of the broker. The connector that the
+     * vm transport creates by itself is not one of them. ActiveMQ clients only use ids of their
+     * own connection, so the count is normally zero. Like the other broker statistics it is
+     * only counted while statistics are enabled (see {@link #setEnableStatistics(boolean)}).
+     */
+    public long getInvalidTransactionIdCount() {
+        return invalidTransactionIds.getCount();
+    }
+
+    public void resetInvalidTransactionIdCount() {
+        invalidTransactionIds.reset();
+    }
+
+    /**
+     * Enables or disables counting of invalid transaction ids at the broker level, as JMX
+     * enable/disableStatistics does for the broker's destination statistics.
+     */
+    public void setInvalidTransactionIdStatisticEnabled(boolean enabled) {
+        invalidTransactionIds.setEnabled(enabled);
+    }
+
     public int getMaxInflatedDataSize() {
         return maxInflatedDataSize;
     }
@@ -3426,5 +3708,67 @@ public class BrokerService implements Service {
      */
     public void setMaxInflatedDataSize(int maxInflatedDataSize) {
         this.maxInflatedDataSize = maxInflatedDataSize;
+    }
+
+    public boolean isConnectionTakeoverSameUserOnly() {
+        return connectionTakeoverSameUserOnly;
+    }
+
+    /**
+     * A connect with the connection id of an open connection replaces that connection, which
+     * is how a client reconnects when the broker has not noticed yet that the old connection
+     * is dead. By default this is limited to the user of the open connection, so that a user
+     * cannot disconnect the clients of another user.
+     * <p>
+     * If neither connection has a security context, their supplied usernames are compared (two
+     * omitted names match). Otherwise both must have the same verified identity. JAAS requires
+     * exactly one ActiveMQ {@code UserPrincipal}; an optional guest module can add a second
+     * principal, and realms such as Karaf can supply none. Without a matching identity, a reconnect
+     * must wait until the old connection closes. Set to false to let any connection that passes
+     * the broker's authentication checks replace the connection.
+     */
+    public void setConnectionTakeoverSameUserOnly(boolean connectionTakeoverSameUserOnly) {
+        this.connectionTakeoverSameUserOnly = connectionTakeoverSameUserOnly;
+    }
+
+    public long getConnectionTakeoverTimeout() {
+        return connectionTakeoverTimeout;
+    }
+
+    /**
+     * The time in milliseconds that a connect waits for the previous connection with the same
+     * connection id to finish closing. After that the connect is refused and the client has to
+     * try again. It cannot be accepted earlier, because the transactions, consumers and client
+     * id of the previous connection are still in the broker.
+     */
+    public void setConnectionTakeoverTimeout(long connectionTakeoverTimeout) {
+        this.connectionTakeoverTimeout = connectionTakeoverTimeout;
+    }
+
+    /**
+     * @return the number of connects refused because the connection id is in use by a different
+     * user (see {@link #setConnectionTakeoverSameUserOnly(boolean)}). This is not about link
+     * stealing, where a connection replaces another one that has the same client id. Like the
+     * other broker statistics it is only counted while statistics are enabled (see
+     * {@link #setEnableStatistics(boolean)}).
+     */
+    public long getInvalidConnectionUserIdTakeoverCount() {
+        return invalidConnectionUserIdTakeovers.getCount();
+    }
+
+    void countInvalidConnectionUserIdTakeover() {
+        invalidConnectionUserIdTakeovers.increment();
+    }
+
+    public void resetInvalidConnectionUserIdTakeoverCount() {
+        invalidConnectionUserIdTakeovers.reset();
+    }
+
+    /**
+     * Enables or disables counting of refused connection takeovers, as JMX
+     * enable/disableStatistics does for the broker's destination statistics.
+     */
+    public void setInvalidConnectionUserIdTakeoverStatisticEnabled(boolean enabled) {
+        invalidConnectionUserIdTakeovers.setEnabled(enabled);
     }
 }

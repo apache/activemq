@@ -28,6 +28,7 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
@@ -60,6 +61,7 @@ import org.apache.activemq.command.SubscriptionInfo;
 import org.apache.activemq.openwire.OpenWireFormat;
 import org.apache.activemq.protobuf.Buffer;
 import org.apache.activemq.store.AbstractMessageStore;
+import org.apache.activemq.store.DurableSubscriptionConflictException;
 import org.apache.activemq.store.IndexListener;
 import org.apache.activemq.store.ListenableFuture;
 import org.apache.activemq.store.MessageRecoveryContext;
@@ -86,6 +88,7 @@ import org.apache.activemq.store.kahadb.disk.util.SequenceSet;
 import org.apache.activemq.store.kahadb.scheduler.JobSchedulerStoreImpl;
 import org.apache.activemq.usage.SystemUsage;
 import org.apache.activemq.util.IOExceptionSupport;
+import org.apache.activemq.util.MarshallingSupport;
 import org.apache.activemq.util.ServiceStopper;
 import org.apache.activemq.util.SubscriptionKey;
 import org.apache.activemq.util.ThreadPoolUtils;
@@ -123,9 +126,18 @@ public class KahaDBStore extends MessageDatabase implements PersistenceAdapter, 
     private final KahaDBTransactionStore transactionStore;
     private TransactionIdTransformer transactionIdTransformer;
 
+    // Shared across topic store handles, including after a handle is evicted from storeCache.
+    // Hash the persisted key so colliding identities share a stripe; unrelated keys may share one too.
+    // Acquire before checkpoint/index locks; lookup releases indexLock before the journal append.
+    // Keep the stripe count a power of two for mask-based selection.
+    private final Object[] subscriptionLocks = new Object[64];
+
     public KahaDBStore() {
         this.transactionStore = new KahaDBTransactionStore(this);
         this.transactionIdTransformer = txid -> txid;
+        for (int i = 0; i < subscriptionLocks.length; i++) {
+            subscriptionLocks[i] = new Object();
+        }
     }
 
     @Override
@@ -994,6 +1006,12 @@ public class KahaDBStore extends MessageDatabase implements PersistenceAdapter, 
             }
         }
 
+        private Object subscriptionLock(String subscriptionKey) {
+            int destinationHash = 31 * dest.getName().hashCode() + dest.getType().getNumber();
+            int hash = destinationHash ^ subscriptionKey.hashCode();
+            return subscriptionLocks[(hash ^ (hash >>> 16)) & (subscriptionLocks.length - 1)];
+        }
+
         @Override
         protected void recoverMessageStoreStatistics() throws IOException {
             super.recoverMessageStoreStatistics();
@@ -1059,25 +1077,49 @@ public class KahaDBStore extends MessageDatabase implements PersistenceAdapter, 
 
         @Override
         public void addSubscription(SubscriptionInfo subscriptionInfo, boolean retroactive) throws IOException {
-            String subscriptionKey = subscriptionKey(subscriptionInfo.getClientId(), subscriptionInfo
-                    .getSubscriptionName());
+            String clientId = subscriptionInfo.getClientId();
+            String subscriptionName = subscriptionInfo.getSubscriptionName();
+            String subscriptionKey = subscriptionKey(clientId, subscriptionName);
             KahaSubscriptionCommand command = new KahaSubscriptionCommand();
             command.setDestination(dest);
             command.setSubscriptionKey(subscriptionKey);
             command.setRetroactive(retroactive);
             org.apache.activemq.util.ByteSequence packet = wireFormat.marshal(subscriptionInfo);
             command.setSubscriptionInfo(new Buffer(packet.getData(), packet.getOffset(), packet.getLength()));
-            store(command, isEnableJournalDiskSyncs(), null, null);
-            this.subscriptionCount.incrementAndGet();
+            synchronized (subscriptionLock(subscriptionKey)) {
+                verifySubscriptionIdentity(lookupSubscription(subscriptionKey, false), clientId, subscriptionName);
+                store(command, isEnableJournalDiskSyncs(), null, null);
+                this.subscriptionCount.incrementAndGet();
+            }
         }
 
         @Override
         public void deleteSubscription(String clientId, String subscriptionName) throws IOException {
-            KahaSubscriptionCommand command = new KahaSubscriptionCommand();
-            command.setDestination(dest);
-            command.setSubscriptionKey(subscriptionKey(clientId, subscriptionName));
-            store(command, isEnableJournalDiskSyncs(), null, null);
-            this.subscriptionCount.decrementAndGet();
+            String subscriptionKey = subscriptionKey(clientId, subscriptionName);
+            // Lock on the key because we need to check if there is an existing subscription
+            // and check if there is a collision. We could eventually remove this lock by pushing
+            // the verification check further down into the store under index lock, but that is
+            // only doable if we generated an updated subscription to explicitly signal a deletion
+            // so we are able to include the clientId and subName as part of the command. Right now
+            // the existence of that data is used to signal add/delete
+            synchronized (subscriptionLock(subscriptionKey)) {
+                // Do not recreate a missing topic on delete.
+                SubscriptionInfo info = lookupSubscription(subscriptionKey, false);
+                if (info == null) {
+                    return;
+                }
+                // Verify the clientId and subName match. This is necessary because the key
+                // does not encode so there could be collisions
+                if (!Objects.equals(clientId, info.getClientId())
+                        || !Objects.equals(subscriptionName, info.getSubscriptionName())) {
+                    throw new DurableSubscriptionConflictException("Stored durable subscription identity does not match deletion request");
+                }
+                KahaSubscriptionCommand command = new KahaSubscriptionCommand();
+                command.setDestination(dest);
+                command.setSubscriptionKey(subscriptionKey);
+                store(command, isEnableJournalDiskSyncs(), null, null);
+                this.subscriptionCount.decrementAndGet();
+            }
         }
 
         @Override
@@ -1108,21 +1150,38 @@ public class KahaDBStore extends MessageDatabase implements PersistenceAdapter, 
 
         @Override
         public SubscriptionInfo lookupSubscription(String clientId, String subscriptionName) throws IOException {
-            final String subscriptionKey = subscriptionKey(clientId, subscriptionName);
+            return verifySubscriptionIdentity(lookupSubscription(subscriptionKey(clientId, subscriptionName), true),
+                    clientId, subscriptionName);
+        }
+
+        private SubscriptionInfo lookupSubscription(String subscriptionKey, boolean createDestIfNotExist) throws IOException {
             indexLock.lock();
             try {
                 return pageFile.tx().execute(tx -> {
-                    StoredDestination sd = getStoredDestination(dest, tx);
-                    KahaSubscriptionCommand command = sd.subscriptions.get(tx, subscriptionKey);
-                    if (command == null) {
-                        return null;
-                    }
-                    return (SubscriptionInfo) wireFormat.unmarshal(new DataInputStream(command
-                            .getSubscriptionInfo().newInput()));
+                    StoredDestination sd = createDestIfNotExist ? getStoredDestination(dest, tx)
+                            : getExistingStoredDestination(dest, tx);
+                    return sd == null ? null : readSubscription(tx, sd, subscriptionKey);
                 });
             } finally {
                 indexLock.unlock();
             }
+        }
+
+        private SubscriptionInfo readSubscription(Transaction tx, StoredDestination sd, String subscriptionKey)
+                throws IOException {
+            KahaSubscriptionCommand command = sd.subscriptions.get(tx, subscriptionKey);
+            return command == null ? null : (SubscriptionInfo) wireFormat.unmarshal(
+                    new DataInputStream(command.getSubscriptionInfo().newInput()));
+        }
+
+        // The legacy key can collide. A mismatch must throw; null means the subscription is absent.
+        private SubscriptionInfo verifySubscriptionIdentity(SubscriptionInfo info, String clientId,
+                String subscriptionName) {
+            if (info != null && (!Objects.equals(clientId, info.getClientId())
+                    || !Objects.equals(subscriptionName, info.getSubscriptionName()))) {
+                throw new DurableSubscriptionConflictException("Stored durable subscription belongs to a different client ID or subscription name");
+            }
+            return info;
         }
 
         @Override
@@ -1216,12 +1275,15 @@ public class KahaDBStore extends MessageDatabase implements PersistenceAdapter, 
         public void recoverSubscription(String clientId, String subscriptionName, final MessageRecoveryListener listener)
                 throws Exception {
             final String subscriptionKey = subscriptionKey(clientId, subscriptionName);
-            @SuppressWarnings("unused")
-            final SubscriptionInfo info = lookupSubscription(clientId, subscriptionName);
             indexLock.lock();
             try {
                 pageFile.tx().execute(tx -> {
-                    StoredDestination sd = getStoredDestination(dest, tx);
+                    StoredDestination sd = getExistingStoredDestination(dest, tx);
+                    // Verify ownership under indexLock so the key cannot be reassigned before recovery.
+                    if (sd == null || verifySubscriptionIdentity(readSubscription(tx, sd, subscriptionKey),
+                            clientId, subscriptionName) == null) {
+                        return;
+                    }
                     LastAck cursorPos = getLastAck(tx, sd, subscriptionKey);
                     SequenceSet subAckPositions = getSequenceSet(tx, sd, subscriptionKey);
                     //If we have ackPositions tracked then compare the first one as individual acknowledge mode
@@ -1260,12 +1322,15 @@ public class KahaDBStore extends MessageDatabase implements PersistenceAdapter, 
         public void recoverNextMessages(String clientId, String subscriptionName, final int maxReturned,
                 final MessageRecoveryListener listener) throws Exception {
             final String subscriptionKey = subscriptionKey(clientId, subscriptionName);
-            @SuppressWarnings("unused")
-            final SubscriptionInfo info = lookupSubscription(clientId, subscriptionName);
             indexLock.lock();
             try {
                 pageFile.tx().execute(tx -> {
-                    StoredDestination sd = getStoredDestination(dest, tx);
+                    StoredDestination sd = getExistingStoredDestination(dest, tx);
+                    // Verify ownership under indexLock so the key cannot be reassigned before recovery.
+                    if (sd == null || verifySubscriptionIdentity(readSubscription(tx, sd, subscriptionKey),
+                            clientId, subscriptionName) == null) {
+                        return;
+                    }
                     sd.orderIndex.resetCursorPosition();
                     MessageOrderCursor moc = sd.subscriptionCursors.get(subscriptionKey);
                     SequenceSet subAckPositions = getSequenceSet(tx, sd, subscriptionKey);
@@ -1405,7 +1470,8 @@ public class KahaDBStore extends MessageDatabase implements PersistenceAdapter, 
 
     String subscriptionKey(String clientId, String subscriptionName) {
         String key = clientId + ":" + subscriptionName;
-        if (key.length() > MAX_SUBSCRIPTION_KEY_LENGTH) {
+        if (key.length() > MAX_SUBSCRIPTION_KEY_LENGTH
+                || MarshallingSupport.countUTFBytes(key) > MAX_SUBSCRIPTION_KEY_LENGTH) {
             throw new IllegalArgumentException("Subscription key exceeds max length " + MAX_SUBSCRIPTION_KEY_LENGTH);
         }
         return key;

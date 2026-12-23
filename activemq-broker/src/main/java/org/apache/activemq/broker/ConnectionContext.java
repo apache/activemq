@@ -18,11 +18,14 @@ package org.apache.activemq.broker;
 
 import java.io.IOException;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.activemq.broker.region.MessageReference;
 import org.apache.activemq.command.ConnectionId;
 import org.apache.activemq.command.ConnectionInfo;
+import org.apache.activemq.command.LocalTransactionId;
 import org.apache.activemq.command.TransactionId;
 import org.apache.activemq.command.WireFormatInfo;
 import org.apache.activemq.command.XATransactionId;
@@ -32,6 +35,7 @@ import org.apache.activemq.security.MessageAuthorizationPolicy;
 import org.apache.activemq.security.SecurityContext;
 import org.apache.activemq.state.ConnectionState;
 import org.apache.activemq.transaction.Transaction;
+import org.apache.activemq.util.IdGenerator;
 
 /**
  * Used to hold context information needed to process requests sent to a broker.
@@ -40,10 +44,27 @@ import org.apache.activemq.transaction.Transaction;
  */
 public class ConnectionContext {
 
+    // The numbers below the int range are for transactions of the broker. Clients count up, and
+    // one that counts in an int, as the .NET client does, gets to all the numbers in that range.
+    // One sequence for all contexts, because more than one can belong to a connection.
+    private static final AtomicLong INTERNAL_TRANSACTION_SEQUENCE = newInternalTransactionSequence();
+    // For transactions that the broker begins without a connection.
+    private static final ConnectionId BROKER_CONNECTION_ID = new ConnectionId(new IdGenerator("broker-tx").generateId());
+
+    /**
+     * The sequence starts at another place in every JVM. A client keeps its connection id when the
+     * broker restarts, and an id that is used again could meet what an earlier transaction with
+     * the same id left in the journal of a store.
+     */
+    static AtomicLong newInternalTransactionSequence() {
+        return new AtomicLong(ThreadLocalRandom.current().nextLong(Long.MIN_VALUE / 2, Integer.MIN_VALUE));
+    }
+
     private Connection connection;
     private Connector connector;
     private Broker broker;
     private boolean inRecoveryMode;
+    private boolean internalTransaction;
     private Transaction transaction;
     private ConcurrentMap<TransactionId, Transaction> transactions;
     private SecurityContext securityContext;
@@ -57,19 +78,25 @@ public class ConnectionContext {
     private MessageAuthorizationPolicy messageAuthorizationPolicy;
     private boolean networkConnection;
     private boolean faultTolerant;
-    private final AtomicBoolean stopping = new AtomicBoolean();
+    private final AtomicBoolean stopping;
     private final MessageEvaluationContext messageEvaluationContext;
     private boolean dontSendReponse;
     private boolean clientMaster = true;
     private ConnectionState connectionState;
     private XATransactionId xid;
+    private final AtomicBoolean xaOwnerMismatchWarned = new AtomicBoolean();
 
     public ConnectionContext() {
-        this.messageEvaluationContext = new NonCachedMessageEvaluationContext();
+        this(new NonCachedMessageEvaluationContext());
     }
 
     public ConnectionContext(MessageEvaluationContext messageEvaluationContext) {
-        this.messageEvaluationContext=messageEvaluationContext;
+        this(messageEvaluationContext, new AtomicBoolean());
+    }
+
+    private ConnectionContext(MessageEvaluationContext messageEvaluationContext, AtomicBoolean stopping) {
+        this.messageEvaluationContext = messageEvaluationContext;
+        this.stopping = stopping;
     }
 
     public ConnectionContext(ConnectionInfo info) {
@@ -77,6 +104,16 @@ public class ConnectionContext {
         setClientId(info.getClientId());
         setUserName(info.getUserName());
         setConnectionId(info.getConnectionId());
+    }
+
+    /**
+     * Used by the TransactionBroker to warn once per connection about requests for another
+     * user's XA transaction.
+     *
+     * @return true the first time it is called
+     */
+    boolean markXaOwnerMismatchWarned() {
+        return xaOwnerMismatchWarned.compareAndSet(false, true);
     }
 
     public ConnectionContext copy() {
@@ -91,11 +128,13 @@ public class ConnectionContext {
      * @return a copy with the supplied message evaluation context
      */
     public ConnectionContext copy(MessageEvaluationContext messageEvaluationContext) {
-        ConnectionContext rc = new ConnectionContext(messageEvaluationContext);
+        // The flag is shared, so that work with a copy notices when the connection stops.
+        ConnectionContext rc = new ConnectionContext(messageEvaluationContext, this.stopping);
         rc.connection = this.connection;
         rc.connector = this.connector;
         rc.broker = this.broker;
         rc.inRecoveryMode = this.inRecoveryMode;
+        rc.internalTransaction = this.internalTransaction;
         rc.transaction = this.transaction;
         rc.transactions = this.transactions;
         rc.securityContext = this.securityContext;
@@ -109,7 +148,6 @@ public class ConnectionContext {
         rc.messageAuthorizationPolicy = this.messageAuthorizationPolicy;
         rc.networkConnection = this.networkConnection;
         rc.faultTolerant = this.faultTolerant;
-        rc.stopping.set(this.stopping.get());
         rc.dontSendReponse = this.dontSendReponse;
         rc.clientMaster = this.clientMaster;
         return rc;
@@ -206,6 +244,47 @@ public class ConnectionContext {
 
     public void setInRecoveryMode(boolean inRecoveryMode) {
         this.inRecoveryMode = inRecoveryMode;
+    }
+
+    /**
+     * @return true if transactions begun with this context are started by the
+     * broker for its own work rather than by a client.
+     */
+    public boolean isInternalTransaction() {
+        return internalTransaction;
+    }
+
+    /**
+     * Marks transactions begun with this context as started by the broker for its
+     * own work, such as a virtual topic fan-out, rather than by a client. They are
+     * counted as open transactions but are not refused by the open transaction
+     * limits. Set it on a copy of a shared context so that client transactions
+     * begun on the original context are not affected.
+     */
+    public void setInternalTransaction(boolean internalTransaction) {
+        this.internalTransaction = internalTransaction;
+    }
+
+    /**
+     * Creates the id for a local transaction that the broker or a plugin begins by itself. The
+     * number is below the int range. The transport connection refuses such an id in every command
+     * of a client, also when the connection id is the client's own, so only the broker uses the
+     * transaction. An id that a plugin makes up itself can be the same as the id of a client.
+     *
+     * @return an id with the connection id of this context, or with one of the broker if the
+     *         context does not belong to a connection, for example when the broker sends a
+     *         scheduled message
+     */
+    public LocalTransactionId nextInternalTransactionId() {
+        return new LocalTransactionId(connectionId != null ? connectionId : BROKER_CONNECTION_ID,
+                INTERNAL_TRANSACTION_SEQUENCE.decrementAndGet());
+    }
+
+    /**
+     * @return true if the id has a number that is reserved for transactions of the broker
+     */
+    static boolean isInternalTransactionId(LocalTransactionId transactionId) {
+        return transactionId.getValue() < Integer.MIN_VALUE;
     }
 
     public ConcurrentMap<TransactionId, Transaction> getTransactions() {

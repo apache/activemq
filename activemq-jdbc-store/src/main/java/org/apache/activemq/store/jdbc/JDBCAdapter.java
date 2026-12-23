@@ -111,5 +111,39 @@ public interface JDBCAdapter {
 
     void doUpdateMessage(TransactionContext c, ActiveMQDestination destination, MessageId id, byte[] data) throws SQLException, IOException;
 
+    // The default methods are kept together just before the last member and each declares a
+    // single exception: the QDox parser that the xbean plugin uses to read these sources rejects
+    // a default method, or any later method, that lists more than one, and an interface that
+    // ends with a default method.
+
+    /**
+     * Checks whether the message and ack tables have the optional XID_OWNER column, which records
+     * the user that prepared an XA branch. Called at startup when prepared transactions are
+     * recovered. Adapters that do not support it leave {@link #isXidOwnerSupported()} false, and
+     * owners are then not recorded.
+     */
+    default void doCheckXidOwnerColumns(TransactionContext c) throws IOException {
+    }
+
+    default boolean isXidOwnerSupported() {
+        return false;
+    }
+
+    /** Records the owner of the prepared XA branch on the message rows with these sequences. */
+    default void doSetMessageXidOwner(TransactionContext c, long[] sequences, String owner) throws IOException {
+    }
+
+    /**
+     * Records the owner of the prepared XA branch on a durable subscription's ack row; a null
+     * priority matches every priority row of the subscription.
+     */
+    default void doSetLastAckXidOwner(TransactionContext c, ActiveMQDestination destination, String clientId,
+                                      String subscriptionName, Long priority, String owner) throws IOException {
+    }
+
+    /** Reports the recorded owners of prepared XA branches to the transaction store. */
+    default void doRecoverXidOwners(TransactionContext c, JdbcMemoryTransactionStore jdbcMemoryTransactionStore) throws IOException {
+    }
+
     String limitQuery(String query);
 }

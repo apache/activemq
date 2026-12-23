@@ -185,7 +185,7 @@ public class DurableSubscriptionUnsubscribeTest extends TestSupport {
             }
         }
 
-        assertCount(0, 0);
+        waitForCount(0, 0);
 
         if (restart) {
             restartBroker();
@@ -226,10 +226,10 @@ public class DurableSubscriptionUnsubscribeTest extends TestSupport {
                 final ObjectName[] inactiveSubs = broker.getAdminView().getInactiveDurableTopicSubscribers();
                 final ObjectName[] activeSubs = broker.getAdminView().getDurableTopicSubscribers();
                 return inactiveSubs.length == expectedInactive && activeSubs.length == active;
-            }, 5000, 100));
+            }, 5000, 10));
         // Wait for all advisory messages to arrive (100 = all + advisories)
         assertTrue("advisory count should reach expected total",
-            Wait.waitFor(() -> all + advisories.get() >= 100, 5000, 100));
+            Wait.waitFor(() -> all + advisories.get() >= 100, 5000, 10));
         assertCount(all, active);
     }
 

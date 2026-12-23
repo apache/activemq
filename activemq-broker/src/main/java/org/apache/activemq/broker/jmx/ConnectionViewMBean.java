@@ -125,6 +125,13 @@ public interface ConnectionViewMBean extends Service {
     public Long getOldestActiveTransactionDuration();
 
     /**
+     * @return the number of transaction begins on this Connection refused because an
+     * open transaction limit was reached.
+     */
+    @MBeanInfo("The number of transaction begins on this Connection refused because an open transaction limit was reached.")
+    public long getOpenTransactionLimitExceededCount();
+
+    /**
      * @return true if the Connection is fault tolerant
      */
     @MBeanInfo("Connection is fault tolerant.")
@@ -153,5 +160,35 @@ public interface ConnectionViewMBean extends Service {
      */
     @MBeanInfo("WireFormatInfo for the connection")
     public String getWireFormatInfo();
+
+    @MBeanInfo("Connection is protected by SSL/TLS. The Ssl attributes below are unset otherwise, and for an https connection, which uses several TLS sessions.")
+    boolean isSsl();
+
+    @MBeanInfo("Negotiated TLS version, such as TLSv1.3")
+    String getSslProtocol();
+
+    @MBeanInfo("Negotiated TLS cipher suite")
+    String getSslCipherSuite();
+
+    @MBeanInfo("Key exchange: post-quantum or classical where the TLS version or the connector allows nothing else, otherwise unknown, as Java does not report the negotiated group")
+    String getSslKeyExchange();
+
+    @MBeanInfo("Host name the client asked for in the TLS handshake (SNI)")
+    String getSslRequestedServerName();
+
+    @MBeanInfo("The client sent a certificate")
+    boolean isSslClientCertificate();
+
+    @MBeanInfo("Subject of the client certificate")
+    String getSslClientSubject();
+
+    @MBeanInfo("Issuer of the client certificate")
+    String getSslClientIssuer();
+
+    @MBeanInfo("Serial number of the client certificate, in hexadecimal")
+    String getSslClientSerialNumber();
+
+    @MBeanInfo("Time in ms since epoch when the client certificate expires")
+    Long getSslClientCertificateExpiry();
 
 }

@@ -33,6 +33,7 @@ public class OpenWireFormatFactory implements WireFormatFactory {
 
     private int version = OpenWireFormat.DEFAULT_WIRE_VERSION;
     private boolean stackTraceEnabled = true;
+    private int maxThrowableCauseDepth = OpenWireFormat.DEFAULT_MAX_THROWABLE_CAUSE_DEPTH;
     private boolean tcpNoDelayEnabled = true;
     private boolean cacheEnabled = true;
     private boolean tightEncodingEnabled = true;
@@ -55,6 +56,7 @@ public class OpenWireFormatFactory implements WireFormatFactory {
 
         try {
             info.setStackTraceEnabled(stackTraceEnabled);
+            info.setMaxThrowableCauseDepth(maxThrowableCauseDepth);
             info.setCacheEnabled(cacheEnabled);
             info.setTcpNoDelayEnabled(tcpNoDelayEnabled);
             info.setTightEncodingEnabled(tightEncodingEnabled);
@@ -81,6 +83,7 @@ public class OpenWireFormatFactory implements WireFormatFactory {
 
         OpenWireFormat f = new OpenWireFormat(version);
         f.setMaxFrameSize(maxFrameSize);
+        f.setMaxThrowableCauseDepth(maxThrowableCauseDepth);
         f.setPreferedWireFormatInfo(info);
         f.setMaxFrameSizeEnabled(maxFrameSizeEnabled);
         return f;
@@ -92,6 +95,17 @@ public class OpenWireFormatFactory implements WireFormatFactory {
 
     public void setStackTraceEnabled(boolean stackTraceEnabled) {
         this.stackTraceEnabled = stackTraceEnabled;
+    }
+
+    public int getMaxThrowableCauseDepth() {
+        return maxThrowableCauseDepth;
+    }
+
+    /**
+     * Set the local receive limit for each cause chain, including the root throwable.
+     */
+    public void setMaxThrowableCauseDepth(int maxThrowableCauseDepth) {
+        this.maxThrowableCauseDepth = OpenWireFormat.validateMaxThrowableCauseDepth(maxThrowableCauseDepth);
     }
 
     public boolean isTcpNoDelayEnabled() {
