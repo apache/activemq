@@ -29,6 +29,7 @@ import org.apache.activemq.transport.TransportFactory;
 import org.apache.activemq.transport.TransportServer;
 import org.apache.activemq.transport.discovery.DiscoveryTransport;
 import org.apache.activemq.transport.discovery.DiscoveryTransportFactory;
+import org.apache.activemq.transport.tcp.SslParameterSupport;
 import org.apache.activemq.util.IntrospectionSupport;
 import org.apache.activemq.util.URISupport;
 import org.apache.activemq.util.URISupport.CompositeData;
@@ -83,6 +84,7 @@ public class FanoutTransportFactory extends TransportFactory {
     }
 
     public Transport createTransport(URI location, SslContext sslContext) throws IOException, URISyntaxException {
+        SslParameterSupport.checkOptionNames(location, "discovered.");
         CompositeData compositeData = URISupport.parseComposite(location);
         Map<String, String> parameters = compositeData.getParameters();
         FanoutTransport fanoutTransport = createTransport(parameters, sslContext);

@@ -21,13 +21,17 @@ import java.io.IOException;
 import java.net.Socket;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.security.GeneralSecurityException;
 
+import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLServerSocketFactory;
 import javax.net.ssl.SSLSocket;
 
 import org.apache.activemq.transport.Transport;
 import org.apache.activemq.wireformat.WireFormat;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  *  An SSL TransportServer.
@@ -38,6 +42,8 @@ import org.apache.activemq.wireformat.WireFormat;
  *
  */
 public class SslTransportServer extends TcpTransportServer {
+
+    private static final Logger LOG = LoggerFactory.getLogger(SslTransportServer.class);
 
     // Specifies if sockets created from this server should needClientAuth.
     private boolean needClientAuth;
@@ -123,6 +129,24 @@ public class SslTransportServer extends TcpTransportServer {
     @Override
     protected Transport createTransport(Socket socket, WireFormat format) throws IOException {
         return new SslTransport(format, (SSLSocket)socket);
+    }
+
+    /** The transport.socket. options can change what the server socket asks for, so this looks at a socket like an accepted one. */
+    @Override
+    public String getClientCertificateMode() {
+        if (serverSocket instanceof SSLServerSocket listener && transportOptions != null) {
+            try (SSLSocket accepted = (SSLSocket) sslContext().getSocketFactory().createSocket()) {
+                SslParameterSupport.configureAccepted(accepted, listener, transportOptions);
+                return clientCertificateMode(accepted.getNeedClientAuth(), accepted.getWantClientAuth());
+            } catch (IOException | GeneralSecurityException | RuntimeException e) {
+                LOG.debug("The options of {} do not fit a socket, so it refuses every client", getBindLocation().getScheme(), e);
+            }
+        }
+        return super.getClientCertificateMode();
+    }
+
+    private SSLContext sslContext() throws GeneralSecurityException {
+        return getSslContext() != null ? getSslContext().getSSLContext() : SSLContext.getDefault();
     }
 
     @Override

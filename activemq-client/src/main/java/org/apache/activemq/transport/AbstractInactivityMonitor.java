@@ -17,11 +17,12 @@
 package org.apache.activemq.transport;
 
 import java.io.IOException;
-import java.util.Timer;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.RejectedExecutionHandler;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -53,8 +54,8 @@ public abstract class AbstractInactivityMonitor extends TransportFilter {
 
     private static ThreadPoolExecutor ASYNC_TASKS;
     private static int CHECKER_COUNTER;
-    private static Timer READ_CHECK_TIMER;
-    private static Timer WRITE_CHECK_TIMER;
+    private static ScheduledThreadPoolExecutor READ_CHECK_TIMER;
+    private static ScheduledThreadPoolExecutor WRITE_CHECK_TIMER;
 
     private final AtomicBoolean monitorStarted = new AtomicBoolean(false);
 
@@ -68,9 +69,9 @@ public abstract class AbstractInactivityMonitor extends TransportFilter {
 
     private final ReentrantReadWriteLock sendLock = new ReentrantReadWriteLock();
 
-    private SchedulerTimerTask connectCheckerTask;
-    private SchedulerTimerTask writeCheckerTask;
-    private SchedulerTimerTask readCheckerTask;
+    private ScheduledFuture<?> connectCheckerTask;
+    private ScheduledFuture<?> writeCheckerTask;
+    private ScheduledFuture<?> readCheckerTask;
 
     private long connectAttemptTimeout = DEFAULT_CHECK_TIME_MILLS;
     private long readCheckTime = DEFAULT_CHECK_TIME_MILLS;
@@ -83,16 +84,23 @@ public abstract class AbstractInactivityMonitor extends TransportFilter {
 
     private final Runnable connectChecker = new Runnable() {
 
-        private final long startTime = System.currentTimeMillis();
-
         @Override
         public void run() {
-            long now = System.currentTimeMillis();
+            // The check runs once, after the timeout. The lock makes it wait until
+            // startConnectCheckTask() has stored the task, or it could look too early,
+            // find none and leave the connection without a timeout.
+            final ThreadPoolExecutor asyncTasks;
+            synchronized (AbstractInactivityMonitor.this) {
+                if (connectCheckerTask == null) {
+                    return;
+                }
+                asyncTasks = ASYNC_TASKS;
+            }
 
-            if ((now - startTime) >= connectAttemptTimeout && connectCheckerTask != null && !ASYNC_TASKS.isShutdown()) {
+            if (!asyncTasks.isShutdown()) {
                 LOG.debug("No connection attempt made in time for {}! Throwing InactivityIOException.", AbstractInactivityMonitor.this.toString());
                 try {
-                    ASYNC_TASKS.execute(new Runnable() {
+                    asyncTasks.execute(new Runnable() {
                         @Override
                         public void run() {
                             onException(new InactivityIOException(
@@ -100,7 +108,7 @@ public abstract class AbstractInactivityMonitor extends TransportFilter {
                         }
                     });
                 } catch (RejectedExecutionException ex) {
-                    if (!ASYNC_TASKS.isShutdown()) {
+                    if (!asyncTasks.isShutdown()) {
                         LOG.error("Async connection timeout task was rejected from the executor: ", ex);
                         throw ex;
                     }
@@ -414,19 +422,17 @@ public abstract class AbstractInactivityMonitor extends TransportFilter {
         this.connectAttemptTimeout = connectionTimeout;
 
         if (connectCheckerTask == null) {
-            connectCheckerTask = new SchedulerTimerTask(connectChecker);
-
             synchronized (AbstractInactivityMonitor.class) {
                 if (CHECKER_COUNTER == 0) {
                     if (ASYNC_TASKS == null || ASYNC_TASKS.isShutdown()) {
                         ASYNC_TASKS = createExecutor();
                     }
                     if (READ_CHECK_TIMER == null) {
-                        READ_CHECK_TIMER = new Timer(READ_CHECK_THREAD_NAME, true);
+                        READ_CHECK_TIMER = createTimer(READ_CHECK_THREAD_NAME);
                     }
                 }
                 CHECKER_COUNTER++;
-                READ_CHECK_TIMER.schedule(connectCheckerTask, connectionTimeout);
+                connectCheckerTask = READ_CHECK_TIMER.schedule(new SchedulerTimerTask(connectChecker), connectionTimeout, TimeUnit.MILLISECONDS);
             }
         }
     }
@@ -441,11 +447,10 @@ public abstract class AbstractInactivityMonitor extends TransportFilter {
     public synchronized boolean stopConnectCheckTask() {
         if (connectCheckerTask != null) {
             LOG.trace("Stopping connection check task for: {}", this);
-            connectCheckerTask.cancel();
+            connectCheckerTask.cancel(false);
             connectCheckerTask = null;
 
             synchronized (AbstractInactivityMonitor.class) {
-                purgeTimers(READ_CHECK_TIMER);
                 CHECKER_COUNTER--;
             }
             return true;
@@ -462,14 +467,6 @@ public abstract class AbstractInactivityMonitor extends TransportFilter {
             return;
         }
 
-        if (readCheckTime > 0) {
-            readCheckerTask = new SchedulerTimerTask(readChecker);
-        }
-
-        if (writeCheckTime > 0) {
-            writeCheckerTask = new SchedulerTimerTask(writeChecker);
-        }
-
         if (writeCheckTime > 0 || readCheckTime > 0) {
             monitorStarted.set(true);
             synchronized (AbstractInactivityMonitor.class) {
@@ -477,18 +474,18 @@ public abstract class AbstractInactivityMonitor extends TransportFilter {
                     ASYNC_TASKS = createExecutor();
                 }
                 if (READ_CHECK_TIMER == null) {
-                    READ_CHECK_TIMER = new Timer(READ_CHECK_THREAD_NAME, true);
+                    READ_CHECK_TIMER = createTimer(READ_CHECK_THREAD_NAME);
                 }
                 if (WRITE_CHECK_TIMER == null) {
-                    WRITE_CHECK_TIMER = new Timer(WRITE_CHECK_THREAD_NAME, true);
+                    WRITE_CHECK_TIMER = createTimer(WRITE_CHECK_THREAD_NAME);
                 }
 
                 CHECKER_COUNTER++;
                 if (readCheckTime > 0) {
-                    READ_CHECK_TIMER.schedule(readCheckerTask, initialDelayTime, readCheckTime);
+                    readCheckerTask = READ_CHECK_TIMER.scheduleWithFixedDelay(new SchedulerTimerTask(readChecker), initialDelayTime, readCheckTime, TimeUnit.MILLISECONDS);
                 }
                 if (writeCheckTime > 0) {
-                    WRITE_CHECK_TIMER.schedule(writeCheckerTask, initialDelayTime, writeCheckTime);
+                    writeCheckerTask = WRITE_CHECK_TIMER.scheduleWithFixedDelay(new SchedulerTimerTask(writeChecker), initialDelayTime, writeCheckTime, TimeUnit.MILLISECONDS);
                 }
             }
         }
@@ -509,10 +506,8 @@ public abstract class AbstractInactivityMonitor extends TransportFilter {
         // the timer threads and thread pool should also be shut down.
         if (stoppedConnectTask || stoppingMonitor) {
             synchronized (AbstractInactivityMonitor.class) {
-                // If we are stopping the monitor threads then purge
-                // the timers and decrement the counter.
+                // If we are stopping the monitor threads then decrement the counter.
                 if (stoppingMonitor) {
-                    purgeTimers(WRITE_CHECK_TIMER, READ_CHECK_TIMER, null);
                     CHECKER_COUNTER--;
                 }
 
@@ -532,26 +527,33 @@ public abstract class AbstractInactivityMonitor extends TransportFilter {
         }
     }
 
-    private static void purgeTimers(Timer... timers) {
-        for (Timer timer : timers) {
+    /**
+     * One daemon thread that runs the checks of every connection. A cancelled check
+     * is removed at once, at a cost that grows with the logarithm of the number of
+     * connections. A java.util.Timer would need a purge, which visits all of them.
+     */
+    private static ScheduledThreadPoolExecutor createTimer(String threadName) {
+        final ScheduledThreadPoolExecutor timer = new ScheduledThreadPoolExecutor(1, runnable -> {
+            final Thread thread = new Thread(runnable, threadName);
+            thread.setDaemon(true);
+            return thread;
+        });
+        timer.setRemoveOnCancelPolicy(true);
+        return timer;
+    }
+
+    private static void cancelTimers(ScheduledThreadPoolExecutor... timers) {
+        for (ScheduledThreadPoolExecutor timer : timers) {
             if (timer != null) {
-                timer.purge();
+                timer.shutdown();
             }
         }
     }
 
-    private static void cancelTimers(Timer... timers) {
-        for (Timer timer : timers) {
-            if (timer != null) {
-                timer.cancel();
-            }
-        }
-    }
-
-    private static void cancelTasks(SchedulerTimerTask... tasks) {
-        for (SchedulerTimerTask task : tasks) {
+    private static void cancelTasks(ScheduledFuture<?>... tasks) {
+        for (ScheduledFuture<?> task : tasks) {
             if (task != null) {
-                task.cancel();
+                task.cancel(false);
             }
         }
     }

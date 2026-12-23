@@ -216,6 +216,11 @@
             </Private-Package>
             <Multi-Release>true</Multi-Release>
             <_noee>true</_noee>
+            <!-- No OSGi supplemental manifests (META-INF/versions/N/OSGI-INF/MANIFEST.MF):
+                 with -noee, bnd writes them with an empty Require-Capability header, which
+                 Felix parses as a requirement nothing can satisfy, so the bundle does not
+                 resolve on Java 21+. Their Import-Package equals the main manifest's. -->
+            <_jpms-multi-release>false</_jpms-multi-release>
           </instructions>
         </configuration>
       </plugin>

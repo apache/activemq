@@ -151,7 +151,11 @@ public class TcpTransportServer extends TransportServerThreadSupport implements 
         try {
             serverSocket = serverSocketFactory.createServerSocket(bind.getPort(), backlog, addr);
             configureServerSocket(serverSocket);
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
+            // a socket left bound would keep the port until the JVM exits
+            if (serverSocket != null) {
+                serverSocket.close();
+            }
             throw IOExceptionSupport.create("Failed to bind to server socket: " + bind + " due to: " + e, e);
         }
         try {
@@ -209,6 +213,10 @@ public class TcpTransportServer extends TransportServerThreadSupport implements 
             //AMQ-6599 - don't strip out set properties on the socket as we need to set them
             //on the Transport as well later
             IntrospectionSupport.setProperties(socket, transportOptions, false);
+
+            if (socket instanceof SSLServerSocket sslSocket) {
+                SslParameterSupport.apply(sslSocket, transportOptions);
+            }
         }
     }
 
@@ -738,6 +746,20 @@ public class TcpTransportServer extends TransportServerThreadSupport implements 
     @Override
     public void stopped(Service service) {
         this.currentTransportCount.decrementAndGet();
+    }
+
+    @Override
+    public String getClientCertificateMode() {
+        if (serverSocket instanceof SSLServerSocket socket) {
+            return clientCertificateMode(socket.getNeedClientAuth(), socket.getWantClientAuth());
+        }
+        return isSslServer() ? clientCertificateMode(transportOption("needClientAuth", false), transportOption("wantClientAuth", false)) : null;
+    }
+
+    /** a transport. option that is true or false, which each accepted transport is given */
+    protected boolean transportOption(String name, boolean otherwise) {
+        Object value = transportOptions != null ? transportOptions.get(name) : null;
+        return value != null ? Boolean.parseBoolean(value.toString()) : otherwise;
     }
 
     @Override

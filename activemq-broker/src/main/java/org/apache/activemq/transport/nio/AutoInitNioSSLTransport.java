@@ -33,6 +33,7 @@ import javax.net.ssl.SSLEngineResult;
 import javax.net.ssl.SSLParameters;
 
 import org.apache.activemq.thread.TaskRunnerFactory;
+import org.apache.activemq.transport.tcp.SslParameterSupport;
 import org.apache.activemq.util.IOExceptionSupport;
 import org.apache.activemq.util.ServiceStopper;
 import org.apache.activemq.wireformat.WireFormat;
@@ -112,6 +113,7 @@ public class AutoInitNioSSLTransport extends NIOSSLTransport {
             if (needClientAuth) {
                 sslEngine.setNeedClientAuth(needClientAuth);
             }
+            SslParameterSupport.apply(sslEngine, namedGroups, requirePostQuantumKeyExchange);
 
             sslSession = sslEngine.getSession();
 

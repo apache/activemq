@@ -24,10 +24,13 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import java.io.File;
 import java.io.FileNotFoundException;
 import java.net.MalformedURLException;
 import java.net.UnknownHostException;
+import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
+import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.Set;
 import org.apache.activemq.broker.BrokerFactory;
@@ -35,10 +38,15 @@ import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.spring.Utils;
 import org.junit.AfterClass;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.springframework.beans.FatalBeanException;
 
 public class XBeanBrokerFactoryTest {
+
+    @Rule
+    public TemporaryFolder tempFolder = new TemporaryFolder();
 
     @Before
     public void setUp() throws Exception {
@@ -103,11 +111,30 @@ public class XBeanBrokerFactoryTest {
         startBrokerNotAllowedError("xbean:jar:file:invalid.jar!/");
         // remote file is blocked
         startBrokerNotAllowedError("xbean:file://remote/xbean-test.xml");
+        startBrokerNotAllowedError("xbean:FILE://remote/xbean-test.xml");
 
         // custom is not a known protocol so this is detected as invalid protocol
         // and not a URI, so it fallsback and tries classpath which is allowed
         // but won't be found
         startBrokerBeanError("xbean:custom://invalid", FileNotFoundException.class);
+    }
+
+    // A file: URI with an encoded space in its path (#2908)
+    @Test
+    public void testXBeanFileWithSpace() throws Exception {
+        File dir = tempFolder.newFolder("dir with space");
+        File config = new File(dir, "xbean-test.xml");
+        Files.copy(Paths.get("src/test/resources/spring/xbean-test.xml"), config.toPath());
+        // File.toURI() encodes the space as %20
+        String url = "xbean:" + config.toURI();
+
+        startBroker(url);
+
+        System.setProperty(XBEAN_BROKER_FACTORY_PROTOCOLS_PROP, "*");
+        startBroker(url);
+
+        System.setProperty(XBEAN_BROKER_FACTORY_PROTOCOLS_PROP, Utils.CLASSPATH_PROTOCOL);
+        startBrokerNotAllowedError(url);
     }
 
     @Test

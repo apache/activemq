@@ -37,6 +37,7 @@ import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLEngineResult;
 import javax.net.ssl.SSLEngineResult.HandshakeStatus;
 import javax.net.ssl.SSLEngineResult.Status;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSession;
@@ -45,6 +46,7 @@ import org.apache.activemq.MaxFrameSizeExceededException;
 import org.apache.activemq.command.ConnectionInfo;
 import org.apache.activemq.openwire.OpenWireFormat;
 import org.apache.activemq.thread.TaskRunnerFactory;
+import org.apache.activemq.transport.tcp.SslParameterSupport;
 import org.apache.activemq.util.IOExceptionSupport;
 import org.apache.activemq.util.ServiceStopper;
 import org.apache.activemq.wireformat.WireFormat;
@@ -60,6 +62,8 @@ public class NIOSSLTransport extends NIOTransport {
     protected String[] enabledCipherSuites;
     protected String[] enabledProtocols;
     protected boolean verifyHostName = false;
+    protected String[] namedGroups;
+    protected boolean requirePostQuantumKeyExchange;
 
     protected SSLContext sslContext;
     protected SSLEngine sslEngine;
@@ -80,6 +84,7 @@ public class NIOSSLTransport extends NIOTransport {
         this.sslEngine = engine;
         if (engine != null) {
             this.sslSession = engine.getSession();
+            setSslSession(sslSession);
         }
         this.inputBuffer = inputBuffer;
     }
@@ -145,6 +150,7 @@ public class NIOSSLTransport extends NIOTransport {
                 if (needClientAuth) {
                     sslEngine.setNeedClientAuth(needClientAuth);
                 }
+                SslParameterSupport.apply(sslEngine, namedGroups, requirePostQuantumKeyExchange);
 
                 sslSession = sslEngine.getSession();
 
@@ -250,6 +256,7 @@ public class NIOSSLTransport extends NIOTransport {
             // otherwise the session would return 'SSL_NULL_WITH_NULL_NULL' for the
             // cipher suite.
             sslSession = sslEngine.getSession();
+            setSslSession(sslSession);
         }
     }
 
@@ -422,7 +429,14 @@ public class NIOSSLTransport extends NIOTransport {
             }
 
             if (bytesRead == -1) {
-                sslEngine.closeInbound();
+                try {
+                    sslEngine.closeInbound();
+                } catch (SSLException e) {
+                    if (handshakeInProgress) {
+                        throw (EOFException) new EOFException("The peer closed the connection during the TLS handshake").initCause(e);
+                    }
+                    throw e;
+                }
                 if (inputBuffer.position() == 0 || status == SSLEngineResult.Status.BUFFER_UNDERFLOW) {
                     return -1;
                 }
@@ -639,5 +653,15 @@ public class NIOSSLTransport extends NIOTransport {
 
     public void setVerifyHostName(boolean verifyHostName) {
         this.verifyHostName = verifyHostName;
+    }
+
+    /** @see org.apache.activemq.transport.tcp.SslTransport#setNamedGroups(String) */
+    public void setNamedGroups(String namedGroups) {
+        this.namedGroups = SslParameterSupport.parseNamedGroups(namedGroups);
+    }
+
+    /** @see org.apache.activemq.transport.tcp.SslTransport#setRequirePostQuantumKeyExchange(String) */
+    public void setRequirePostQuantumKeyExchange(String requirePostQuantumKeyExchange) {
+        this.requirePostQuantumKeyExchange = SslParameterSupport.parseRequired(requirePostQuantumKeyExchange);
     }
 }

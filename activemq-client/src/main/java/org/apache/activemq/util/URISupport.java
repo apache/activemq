@@ -25,6 +25,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -200,19 +201,116 @@ public class URISupport {
      */
     public static URI applyParameters(URI uri, Map<String, String> queryParameters, String optionPrefix) throws URISyntaxException {
         if (queryParameters != null && !queryParameters.isEmpty()) {
-            StringBuilder newQuery = uri.getRawQuery() != null ? new StringBuilder(uri.getRawQuery()) : new StringBuilder() ;
-            for ( Map.Entry<String, String> param: queryParameters.entrySet()) {
+            Map<String, String> options = new LinkedHashMap<>();
+            for (Map.Entry<String, String> param : queryParameters.entrySet()) {
                 if (param.getKey().startsWith(optionPrefix)) {
-                    if (newQuery.length()!=0) {
-                        newQuery.append('&');
-                    }
-                    final String key = param.getKey().substring(optionPrefix.length());
-                    newQuery.append(key).append('=').append(param.getValue());
+                    options.put(param.getKey().substring(optionPrefix.length()), String.valueOf(param.getValue()));
                 }
             }
-            uri = createURIWithQuery(uri, newQuery.toString());
+            uri = addOptions(uri, options);
         }
         return uri;
+    }
+
+    /**
+     * Adds options to a URI. The text that it has stays as it is, so that its own options keep their values. An option
+     * that it has with the same value is not added again.
+     * <p>
+     * Without brackets, as in failover:tcp://host1,tcp://host2, all options are for the addresses, so each of them gets
+     * the new ones.
+     *
+     * @param uri
+     * 		The URI that gets the options.
+     * @param options
+     * 		Names and values, not encoded.
+     *
+     * @return the URI with the options, which is the given one if it has all of them.
+     * @throws URISyntaxException if the URI is composite and not valid.
+     */
+    public static URI addOptions(URI uri, Map<String, String> options) throws URISyntaxException {
+        if (options.isEmpty()) {
+            return uri;
+        }
+        StringBuilder text = new StringBuilder(uri.getScheme() != null ? uri.getScheme() + ":" : "");
+        if (isListWithoutBrackets(uri)) {
+            String addresses = stripPrefix(uri.getRawSchemeSpecificPart(), "//");
+            text.append(uri.isOpaque() ? "" : "//");
+            String separator = "";
+            for (String address : splitComponents(addresses)) {
+                text.append(separator).append(addOptions(new URI(address.trim()), options));
+                separator = ",";
+            }
+        } else {
+            text.append(uri.getRawSchemeSpecificPart());
+            String existing = getOptions(uri);
+            String separator = existing == null ? "?" : existing.isEmpty() ? "" : "&";
+            for (Map.Entry<String, String> option : missingOptions(uri, options).entrySet()) {
+                text.append(separator).append(encode(option.getKey(), uri));
+                if (option.getValue() != null) {
+                    text.append('=').append(encode(option.getValue(), uri));
+                }
+                separator = "&";
+            }
+        }
+        if (uri.getRawFragment() != null) {
+            text.append('#').append(uri.getRawFragment());
+        }
+        return text.toString().equals(uri.toString()) ? uri : new URI(text.toString());
+    }
+
+    private static Map<String, String> missingOptions(URI uri, Map<String, String> options) throws URISyntaxException {
+        Map<String, String> missing = new LinkedHashMap<>(options);
+        try {
+            missing.entrySet().removeAll(parseParameters(uri).entrySet());
+        } catch (IllegalArgumentException e) {
+            // it has options that cannot be decoded, which is for the one to tell who uses the URI
+        }
+        return missing;
+    }
+
+    /**
+     * Encodes a name or value for the way the options of the URI are read: those behind brackets are decoded once, by
+     * parseQuery. The others are decoded twice, as {@link URI#getQuery()} does it before.
+     */
+    private static String encode(String text, URI uri) throws URISyntaxException {
+        String encoded = URLEncoder.encode(text, StandardCharsets.UTF_8);
+        return hasBrackets(uri) ? encoded : quote(encoded);
+    }
+
+    /**
+     * Whether the addresses of a composite URI are in brackets, as in failover:(tcp://host)?option. Without them all
+     * options are for the address inside.
+     */
+    public static boolean hasBrackets(URI uri) {
+        return stripPrefix(uri.getRawSchemeSpecificPart().trim(), "//").trim().startsWith("(");
+    }
+
+    /**
+     * Whether the URI is a list of addresses without brackets, as in failover:tcp://host1,tcp://host2 or
+     * failover://tcp://host1,tcp://host2. It has no options of its own, they are for the address they follow.
+     */
+    public static boolean isListWithoutBrackets(URI uri) {
+        boolean startsWithAddress = uri.getRawAuthority() != null && uri.getRawAuthority().endsWith(":") && uri.getRawPath().startsWith("//");
+        return !hasBrackets(uri) && (uri.isOpaque() || startsWithAddress);
+    }
+
+    /**
+     * Returns the options of a URI as they are written, with their escaped characters. For a composite one, such as
+     * failover:(tcp://host)?option, they are behind the brackets, where {@link URI#getRawQuery()} does not find them.
+     *
+     * @param uri
+     * 		The URI whose options are wanted.
+     *
+     * @return the text after the question mark, or null without one.
+     * @throws URISyntaxException if a bracket is not closed.
+     */
+    public static String getOptions(URI uri) throws URISyntaxException {
+        if (!hasBrackets(uri)) {
+            return uri.getRawQuery();
+        }
+        String ssp = stripPrefix(uri.getRawSchemeSpecificPart().trim(), "//").trim();
+        int questionMark = ssp.indexOf('?', indexOfParenthesisMatch(ssp, 0));
+        return questionMark < 0 ? null : ssp.substring(questionMark + 1);
     }
 
     @SuppressWarnings("unchecked")
@@ -247,18 +345,30 @@ public class URISupport {
     public static URI createURIWithQuery(URI uri, String query) throws URISyntaxException {
         String schemeSpecificPart = uri.getRawSchemeSpecificPart();
         // strip existing query if any
-        int questionMark = schemeSpecificPart.lastIndexOf("?");
-        // make sure question mark is not within parentheses
-        if (questionMark < schemeSpecificPart.lastIndexOf(")")) {
-            questionMark = -1;
+        String existing = getOptions(uri);
+        if (existing != null) {
+            schemeSpecificPart = schemeSpecificPart.substring(0, schemeSpecificPart.length() - existing.length() - 1);
+        } else if (uri.isOpaque() && !hasBrackets(uri)) {
+            int questionMark = schemeSpecificPart.lastIndexOf("?");
+            // make sure question mark is not within parentheses
+            if (questionMark > schemeSpecificPart.lastIndexOf(")")) {
+                schemeSpecificPart = schemeSpecificPart.substring(0, questionMark);
+            }
         }
-        if (questionMark > 0) {
-            schemeSpecificPart = schemeSpecificPart.substring(0, questionMark);
-        }
+        StringBuilder text = new StringBuilder(uri.getScheme() != null ? uri.getScheme() + ":" : "").append(schemeSpecificPart);
         if (query != null && query.length() > 0) {
-            schemeSpecificPart += "?" + query;
+            // the options behind brackets are decoded once less, so there a percent sign stays as it is
+            text.append('?').append(hasBrackets(uri) ? quote(query).replace("%25", "%") : quote(query));
         }
-        return new URI(uri.getScheme(), schemeSpecificPart, uri.getFragment());
+        if (uri.getRawFragment() != null) {
+            text.append('#').append(uri.getRawFragment());
+        }
+        return new URI(text.toString());
+    }
+
+    /** Quotes each percent sign and the characters that are not allowed in a URI. */
+    private static String quote(String query) throws URISyntaxException {
+        return new URI("a", "?" + query, null).getRawSchemeSpecificPart().substring(1);
     }
 
     /**

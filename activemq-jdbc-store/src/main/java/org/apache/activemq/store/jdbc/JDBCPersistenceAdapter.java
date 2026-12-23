@@ -326,6 +326,50 @@ public class JDBCPersistenceAdapter extends DataSourceServiceSupport implements 
         }
     }
 
+    // Done on the connection that recovery already uses, after the prepared transactions are
+    // read, so a failed check does not get in the way of reading them.
+    private void checkXidOwnerColumns(TransactionContext c) throws IOException {
+        getAdapter().doCheckXidOwnerColumns(c);
+        if (!getAdapter().isXidOwnerSupported()) {
+            String message = "The " + getStatements().getFullMessageTableName() + " and " + getStatements().getFullAckTableName()
+                    + " tables have no XID_OWNER column, so the user that prepared an XA transaction is not recorded and a prepared"
+                    + " transaction recovered after a restart is visible to every user. Add an XID_OWNER column of type "
+                    + getStatements().getXidOwnerDataType() + " to both tables to record it.";
+            if (brokerService != null && brokerService.isScopeXaTransactionsByUser()) {
+                LOG.warn(message);
+            } else {
+                LOG.debug(message);
+            }
+        }
+    }
+
+    /**
+     * Whether the optional XID_OWNER column is present, so the user that prepared an XA branch is
+     * recorded with its rows.
+     */
+    public boolean isXidOwnerSupported() throws IOException {
+        return getAdapter().isXidOwnerSupported();
+    }
+
+    public void setMessageXidOwner(ConnectionContext context, long[] sequences, String owner) throws IOException {
+        TransactionContext c = getTransactionContext(context);
+        try {
+            getAdapter().doSetMessageXidOwner(c, sequences, owner);
+        } finally {
+            c.close();
+        }
+    }
+
+    public void setLastAckXidOwner(ConnectionContext context, ActiveMQDestination destination, String clientId,
+                                   String subscriptionName, Long priority, String owner) throws IOException {
+        TransactionContext c = getTransactionContext(context);
+        try {
+            getAdapter().doSetLastAckXidOwner(c, destination, clientId, subscriptionName, priority, owner);
+        } finally {
+            c.close();
+        }
+    }
+
     @Override
     public void doStart() throws Exception {
 
@@ -805,6 +849,8 @@ public class JDBCPersistenceAdapter extends DataSourceServiceSupport implements 
         TransactionContext c = getTransactionContext();
         try {
             getAdapter().doRecoverPreparedOps(c, jdbcMemoryTransactionStore);
+            checkXidOwnerColumns(c);
+            getAdapter().doRecoverXidOwners(c, jdbcMemoryTransactionStore);
         } catch (SQLException e) {
             JDBCPersistenceAdapter.log("JDBC Failure: ", e);
             throw IOExceptionSupport.create("Failed to recover from: " + jdbcMemoryTransactionStore + ". Reason: " + e,e);

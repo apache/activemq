@@ -16,6 +16,8 @@
  */
 package org.apache.activemq.broker.jmx;
 
+import java.util.Map;
+
 import org.apache.activemq.Service;
 
 import java.net.URI;
@@ -53,6 +55,20 @@ public interface ConnectorViewMBean extends Service {
      */
     @MBeanInfo("Statistics gathering enabled")
     boolean isStatisticsEnabled();
+
+    /**
+     * @return the number of transaction begins on this connector's connections refused
+     * because an open transaction limit was reached
+     */
+    @MBeanInfo("The number of transaction begins on this connector's connections refused because an open transaction limit was reached")
+    long getOpenTransactionLimitExceededCount();
+
+    /**
+     * @return the number of commands on this connector's connections refused because
+     * the transaction id did not belong to the client
+     */
+    @MBeanInfo("The number of commands on this connector's connections refused because the transaction id did not belong to the client")
+    long getInvalidTransactionIdCount();
 
     @MBeanInfo("Connections are protected by SSL/TLS")
     boolean isSsl();
@@ -151,4 +167,22 @@ public interface ConnectorViewMBean extends Service {
 
     @MBeanInfo("Connector name")
     String getName();
+
+    @MBeanInfo("TLS named groups the connector is limited to, unset is the default of the JDK")
+    String[] getNamedGroups();
+
+    @MBeanInfo("Only post-quantum key exchange is accepted")
+    boolean isRequirePostQuantumKeyExchange();
+
+    @MBeanInfo("Client certificates are required, optional or off. Unset without SSL/TLS or while the connector is stopped.")
+    String getSslClientCertificateMode();
+
+    @MBeanInfo("Estimated time in ms since epoch when the certificate of the connector expires: the earliest of those in its key store or chosen by its key managers for each key type, which may not be the one a client gets. Unset while the connector is stopped, and until a client connects if the key store is set by javax.net.ssl system properties.")
+    Long getSslCertificateExpiry();
+
+    @MBeanInfo("Current connections for each negotiated TLS version, such as TLSv1.2. An https connection counts as unknown.")
+    Map<String, Integer> getSslConnectionCounts();
+
+    @MBeanInfo("The number of TLS handshakes on the connector that failed. A client that only closes its connection is not counted.")
+    long getSslHandshakeFailureCount();
 }

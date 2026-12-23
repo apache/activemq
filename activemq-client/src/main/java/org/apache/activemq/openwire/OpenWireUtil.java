@@ -94,4 +94,10 @@ public class OpenWireUtil {
         return className;
     }
 
+    public static void validateThrowableCauseDepth(OpenWireFormat wireFormat, int depth) throws IOException {
+        int maxDepth = wireFormat.getMaxThrowableCauseDepth();
+        if (depth > maxDepth) {
+            throw new IOException("Throwable cause chain exceeds maximum depth " + maxDepth);
+        }
+    }
 }

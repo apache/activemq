@@ -258,9 +258,14 @@ public class MultiKahaDBTransactionStore implements TransactionStore {
 
     @Override
     public void prepare(TransactionId txid) throws IOException {
+        prepare(txid, null);
+    }
+
+    @Override
+    public void prepare(TransactionId txid, String userId) throws IOException {
         Tx tx = getTx(txid);
         for (TransactionStore store : tx.getStores()) {
-            store.prepare(txid);
+            store.prepare(txid, userId);
         }
     }
 
@@ -339,6 +344,16 @@ public class MultiKahaDBTransactionStore implements TransactionStore {
                 }
             }
         }
+    }
+
+    /**
+     * The stores know a local transaction by an XA id that the transactionIdTransformer makes
+     * from it. The same id from a client would be the same transaction for them, and after a
+     * restart it would be finished as a local one.
+     */
+    @Override
+    public boolean isReservedTransactionId(TransactionId txid) {
+        return multiKahaDBPersistenceAdapter.isLocalXid(txid);
     }
 
     @Override
@@ -464,12 +479,17 @@ public class MultiKahaDBTransactionStore implements TransactionStore {
             adapter.createTransactionStore().recover(new TransactionRecoveryListener() {
                 @Override
                 public void recover(XATransactionId xid, Message[] addedMessages, MessageAck[] acks) {
+                    recover(xid, addedMessages, acks, null);
+                }
+
+                @Override
+                public void recover(XATransactionId xid, Message[] addedMessages, MessageAck[] acks, String userId) {
                     try {
                         getTx(xid).trackStore(adapter.createTransactionStore(), xid);
                     } catch (IOException e) {
                         LOG.error("Failed to access transaction store: " + adapter + " for prepared xa tid: " + xid, e);
                     }
-                    listener.recover(xid, addedMessages, acks);
+                    listener.recover(xid, addedMessages, acks, userId);
                 }
             });
         }
