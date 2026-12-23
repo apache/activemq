@@ -16,8 +16,13 @@
  */
 package org.apache.activemq.command;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
+import java.util.zip.InflaterInputStream;
 
 import jakarta.jms.JMSException;
 import jakarta.jms.MessageFormatException;
@@ -27,6 +32,7 @@ import jakarta.jms.MessageNotWriteableException;
 import junit.framework.TestCase;
 import org.apache.activemq.ActiveMQConnection;
 import org.apache.activemq.test.annotations.ParallelTest;
+import org.apache.activemq.util.ByteSequence;
 import org.apache.activemq.util.ByteSequenceData;
 import org.apache.activemq.util.ExceptionUtils;
 import org.apache.activemq.util.MarshallingSupport.ActiveMQUnmarshalEOFException;
@@ -517,6 +523,38 @@ public class ActiveMQBytesMessageTest extends TestCase {
             message.readUTF();
             fail("Should have thrown exception");
         } catch (MessageNotReadableException e) {
+        }
+    }
+
+    public void testCompressionExcludesUnusedBufferCapacity() throws Exception {
+        ActiveMQBytesMessage msg = new ActiveMQBytesMessage();
+        byte[] body = {1, 2, 3};
+        msg.writeBytes(body);
+        assertCompressedBody(body, msg);
+    }
+
+    public void testCompressionUsesContentSlice() throws Exception {
+        ActiveMQBytesMessage msg = new ActiveMQBytesMessage();
+        msg.setContent(new ByteSequence(new byte[] {9, 1, 2, 3, 8}, 1, 3));
+        assertCompressedBody(new byte[] {1, 2, 3}, msg);
+    }
+
+    public void testCompressionUsesEmptyContentSlice() throws Exception {
+        ActiveMQBytesMessage msg = new ActiveMQBytesMessage();
+        msg.setContent(new ByteSequence(new byte[] {9, 8}, 1, 0));
+        assertCompressedBody(new byte[0], msg);
+    }
+
+    private void assertCompressedBody(byte[] expected, ActiveMQBytesMessage msg) throws Exception {
+        msg.compress();
+        ByteSequence content = msg.getContent();
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(
+                content.getData(), content.getOffset(), content.getLength()))) {
+            assertEquals(expected.length, in.readInt());
+            try (InflaterInputStream inflated = new InflaterInputStream(in)) {
+                // Read through the end of the compressed stream, not just the declared length.
+                assertArrayEquals(expected, inflated.readAllBytes());
+            }
         }
     }
 
