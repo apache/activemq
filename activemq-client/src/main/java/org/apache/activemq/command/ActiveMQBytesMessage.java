@@ -943,7 +943,7 @@ public class ActiveMQBytesMessage extends ActiveMQMessage implements BytesMessag
             compressed.write(new byte[4]);
             Deflater deflater = new Deflater();
             try {
-                deflater.setInput(bytes.data);
+                deflater.setInput(bytes.getData(), bytes.getOffset(), length);
                 deflater.finish();
                 byte[] buffer = new byte[1024];
                 while (!deflater.finished()) {
