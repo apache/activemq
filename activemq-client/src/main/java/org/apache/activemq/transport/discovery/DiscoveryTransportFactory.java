@@ -18,6 +18,7 @@ package org.apache.activemq.transport.discovery;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -27,13 +28,21 @@ import org.apache.activemq.transport.Transport;
 import org.apache.activemq.transport.TransportServer;
 import org.apache.activemq.transport.failover.FailoverTransport;
 import org.apache.activemq.transport.failover.FailoverTransportFactory;
+import org.apache.activemq.transport.tcp.SslParameterSupport;
 import org.apache.activemq.util.IntrospectionSupport;
 import org.apache.activemq.util.URISupport.CompositeData;
+import org.apache.activemq.util.URISupport;
 
 /**
  * 
  */
 public class DiscoveryTransportFactory extends FailoverTransportFactory {
+
+    @Override
+    protected CompositeData parse(URI location) throws URISyntaxException {
+        SslParameterSupport.checkOptionNames(location, "nested.", "discovered.");
+        return URISupport.parseComposite(location);
+    }
 
     public Transport createTransport(CompositeData compositeData) throws IOException {
         return createTransport(compositeData, null);
@@ -55,6 +64,7 @@ public class DiscoveryTransportFactory extends FailoverTransportFactory {
      * @throws IOException
      */
     public static DiscoveryTransport createTransport(CompositeTransport compositeTransport, CompositeData compositeData, Map<String, String> parameters) throws IOException {
+        SslParameterSupport.checkDiscoveryAgent(compositeData.getComponents());
         DiscoveryTransport transport = new DiscoveryTransport(compositeTransport);
 
         IntrospectionSupport.setProperties(transport, parameters);

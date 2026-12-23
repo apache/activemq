@@ -17,6 +17,7 @@
 package org.apache.activemq.blob;
 
 import java.io.BufferedWriter;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.InputStream;
@@ -27,6 +28,7 @@ import jakarta.jms.MessageConsumer;
 import jakarta.jms.MessageProducer;
 import jakarta.jms.Session;
 
+import org.apache.activemq.ActiveMQConnection;
 import org.apache.activemq.ActiveMQSession;
 import org.apache.activemq.BlobMessage;
 import org.apache.activemq.EmbeddedBrokerTestSupport;
@@ -91,6 +93,25 @@ public class FilesystemBlobTest extends EmbeddedBrokerTestSupport {
         assertEquals(content, b.toString());
         assertTrue(uploaded.exists());
         ((ActiveMQBlobMessage)msg).deleteFile();
+        assertFalse(uploaded.exists());
+    }
+
+    public void testProducerReadsAndDeletesBlobOfSentMessage() throws Exception {
+        assertTrue("the message is copied on send", ((ActiveMQConnection) connection).isCopyMessageOnSend());
+        ActiveMQSession session = (ActiveMQSession) connection.createSession(
+                false, Session.AUTO_ACKNOWLEDGE);
+        BlobMessage message = session.createBlobMessage(new ByteArrayInputStream("blob".getBytes()));
+        assertNull(message.getURL());
+
+        session.createProducer(destination).send(message);
+
+        File uploaded = new File(tmpDir, message.getJMSMessageID().replace(":", "_"));
+        assertTrue(uploaded.exists());
+        assertEquals(uploaded.toURI().toURL(), message.getURL());
+        try (InputStream input = message.getInputStream()) {
+            assertEquals("blob", new String(input.readAllBytes()));
+        }
+        ((ActiveMQBlobMessage) message).deleteFile();
         assertFalse(uploaded.exists());
     }
 

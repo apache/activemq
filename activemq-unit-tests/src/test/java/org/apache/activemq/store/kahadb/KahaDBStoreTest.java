@@ -32,6 +32,7 @@ import org.apache.activemq.command.MessageId;
 import org.apache.activemq.command.ProducerId;
 import org.apache.activemq.command.SubscriptionInfo;
 import org.apache.activemq.store.TopicMessageStore;
+import org.apache.activemq.util.MarshallingSupport;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -170,5 +171,48 @@ public class KahaDBStoreTest {
         error = assertThrows(IllegalArgumentException.class, () -> topicStore.deleteSubscription(
                 "client1", "a".repeat(KahaDBStore.MAX_SUBSCRIPTION_KEY_LENGTH)));
         assertTrue(error.getMessage().contains("Subscription key exceeds max length"));
+    }
+
+    @Test
+    public void testSubscriptionKeyValidationEncodedBoundaries() throws IOException {
+        TopicMessageStore topicStore = store.createTopicMessageStore(new ActiveMQTopic("test"));
+        // Modified UTF encodes NUL as two bytes and a surrogate pair as six bytes.
+        for (String character : new String[] {"a", "\u0000", "\u00e9", "\u3042", "\ud83d\ude00"}) {
+            int encodedSize = (int) MarshallingSupport.countUTFBytes(character);
+            int remaining = KahaDBStore.MAX_SUBSCRIPTION_KEY_LENGTH - 2; // ':' and 's'
+            String identifier = character.repeat(remaining / encodedSize) + "a".repeat(remaining % encodedSize);
+            for (boolean longClientId : new boolean[] {true, false}) {
+                String clientId = longClientId ? identifier : "s";
+                String subscriptionName = longClientId ? "s" : identifier;
+                String key = clientId + ":" + subscriptionName;
+                assertEquals(KahaDBStore.MAX_SUBSCRIPTION_KEY_LENGTH, MarshallingSupport.countUTFBytes(key));
+                assertEquals(key, store.subscriptionKey(clientId, subscriptionName));
+
+                topicStore.addSubscription(new SubscriptionInfo(clientId, subscriptionName), false);
+                assertEquals(subscriptionName, topicStore.lookupSubscription(clientId, subscriptionName).getSubscriptionName());
+                topicStore.deleteSubscription(clientId, subscriptionName);
+
+                assertThrows(IllegalArgumentException.class,
+                        () -> store.subscriptionKey(clientId + "a", subscriptionName));
+                assertThrows(IllegalArgumentException.class,
+                        () -> store.subscriptionKey(clientId, subscriptionName + "a"));
+            }
+        }
+    }
+
+    @Test
+    public void testSubscriptionCommandValidationMultiByte() throws IOException {
+        TopicMessageStore topicStore = store.createTopicMessageStore(new ActiveMQTopic("test"));
+        String identifier = "\u3042".repeat(21845);
+        for (boolean longClientId : new boolean[] {true, false}) {
+            String clientId = longClientId ? identifier : "s";
+            String subscriptionName = longClientId ? "s" : identifier;
+            assertThrows(IllegalArgumentException.class,
+                    () -> topicStore.addSubscription(new SubscriptionInfo(clientId, subscriptionName), false));
+            assertThrows(IllegalArgumentException.class,
+                    () -> topicStore.lookupSubscription(clientId, subscriptionName));
+            assertThrows(IllegalArgumentException.class,
+                    () -> topicStore.deleteSubscription(clientId, subscriptionName));
+        }
     }
 }

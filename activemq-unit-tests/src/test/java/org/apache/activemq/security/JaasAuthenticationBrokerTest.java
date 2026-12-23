@@ -66,10 +66,14 @@ public class JaasAuthenticationBrokerTest extends TestCase {
     }
 
     private void setConfiguration(boolean loginShouldSucceed) {
+        setConfiguration(loginShouldSucceed, "");
+    }
+
+    private void setConfiguration(boolean loginShouldSucceed, String userPrincipals) {
         HashMap<String, String> configOptions = new HashMap<String, String>();
 
         configOptions.put(StubLoginModule.ALLOW_LOGIN_PROPERTY, loginShouldSucceed ? "true" : "false");
-        configOptions.put(StubLoginModule.USERS_PROPERTY, "");
+        configOptions.put(StubLoginModule.USERS_PROPERTY, userPrincipals);
         configOptions.put(StubLoginModule.GROUPS_PROPERTY, "");
         AppConfigurationEntry configEntry = new AppConfigurationEntry("org.apache.activemq.security.StubLoginModule", AppConfigurationEntry.LoginModuleControlFlag.REQUIRED, configOptions);
 
@@ -96,5 +100,36 @@ public class JaasAuthenticationBrokerTest extends TestCase {
         assertEquals("one connection allowed.", 1, receiveBroker.addConnectionData.size());
         assertEquals("one context .", 1, visibleSecurityContexts.size());
 
+    }
+
+    /** A login module that validates a token, for one, does not look at the name that the client sent. */
+    public void testAuthenticatedUserIsTheOneOfTheLoginModule() throws Exception {
+        assertEquals("orders", authenticatedUserName("orders", "orders"));
+        assertEquals("orders", authenticatedUserName("orders", "billing"));
+        assertEquals("orders", authenticatedUserName("orders", null));
+    }
+
+    public void testAuthenticatedUserIsTheNameSentWithoutUserPrincipal() throws Exception {
+        assertEquals("orders", authenticatedUserName("", "orders"));
+        assertNull(authenticatedUserName("", null));
+    }
+
+    /** With a guest module that is optional and listed first every login has the user principal guest too. */
+    public void testAuthenticatedUserWithSeveralUserPrincipals() throws Exception {
+        assertEquals("orders", authenticatedUserName("guest,orders", "orders"));
+        assertEquals("orders", authenticatedUserName("orders,guest", "orders"));
+        assertEquals("guest", authenticatedUserName("guest,orders", "billing"));
+        assertEquals("guest", authenticatedUserName("guest,orders", null));
+    }
+
+    private String authenticatedUserName(String userPrincipals, String nameSent) throws Exception {
+        setConfiguration(true, userPrincipals);
+        ConnectionContext context = new ConnectionContext();
+        ConnectionInfo info = new ConnectionInfo();
+        info.setUserName(nameSent);
+        authBroker.addConnection(context, info);
+
+        assertEquals(nameSent, context.getSecurityContext().getUserName());
+        return context.getSecurityContext().getAuthenticatedUserName();
     }
 }

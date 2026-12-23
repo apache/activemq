@@ -222,13 +222,14 @@
               <descriptors>
                 <descriptor>mvn:org.apache.karaf.features/framework/${karaf-version}/xml/features</descriptor>
                 <descriptor>mvn:org.apache.karaf.features/standard/${karaf-version}/xml/features</descriptor>
+                <descriptor>mvn:org.apache.karaf.features/specs/${karaf-version}/xml/features</descriptor>
                 <descriptor>mvn:org.apache.karaf.features/spring/${karaf-version}/xml/features</descriptor>
                 <descriptor>mvn:org.apache.karaf.features/enterprise/${karaf-version}/xml/features</descriptor>
                 <descriptor>mvn:org.apache.activemq/activemq-karaf/${project.version}/xml/features-core</descriptor>
                 <descriptor>mvn:org.apache.activemq/activemq-karaf/${project.version}/xml/features</descriptor>
               </descriptors>
               <distribution>org.apache.karaf:apache-karaf:zip::${karaf-version}</distribution>
-              <javase>17</javase>
+              <javase>21</javase>
               <framework>
                 <feature>framework</feature>
               </framework>

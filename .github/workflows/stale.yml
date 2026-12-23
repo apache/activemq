@@ -37,5 +37,7 @@ jobs:
           days-before-issue-close: -1
           days-before-pr-stale: 60
           days-before-pr-close: 5
+          exempt-all-milestones: true
+          exempt-all-assignees: true
           stale-issue-message: "This issue is stale because it has been open 60 days with no activity. Remove stale label or comment if you think it's still relevant."
           stale-pr-message: "This PR is stale because it has been open 60 days with no activity. Remove stale label or comment or this will be closed in 5 days."

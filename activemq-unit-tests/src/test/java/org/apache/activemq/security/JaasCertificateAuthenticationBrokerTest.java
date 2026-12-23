@@ -95,6 +95,46 @@ public class JaasCertificateAuthenticationBrokerTest extends TestCase {
         Configuration.setConfiguration(jaasConfig);
     }
 
+    /**
+     * The authenticated user is the one the login module chose, for instance from an alternative
+     * name of the certificate. Certificates can have the same distinguished name.
+     */
+    public void testAuthenticatedUserIsNotTheDistinguishedName() throws Exception {
+        String user = "spiffe://example.org/orders";
+        setConfiguration(Set.of(user), Set.of("testGroup1"), true);
+        connectionInfo.setTransportContext(new StubX509Certificate[] {new StubX509Certificate(new UserPrincipal("O=SPIRE, C=US"))});
+
+        authBroker.addConnection(connectionContext, connectionInfo);
+
+        SecurityContext securityContext = connectionContext.getSecurityContext();
+        assertEquals("O=SPIRE, C=US", securityContext.getUserName());
+        assertEquals(user, securityContext.getAuthenticatedUserName());
+        assertEquals(user, securityContext.getConnectionTakeoverIdentity());
+    }
+
+    /** With a guest module that is optional every certificate has the user principal guest too. */
+    public void testAuthenticatedUserWithSeveralUserPrincipals() throws Exception {
+        setConfiguration(Set.of("guest", "orders"), Set.of("testGroup1"), true);
+        connectionInfo.setTransportContext(new StubX509Certificate[] {new StubX509Certificate(new UserPrincipal("CN=orders, O=Example"))});
+
+        authBroker.addConnection(connectionContext, connectionInfo);
+
+        SecurityContext securityContext = connectionContext.getSecurityContext();
+        assertEquals("CN=orders, O=Example", securityContext.getAuthenticatedUserName());
+        assertNull(securityContext.getConnectionTakeoverIdentity());
+    }
+
+    public void testTakeoverIdentityWithoutUserPrincipal() throws Exception {
+        setConfiguration(Set.of(), Set.of("testGroup1"), true);
+        connectionInfo.setTransportContext(new StubX509Certificate[] {new StubX509Certificate(new UserPrincipal("O=SPIRE, C=US"))});
+
+        authBroker.addConnection(connectionContext, connectionInfo);
+
+        SecurityContext securityContext = connectionContext.getSecurityContext();
+        assertEquals("O=SPIRE, C=US", securityContext.getAuthenticatedUserName());
+        assertNull(securityContext.getConnectionTakeoverIdentity());
+    }
+
     public void testAddConnectionSuccess() {
         String dnUserName = "dnUserName";
 

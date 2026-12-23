@@ -188,7 +188,13 @@ public abstract class BaseDataStreamMarshaller implements DataStreamMarshaller {
 
     protected Throwable tightUnmarsalThrowable(OpenWireFormat wireFormat, DataInput dataIn, BooleanStream bs)
         throws IOException {
+        return tightUnmarsalThrowable(wireFormat, dataIn, bs, 1);
+    }
+
+    private Throwable tightUnmarsalThrowable(OpenWireFormat wireFormat, DataInput dataIn, BooleanStream bs, int depth)
+        throws IOException {
         if (bs.readBoolean()) {
+            OpenWireUtil.validateThrowableCauseDepth(wireFormat, depth);
             String clazz = tightUnmarshalString(dataIn, bs);
             String message = tightUnmarshalString(dataIn, bs);
             Throwable o = createThrowable(clazz, message);
@@ -217,7 +223,7 @@ public abstract class BaseDataStreamMarshaller implements DataStreamMarshaller {
                         dataIn.readInt();
                     }
                 }
-                o.initCause(tightUnmarsalThrowable(wireFormat, dataIn, bs));
+                o.initCause(tightUnmarsalThrowable(wireFormat, dataIn, bs, depth + 1));
 
             }
             return o;
@@ -241,6 +247,11 @@ public abstract class BaseDataStreamMarshaller implements DataStreamMarshaller {
 
     protected int tightMarshalThrowable1(OpenWireFormat wireFormat, Throwable o, BooleanStream bs)
         throws IOException {
+        return tightMarshalThrowable1(wireFormat, o, bs, wireFormat.getOutboundThrowableCauseDepth());
+    }
+
+    private int tightMarshalThrowable1(OpenWireFormat wireFormat, Throwable o, BooleanStream bs, int remaining)
+        throws IOException {
         if (o == null) {
             bs.writeBoolean(false);
             return 0;
@@ -259,7 +270,7 @@ public abstract class BaseDataStreamMarshaller implements DataStreamMarshaller {
                     rc += tightMarshalString1(element.getFileName(), bs);
                     rc += 4;
                 }
-                rc += tightMarshalThrowable1(wireFormat, o.getCause(), bs);
+                rc += tightMarshalThrowable1(wireFormat, remaining > 1 ? o.getCause() : null, bs, remaining - 1);
             }
             return rc;
         }
@@ -514,7 +525,13 @@ public abstract class BaseDataStreamMarshaller implements DataStreamMarshaller {
 
     protected Throwable looseUnmarsalThrowable(OpenWireFormat wireFormat, DataInput dataIn)
         throws IOException {
+        return looseUnmarsalThrowable(wireFormat, dataIn, 1);
+    }
+
+    private Throwable looseUnmarsalThrowable(OpenWireFormat wireFormat, DataInput dataIn, int depth)
+        throws IOException {
         if (dataIn.readBoolean()) {
+            OpenWireUtil.validateThrowableCauseDepth(wireFormat, depth);
             String clazz = looseUnmarshalString(dataIn);
             String message = looseUnmarshalString(dataIn);
             Throwable o = createThrowable(clazz, message);
@@ -543,7 +560,7 @@ public abstract class BaseDataStreamMarshaller implements DataStreamMarshaller {
                         dataIn.readInt();
                     }
                 }
-                o.initCause(looseUnmarsalThrowable(wireFormat, dataIn));
+                o.initCause(looseUnmarsalThrowable(wireFormat, dataIn, depth + 1));
 
             }
             return o;
@@ -553,6 +570,11 @@ public abstract class BaseDataStreamMarshaller implements DataStreamMarshaller {
     }
 
     protected void looseMarshalThrowable(OpenWireFormat wireFormat, Throwable o, DataOutput dataOut)
+        throws IOException {
+        looseMarshalThrowable(wireFormat, o, dataOut, wireFormat.getOutboundThrowableCauseDepth());
+    }
+
+    private void looseMarshalThrowable(OpenWireFormat wireFormat, Throwable o, DataOutput dataOut, int remaining)
         throws IOException {
         dataOut.writeBoolean(o != null);
         if (o != null) {
@@ -568,7 +590,7 @@ public abstract class BaseDataStreamMarshaller implements DataStreamMarshaller {
                     looseMarshalString(element.getFileName(), dataOut);
                     dataOut.writeInt(element.getLineNumber());
                 }
-                looseMarshalThrowable(wireFormat, o.getCause(), dataOut);
+                looseMarshalThrowable(wireFormat, remaining > 1 ? o.getCause() : null, dataOut, remaining - 1);
             }
         }
     }

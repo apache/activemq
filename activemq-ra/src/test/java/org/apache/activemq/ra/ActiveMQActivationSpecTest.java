@@ -345,8 +345,8 @@ public class ActiveMQActivationSpecTest {
     }
 
     private void assertNonEquality(ActiveMQActivationSpec leftSpec, ActiveMQActivationSpec rightSpec) {
+        // Unequal specs may have the same hash code.
         assertFalse("ActiveMQActivationSpecs are equal", leftSpec.equals(rightSpec));
         assertFalse("ActiveMQActivationSpecs are equal", rightSpec.equals(leftSpec));
-        assertFalse("HashCodes are equal", leftSpec.hashCode() == rightSpec.hashCode());
     }
 }

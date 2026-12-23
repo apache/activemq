@@ -17,8 +17,11 @@
 package org.apache.activemq.transport;
 
 import java.net.URI;
+import java.security.cert.X509Certificate;
+import java.util.List;
 import java.util.Map;
 
+import org.apache.activemq.broker.SslContext;
 import org.apache.activemq.util.ServiceSupport;
 
 /**
@@ -32,6 +35,8 @@ public abstract class TransportServerSupport extends ServiceSupport implements T
     private URI bindLocation;
     private TransportAcceptListener acceptListener;
     protected Map<String, Object> transportOptions;
+    private SslContext sslContext;
+    private boolean optionsChecked;
     protected boolean allowLinkStealing;
 
     public TransportServerSupport() {
@@ -88,6 +93,51 @@ public abstract class TransportServerSupport extends ServiceSupport implements T
 
     public void setTransportOption(Map<String, Object> transportOptions) {
         this.transportOptions = transportOptions;
+    }
+
+    public Map<String, Object> getTransportOptions() {
+        return transportOptions;
+    }
+
+    /**
+     * @return whether the broker has created this server and checked its options
+     */
+    public boolean isOptionsChecked() {
+        return optionsChecked;
+    }
+
+    /** not a setter, which an option of the bind URI could call */
+    public void markOptionsChecked() {
+        this.optionsChecked = true;
+    }
+
+    /**
+     * @return whether client certificates are required, optional or off, or null without TLS
+     */
+    public String getClientCertificateMode() {
+        return null;
+    }
+
+    protected static String clientCertificateMode(boolean need, boolean want) {
+        return need ? "required" : want ? "optional" : "off";
+    }
+
+    /**
+     * @return the SslContext this server was bound with, or null for the default of the JVM
+     */
+    public SslContext getSslContext() {
+        return sslContext;
+    }
+
+    public void setSslContext(SslContext sslContext) {
+        this.sslContext = sslContext;
+    }
+
+    /**
+     * @return the certificates from a key store of the server itself, empty when they come from an SslContext
+     */
+    public List<X509Certificate> getServerCertificates() {
+        return List.of();
     }
 
     @Override

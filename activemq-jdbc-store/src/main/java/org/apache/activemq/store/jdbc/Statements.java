@@ -33,6 +33,8 @@ public class Statements {
     protected String sequenceDataType = "BIGINT";
     protected String longDataType = "BIGINT";
     protected String stringIdDataType = "VARCHAR(250)";
+    // always two hashes of 64 hex digits, see JdbcMemoryTransactionStore
+    protected String xidOwnerDataType = "VARCHAR(128)";
     protected boolean useExternalMessageReferences;
 
     private String tablePrefix = "";
@@ -86,6 +88,12 @@ public class Statements {
     private String updateDurableLastAckWithPriorityStatement;
     private String updateDurableLastAckWithPriorityInTxStatement;
     private String findXidByIdStatement;
+    private String[] xidOwnerColumnCheckStatements;
+    private String updateMessageXidOwnerStatement;
+    private String updateDurableLastAckXidOwnerStatement;
+    private String updateDurableLastAckWithPriorityXidOwnerStatement;
+    private String findMessageXidOwnersStatement;
+    private String findAckXidOwnersStatement;
     private String leaseObtainStatement;
     private String currentDateTimeStatement;
     private String leaseUpdateStatement;
@@ -116,7 +124,10 @@ public class Statements {
                 "ALTER TABLE " + getFullAckTableName() + " ADD PRIMARY KEY (CONTAINER, CLIENT_ID, SUB_NAME, PRIORITY)",
                 "CREATE INDEX " + getFullMessageTableName() + "_XIDX ON " + getFullMessageTableName() + " (XID)",
                 "CREATE INDEX " + getFullAckTableName() + "_XIDX ON " + getFullAckTableName() + " (XID)",
-                "CREATE INDEX " + getFullMessageTableName() + "_IIDX ON " + getFullMessageTableName() + " (ID ASC, XID, CONTAINER)"
+                "CREATE INDEX " + getFullMessageTableName() + "_IIDX ON " + getFullMessageTableName() + " (ID ASC, XID, CONTAINER)",
+                // optional: the user that prepared an XA branch, see getXidOwnerColumnCheckStatements
+                "ALTER TABLE " + getFullMessageTableName() + " ADD XID_OWNER " + xidOwnerDataType,
+                "ALTER TABLE " + getFullAckTableName() + " ADD XID_OWNER " + xidOwnerDataType
             };
         }
         getCreateLockSchemaStatements();
@@ -630,6 +641,85 @@ public class Statements {
         return clearXidFlagStatement;
     }
 
+    /**
+     * The XID_OWNER column on the message and ack tables records the user that prepared an XA
+     * branch. It is optional: these queries fail when it is missing, and the store then does not
+     * record owners. The statements below are only used when it is present.
+     */
+    public String[] getXidOwnerColumnCheckStatements() {
+        if (xidOwnerColumnCheckStatements == null) {
+            xidOwnerColumnCheckStatements = new String[] {
+                "SELECT XID_OWNER FROM " + getFullMessageTableName() + " WHERE 1=0",
+                "SELECT XID_OWNER FROM " + getFullAckTableName() + " WHERE 1=0"
+            };
+        }
+        return xidOwnerColumnCheckStatements;
+    }
+
+    public void setXidOwnerColumnCheckStatements(String[] xidOwnerColumnCheckStatements) {
+        this.xidOwnerColumnCheckStatements = xidOwnerColumnCheckStatements;
+    }
+
+    public String getUpdateMessageXidOwnerStatement() {
+        if (updateMessageXidOwnerStatement == null) {
+            updateMessageXidOwnerStatement = "UPDATE " + getFullMessageTableName()
+                    + " SET XID_OWNER = ? WHERE ID = ?";
+        }
+        return updateMessageXidOwnerStatement;
+    }
+
+    public void setUpdateMessageXidOwnerStatement(String updateMessageXidOwnerStatement) {
+        this.updateMessageXidOwnerStatement = updateMessageXidOwnerStatement;
+    }
+
+    public String getUpdateDurableLastAckXidOwnerStatement() {
+        if (updateDurableLastAckXidOwnerStatement == null) {
+            updateDurableLastAckXidOwnerStatement = "UPDATE " + getFullAckTableName()
+                    + " SET XID_OWNER = ? WHERE CONTAINER=? AND CLIENT_ID=? AND SUB_NAME=?";
+        }
+        return updateDurableLastAckXidOwnerStatement;
+    }
+
+    public void setUpdateDurableLastAckXidOwnerStatement(String updateDurableLastAckXidOwnerStatement) {
+        this.updateDurableLastAckXidOwnerStatement = updateDurableLastAckXidOwnerStatement;
+    }
+
+    public String getUpdateDurableLastAckWithPriorityXidOwnerStatement() {
+        if (updateDurableLastAckWithPriorityXidOwnerStatement == null) {
+            updateDurableLastAckWithPriorityXidOwnerStatement = "UPDATE " + getFullAckTableName()
+                    + " SET XID_OWNER = ? WHERE CONTAINER=? AND CLIENT_ID=? AND SUB_NAME=? AND PRIORITY=?";
+        }
+        return updateDurableLastAckWithPriorityXidOwnerStatement;
+    }
+
+    public void setUpdateDurableLastAckWithPriorityXidOwnerStatement(String updateDurableLastAckWithPriorityXidOwnerStatement) {
+        this.updateDurableLastAckWithPriorityXidOwnerStatement = updateDurableLastAckWithPriorityXidOwnerStatement;
+    }
+
+    public String getFindMessageXidOwnersStatement() {
+        if (findMessageXidOwnersStatement == null) {
+            findMessageXidOwnersStatement = "SELECT ID, XID_OWNER FROM " + getFullMessageTableName()
+                    + " WHERE XID IS NOT NULL AND XID_OWNER IS NOT NULL";
+        }
+        return findMessageXidOwnersStatement;
+    }
+
+    public void setFindMessageXidOwnersStatement(String findMessageXidOwnersStatement) {
+        this.findMessageXidOwnersStatement = findMessageXidOwnersStatement;
+    }
+
+    public String getFindAckXidOwnersStatement() {
+        if (findAckXidOwnersStatement == null) {
+            findAckXidOwnersStatement = "SELECT XID, XID_OWNER FROM " + getFullAckTableName()
+                    + " WHERE XID IS NOT NULL AND XID_OWNER IS NOT NULL";
+        }
+        return findAckXidOwnersStatement;
+    }
+
+    public void setFindAckXidOwnersStatement(String findAckXidOwnersStatement) {
+        this.findAckXidOwnersStatement = findAckXidOwnersStatement;
+    }
+
     public String getFullMessageTableName() {
         return getTablePrefix() + getMessageTableName();
     }
@@ -762,6 +852,18 @@ public class Statements {
 
     public void setStringIdDataType(String stringIdDataType) {
         this.stringIdDataType = stringIdDataType;
+    }
+
+    public String getXidOwnerDataType() {
+        return xidOwnerDataType;
+    }
+
+    /**
+     * The type of the XID_OWNER columns. It needs room for 128 ASCII characters, and does not
+     * depend on the type of the other string columns.
+     */
+    public void setXidOwnerDataType(String xidOwnerDataType) {
+        this.xidOwnerDataType = xidOwnerDataType;
     }
 
     public void setUseExternalMessageReferences(boolean useExternalMessageReferences) {

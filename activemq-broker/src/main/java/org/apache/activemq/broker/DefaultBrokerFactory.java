@@ -20,6 +20,7 @@ import java.net.URI;
 import java.util.HashMap;
 import java.util.Map;
 
+import org.apache.activemq.transport.tcp.SslParameterSupport;
 import org.apache.activemq.util.IntrospectionSupport;
 import org.apache.activemq.util.URISupport;
 import org.apache.activemq.util.URISupport.CompositeData;
@@ -35,6 +36,7 @@ public class DefaultBrokerFactory implements BrokerFactoryHandler {
 
     public BrokerService createBroker(URI brokerURI) throws Exception {
 
+        SslParameterSupport.checkAddresses(brokerURI);
         CompositeData compositeData = URISupport.parseComposite(brokerURI);
         Map<String, String> params = new HashMap<String, String>(compositeData.getParameters());
 
