@@ -23,9 +23,11 @@ import java.io.InputStream;
 import java.io.ObjectStreamException;
 import java.io.OutputStream;
 import java.io.Serializable;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.InflaterInputStream;
@@ -861,10 +863,32 @@ public class ActiveMQMapMessage extends ActiveMQMessage implements MapMessage {
         //This implementation treats an empty map as not having a body so if empty
         //we should return null as well
         if (map != null && !map.isEmpty()) {
-            map.replaceAll((k, v) -> v instanceof UTF8Buffer ? v.toString() : v);
-            return (T) map;
+            return (T) copyMap(map);
         } else {
             return null;
         }
+    }
+
+    // Copies the decoded entries so that changes to the returned body do not
+    // affect this message
+    private static Map<String, Object> copyMap(Map<?, ?> source) {
+        final Map<String, Object> copy = new HashMap<>();
+        source.forEach((k, v) -> copy.put((String) k, copyValue(v)));
+        return copy;
+    }
+
+    private static Object copyValue(Object value) {
+        if (value instanceof UTF8Buffer) {
+            return value.toString();
+        } else if (value instanceof byte[]) {
+            return ((byte[]) value).clone();
+        } else if (value instanceof Map) {
+            return copyMap((Map<?, ?>) value);
+        } else if (value instanceof List) {
+            final List<Object> copy = new ArrayList<>();
+            ((List<?>) value).forEach(v -> copy.add(copyValue(v)));
+            return copy;
+        }
+        return value;
     }
 }

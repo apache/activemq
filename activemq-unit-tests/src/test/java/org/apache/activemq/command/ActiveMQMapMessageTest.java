@@ -16,10 +16,10 @@
  */
 package org.apache.activemq.command;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.Mockito.mock;
@@ -518,18 +518,33 @@ public class ActiveMQMapMessageTest {
         }
     }
 
-    // JMS 2.0 getBody() calls isBodyAssignableTo() (which populates the cached
-    // map via getContentMap()) and then doGetBody(). doGetBody() must reuse that
-    // cache instead of deserializing the content a second time.
     @Test(timeout = 10000)
-    public void testGetBodyDoesNotDeserializeTwice() throws Exception {
+    @SuppressWarnings("unchecked")
+    public void testGetBodyIsDetachedFromMessage() throws Exception {
         ActiveMQMapMessage msg = new ActiveMQMapMessage();
         msg.setString("key", "value");
+        msg.setBytes("bytes", new byte[] {1, 2, 3});
+        msg.setObject("map", Collections.singletonMap("nested", "value"));
+        msg.setObject("list", Arrays.asList(new byte[] {1}, "two"));
+        // as on the consumer side: only the serialized content is available
         msg.storeContentAndClear();
+        msg.setReadOnlyBody(true);
 
         Map<String, Object> body = msg.getBody(Map.class);
-        Map<String, Object> contentMap = msg.getContentMap();
+        assertEquals("value", body.remove("key"));
+        ((byte[]) body.get("bytes"))[0] = 99;
+        ((Map<String, Object>) body.get("map")).clear();
+        ((byte[]) ((List<Object>) body.get("list")).get(0))[0] = 99;
+        ((List<Object>) body.get("list")).remove(1);
 
-        assertSame("doGetBody() should reuse the cached map instead of deserializing again", contentMap, body);
+        assertEquals("value", msg.getString("key"));
+        assertArrayEquals(new byte[] {1, 2, 3}, msg.getBytes("bytes"));
+        assertEquals(Collections.singletonMap("nested", "value"), msg.getObject("map"));
+        List<Object> list = (List<Object>) msg.getObject("list");
+        assertEquals(2, list.size());
+        assertArrayEquals(new byte[] {1}, (byte[]) list.get(0));
+
+        // a later getBody() is not affected either
+        assertEquals("value", msg.getBody(Map.class).get("key"));
     }
 }

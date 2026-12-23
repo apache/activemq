@@ -30,6 +30,7 @@ import java.util.zip.DeflaterOutputStream;
 import java.util.zip.InflaterInputStream;
 
 import jakarta.jms.JMSException;
+import jakarta.jms.MessageFormatException;
 import jakarta.jms.ObjectMessage;
 
 import org.apache.activemq.ActiveMQConnection;
@@ -299,14 +300,36 @@ public class ActiveMQObjectMessage extends ActiveMQMessage implements ObjectMess
             // and object deserialization fails then false is returned.
             return false;
         }
+        return isAssignableTo(object, c);
+    }
+
+    private static boolean isAssignableTo(Serializable object, Class<?> c) {
         if (object == null) {
             return true;
         }
         return Serializable.class == c || Object.class == c || c.isInstance(object);
     }
 
+    // Deserializes the stored content once and uses the result for both the type
+    // check and the return value. The cached object is not used because on the
+    // producer side it is the live instance passed to setObject(), not a snapshot.
+    @Override
     @SuppressWarnings("unchecked")
-    protected <T> T doGetBody(Class<T> asType) throws JMSException {
-        return (T) getObject();
+    public <T> T getBody(Class<T> asType) throws JMSException {
+        storeContent();
+        final Serializable body;
+        try {
+            body = deserialize(getContent());
+        } catch (JMSException e) {
+            // Per Jakarta Messaging 3.1: MessageFormatException if object deserialization fails
+            final MessageFormatException mfe = new MessageFormatException("Message body cannot be read as type: " + asType);
+            mfe.setLinkedException(e);
+            mfe.initCause(e);
+            throw mfe;
+        }
+        if (!isAssignableTo(body, asType)) {
+            throw new MessageFormatException("Message body cannot be read as type: " + asType);
+        }
+        return (T) body;
     }
 }
