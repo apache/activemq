@@ -19,11 +19,13 @@ package org.apache.activemq.broker;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 import jakarta.jms.DeliveryMode;
 
 import junit.framework.Test;
 
+import org.apache.activemq.broker.region.Queue;
 import org.apache.activemq.command.ActiveMQDestination;
 import org.apache.activemq.command.ActiveMQQueue;
 import org.apache.activemq.command.ActiveMQTopic;
@@ -32,6 +34,7 @@ import org.apache.activemq.command.ConsumerInfo;
 import org.apache.activemq.command.LocalTransactionId;
 import org.apache.activemq.command.Message;
 import org.apache.activemq.command.MessageAck;
+import org.apache.activemq.command.MessageDispatch;
 import org.apache.activemq.command.ProducerInfo;
 import org.apache.activemq.command.RemoveInfo;
 import org.apache.activemq.command.SessionInfo;
@@ -289,6 +292,64 @@ public class BrokerTest extends BrokerTestSupport {
     }
 
     
+    public void testQueueRotationStaysWithinPriorityBand() throws Exception {
+        assertQueueRotation(true, null, 1, 2, 1, 2, 0, 0);
+    }
+
+    public void testQueueRotationAfterEnablingConsumerPriority() throws Exception {
+        assertQueueRotation(false, queue -> queue.setUseConsumerPriority(true), 0, 1, 2, 1, 2, 0);
+    }
+
+    public void testQueueRotationAfterPromotingConsumer() throws Exception {
+        assertQueueRotation(true, queue -> queue.getConsumers().stream()
+                .map(subscription -> subscription.getConsumerInfo())
+                .filter(info -> info.getPriority() == 0)
+                .findFirst().orElseThrow().setPriority((byte) 2), 1, 2, 1, 0);
+    }
+
+    private void assertQueueRotation(boolean useConsumerPriority, Consumer<Queue> updateAfterTwoMessages,
+            int... expectedConsumers) throws Exception {
+        ActiveMQQueue destination = new ActiveMQQueue("QUEUE.ROTATION");
+        Queue queue = (Queue) broker.getDestination(destination);
+        queue.setUseConsumerPriority(useConsumerPriority);
+        StubConnection connection = createConnection();
+        try {
+            ConnectionInfo connectionInfo = createConnectionInfo();
+            SessionInfo sessionInfo = createSessionInfo(connectionInfo);
+            ProducerInfo producerInfo = createProducerInfo(sessionInfo);
+            connection.send(connectionInfo);
+            connection.send(sessionInfo);
+            connection.send(producerInfo);
+
+            ConsumerInfo[] consumers = new ConsumerInfo[3];
+            for (int i = 0; i < consumers.length; i++) {
+                ConsumerInfo consumer = createConsumerInfo(sessionInfo, destination);
+                consumer.setPriority((byte) (i == 0 ? 0 : 1));
+                consumer.setPrefetchSize(2);
+                connection.request(consumer);
+                consumers[i] = consumer;
+            }
+
+            for (int i = 0; i < expectedConsumers.length; i++) {
+                if (i == 2 && updateAfterTwoMessages != null) {
+                    updateAfterTwoMessages.accept(queue);
+                }
+                Message message = createMessage(producerInfo, destination);
+                connection.request(message);
+                Object command;
+                do {
+                    command = connection.getDispatchQueue().poll(maxWait, TimeUnit.MILLISECONDS);
+                } while (command != null && !(command instanceof MessageDispatch));
+                assertNotNull("No dispatch for " + message.getMessageId(), command);
+                MessageDispatch dispatch = (MessageDispatch) command;
+                assertEquals(message.getMessageId(), dispatch.getMessage().getMessageId());
+                assertEquals(consumers[expectedConsumers[i]].getConsumerId(), dispatch.getConsumerId());
+            }
+        } finally {
+            connection.stop();
+        }
+    }
+
     public void initCombosForTestConsumerPrefetchAndStandardAck() {
         addCombinationValues("deliveryMode", new Object[] {
         // Integer.valueOf(DeliveryMode.NON_PERSISTENT),
