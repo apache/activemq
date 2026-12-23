@@ -408,12 +408,13 @@ public class TopicSubscription extends AbstractSubscription {
         //Allow disabling inflight stats to save memory usage
         if (isUseTopicSubscriptionInflightStats()) {
             synchronized(dispatchLock) {
+                // An individual ack covers one message and does not set the first message id.
+                MessageId firstMessageId = ack.isIndividualAck() ? ack.getLastMessageId() : ack.getFirstMessageId();
                 int first = -1;
                 int end = 0;
                 for (int i = 0; i < dispatched.size(); i++) {
                     MessageId messageId = dispatched.get(i).getMessageId();
-                    if (first < 0 && (ack.getFirstMessageId() == null
-                            || ack.getFirstMessageId().equals(messageId))) {
+                    if (first < 0 && (firstMessageId == null || firstMessageId.equals(messageId))) {
                         first = i;
                     }
                     if (first >= 0) {
