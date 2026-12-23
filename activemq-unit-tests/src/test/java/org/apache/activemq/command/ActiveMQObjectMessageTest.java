@@ -21,14 +21,19 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.io.Serializable;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import jakarta.jms.JMSException;
+import jakarta.jms.MessageFormatException;
 import jakarta.jms.MessageNotReadableException;
 import jakarta.jms.MessageNotWriteableException;
 
 import junit.framework.TestCase;
 import org.apache.activemq.ActiveMQConnection;
 import org.apache.activemq.test.annotations.ParallelTest;
+import org.apache.activemq.util.ByteSequence;
 import org.apache.activemq.util.ByteSequenceData;
 import org.apache.activemq.util.MarshallingSupport.ActiveMQUnmarshalEOFException;
 import org.apache.commons.lang.exception.ExceptionUtils;
@@ -171,6 +176,84 @@ public class ActiveMQObjectMessageTest extends TestCase {
                 // expected
                 assertTrue(ExceptionUtils.getRootCause(e) instanceof ActiveMQUnmarshalEOFException);
             }
+        }
+    }
+
+    public void testGetBodyReturnsSetObjectSnapshot() throws Exception {
+        ActiveMQObjectMessage msg = new ActiveMQObjectMessage();
+        msg.setTrustAllPackages(true);
+        StringBuilder original = new StringBuilder("original");
+        msg.setObject(original);
+        original.append("-changed");
+
+        StringBuilder body = msg.getBody(StringBuilder.class);
+        assertEquals("original", body.toString());
+
+        // changing the returned body does not affect the message
+        body.append("-changed");
+        assertEquals("original", msg.getBody(StringBuilder.class).toString());
+    }
+
+    public void testGetBodyWithDeferredSerialization() throws Exception {
+        ActiveMQConnection connection = mock(ActiveMQConnection.class);
+        when(connection.isObjectMessageSerializationDefered()).thenReturn(true);
+        ActiveMQObjectMessage msg = new ActiveMQObjectMessage();
+        msg.setConnection(connection);
+        msg.setTrustAllPackages(true);
+        StringBuilder original = new StringBuilder("original");
+        msg.setObject(original);
+
+        StringBuilder body = msg.getBody(StringBuilder.class);
+        assertEquals("original", body.toString());
+        assertNotSame(original, body);
+    }
+
+    public void testGetBodyWrongType() throws Exception {
+        ActiveMQObjectMessage msg = new ActiveMQObjectMessage();
+        msg.setObject("value");
+        try {
+            msg.getBody(Integer.class);
+            fail("Should have thrown MessageFormatException");
+        } catch (MessageFormatException expected) {
+        }
+    }
+
+    public void testGetBodyDeserializationFailure() throws Exception {
+        ActiveMQObjectMessage msg = new ActiveMQObjectMessage();
+        msg.setContent(new ByteSequence(new byte[] {1, 2, 3}));
+        try {
+            msg.getBody(String.class);
+            fail("Should have thrown MessageFormatException");
+        } catch (MessageFormatException expected) {
+            assertNotNull(expected.getCause());
+        }
+    }
+
+    public void testGetBodyDeserializesOnce() throws Exception {
+        ActiveMQObjectMessage msg = new ActiveMQObjectMessage();
+        msg.setObject(new CountingSerializable("test"));
+        // as on the consumer side: only the serialized content is available
+        msg.storeContentAndClear();
+
+        CountingSerializable.READ_COUNT.set(0);
+        CountingSerializable body = msg.getBody(CountingSerializable.class);
+        assertEquals("test", body.value);
+        assertEquals(1, CountingSerializable.READ_COUNT.get());
+    }
+
+    static class CountingSerializable implements Serializable {
+        private static final long serialVersionUID = 1L;
+        static final AtomicInteger READ_COUNT = new AtomicInteger();
+
+        final String value;
+
+        CountingSerializable(String value) {
+            this.value = value;
+        }
+
+        private void readObject(ObjectInputStream in) throws IOException, ClassNotFoundException {
+            in.defaultReadObject();
+            READ_COUNT.incrementAndGet();
         }
     }
 
