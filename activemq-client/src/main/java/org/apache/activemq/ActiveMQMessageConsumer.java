@@ -1398,7 +1398,8 @@ public class ActiveMQMessageConsumer implements MessageAvailableConsumer, StatsC
                 synchronized(deliveredMessages) {
                     if (previouslyDeliveredMessages != null) {
                         for (PreviouslyDelivered entry: previouslyDeliveredMessages.values()) {
-                            if (!entry.redelivered) {
+                            // a message that was only prefetched never reached the application, so it need not come back
+                            if (!entry.redelivered && !entry.prefetchedOnly) {
                                 numberNotReplayed++;
                             }
                         }
@@ -1424,9 +1425,11 @@ public class ActiveMQMessageConsumer implements MessageAvailableConsumer, StatsC
         if (previouslyDeliveredMessages != null) {
             // if any previously delivered messages was not re-delivered, transaction is invalid and must rollback
             // as messages have been dispatched else where.
+            // A message that was only prefetched never reached the application, so it is not part of the
+            // transaction, and the broker may dispatch it to another consumer.
             int numberNotReplayed = 0;
             for (PreviouslyDelivered entry: previouslyDeliveredMessages.values()) {
-                if (!entry.redelivered) {
+                if (!entry.redelivered && !entry.prefetchedOnly) {
                     numberNotReplayed++;
                     LOG.debug("previously delivered message has not been replayed in transaction: {}, messageId: {}",
                               previouslyDeliveredMessages.transactionId, entry.message.getMessageId());

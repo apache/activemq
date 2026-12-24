@@ -18,9 +18,12 @@ package org.apache.activemq;
 
 import jakarta.jms.Connection;
 import jakarta.jms.Destination;
+import jakarta.jms.Message;
 import jakarta.jms.MessageListener;
 import jakarta.jms.MessageProducer;
 import jakarta.jms.Session;
+import jakarta.jms.TextMessage;
+import jakarta.jms.TransactionRolledBackException;
 import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.command.ActiveMQDestination;
 import org.apache.activemq.command.ActiveMQTextMessage;
@@ -28,6 +31,7 @@ import org.apache.activemq.command.ConsumerId;
 import org.apache.activemq.command.MessageDispatch;
 import org.apache.activemq.command.MessageId;
 import org.apache.activemq.test.annotations.ParallelTest;
+import org.apache.activemq.util.Wait;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -36,6 +40,9 @@ import org.junit.experimental.categories.Category;
 import org.junit.rules.TestName;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
  * AMQ-9829 Track prefetched messages for duplicate suppression during failover
@@ -45,6 +52,9 @@ import static org.junit.Assert.assertEquals;
  * This test verifies that when clearMessagesInProgress() is called (during failover),
  * BOTH delivered messages AND prefetched (unconsumed) messages are tracked in
  * previouslyDeliveredMessages for duplicate suppression.
+ *
+ * It also verifies that the prefetched messages, which the application never received, do not
+ * make a later commit roll back or wait for them to be dispatched again.
  */
 @Category(ParallelTest.class)
 public class ActiveMQMessageConsumerClearMessagesTest {
@@ -294,6 +304,104 @@ public class ActiveMQMessageConsumerClearMessagesTest {
                      7, consumer.getPreviouslyDeliveredMessagesSize());
 
         connection.close();
+    }
+
+    /**
+     * After a transport interrupt the broker may dispatch the messages that were only prefetched
+     * to another consumer. The application never received them, so a commit of other messages
+     * must not roll back because they were not dispatched to this consumer again.
+     */
+    @Test
+    public void testCommitAfterTransportInterruptWithPrefetchedMessages() throws Exception {
+        commitAfterTransportInterruptWithPrefetchedMessages(new ActiveMQConnectionFactory(brokerURI));
+    }
+
+    @Test
+    public void testCommitAfterTransportInterruptWithPrefetchedMessagesIndividualAck() throws Exception {
+        final ActiveMQConnectionFactory factory = new ActiveMQConnectionFactory(brokerURI);
+        factory.setTransactedIndividualAck(true);
+        commitAfterTransportInterruptWithPrefetchedMessages(factory);
+    }
+
+    /**
+     * With a failover redelivery wait period, the commit must not wait for the prefetched
+     * messages either.
+     */
+    @Test
+    public void testCommitAfterTransportInterruptWithPrefetchedMessagesDoesNotWait() throws Exception {
+        final ActiveMQConnectionFactory factory = new ActiveMQConnectionFactory(brokerURI);
+        factory.setConsumerFailoverRedeliveryWaitPeriod(60000);
+        final long commitMillis = commitAfterTransportInterruptWithPrefetchedMessages(factory);
+        assertTrue("commit waited " + commitMillis + " ms for prefetched messages", commitMillis < 5000);
+    }
+
+    /**
+     * A message the application received is part of the transaction, so the commit must still
+     * roll back when that message is not dispatched to this consumer again.
+     */
+    @Test
+    public void testCommitAfterTransportInterruptWithDeliveredMessageRollsBack() throws Exception {
+        final ActiveMQConnectionFactory factory = new ActiveMQConnectionFactory(brokerURI);
+
+        final Connection connection = factory.createConnection();
+        connection.start();
+
+        final Session session = connection.createSession(true, Session.SESSION_TRANSACTED);
+        final Destination destination = session.createQueue(name.getMethodName());
+
+        final TestableConsumer consumer = createTestableConsumer((ActiveMQSession) session, destination);
+
+        final MessageProducer producer = session.createProducer(destination);
+        producer.send(session.createTextMessage("Delivered message"));
+        session.commit();
+        assertNotNull("message received", consumer.receive(5000));
+
+        consumer.triggerTransportInterrupt();
+
+        try {
+            session.commit();
+            fail("commit should roll back when a received message is not dispatched again");
+        } catch (TransactionRolledBackException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("not replayed"));
+        }
+
+        connection.close();
+    }
+
+    /**
+     * Leaves 3 messages in the prefetch buffer, simulates a transport interrupt, then receives
+     * and commits a message sent after it. Returns how long the commit took.
+     */
+    private long commitAfterTransportInterruptWithPrefetchedMessages(final ActiveMQConnectionFactory factory) throws Exception {
+        final Connection connection = factory.createConnection();
+        connection.start();
+
+        final Session session = connection.createSession(true, Session.SESSION_TRANSACTED);
+        final Destination destination = session.createQueue(name.getMethodName());
+
+        final TestableConsumer consumer = createTestableConsumer((ActiveMQSession) session, destination);
+
+        final Session producerSession = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+        final MessageProducer producer = producerSession.createProducer(destination);
+        for (int i = 0; i < 3; i++) {
+            producer.send(producerSession.createTextMessage("Prefetched message " + i));
+        }
+        assertTrue("3 messages prefetched", Wait.waitFor(() -> consumer.getUnconsumedMessagesSize() == 3, 5000, 10));
+
+        consumer.triggerTransportInterrupt();
+        assertEquals("prefetched messages tracked", 3, consumer.getPreviouslyDeliveredMessagesSize());
+
+        producer.send(producerSession.createTextMessage("Sent after the interrupt"));
+        final Message received = consumer.receive(5000);
+        assertNotNull("message sent after the interrupt received", received);
+        assertEquals("Sent after the interrupt", ((TextMessage) received).getText());
+
+        final long start = System.currentTimeMillis();
+        session.commit();
+        final long commitMillis = System.currentTimeMillis() - start;
+
+        connection.close();
+        return commitMillis;
     }
 
     /**
