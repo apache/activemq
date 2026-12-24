@@ -21,6 +21,8 @@ import static org.apache.activemq.transport.amqp.message.AmqpMessageSupport.AMQP
 import static org.apache.activemq.transport.amqp.message.AmqpMessageSupport.AMQP_SEQUENCE;
 import static org.apache.activemq.transport.amqp.message.AmqpMessageSupport.AMQP_UNKNOWN;
 import static org.apache.activemq.transport.amqp.message.AmqpMessageSupport.AMQP_VALUE_BINARY;
+import static org.apache.activemq.transport.amqp.message.AmqpMessageSupport.JMS_AMQP_FOOTER_PREFIX;
+import static org.apache.activemq.transport.amqp.message.AmqpMessageSupport.JMS_AMQP_HEADER;
 import static org.apache.activemq.transport.amqp.message.AmqpMessageSupport.JMS_AMQP_ORIGINAL_ENCODING;
 import static org.apache.activemq.transport.amqp.message.JMSMappingOutboundTransformer.JMS_DEST_TYPE_MSG_ANNOTATION;
 import static org.apache.activemq.transport.amqp.message.JMSMappingOutboundTransformer.JMS_REPLY_TO_TYPE_MSG_ANNOTATION;
@@ -28,6 +30,7 @@ import static org.apache.activemq.transport.amqp.message.JMSMappingOutboundTrans
 import static org.apache.activemq.transport.amqp.message.JMSMappingOutboundTransformer.TEMP_QUEUE_TYPE;
 import static org.apache.activemq.transport.amqp.message.JMSMappingOutboundTransformer.TEMP_TOPIC_TYPE;
 import static org.apache.activemq.transport.amqp.message.JMSMappingOutboundTransformer.TOPIC_TYPE;
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -36,16 +39,22 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.io.ObjectInputStream;
 import java.io.Serializable;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.zip.DeflaterOutputStream;
 
 import jakarta.jms.JMSException;
+import jakarta.jms.MessageFormatException;
 
 import org.apache.activemq.ActiveMQConnection;
 import org.apache.activemq.command.ActiveMQBytesMessage;
@@ -64,6 +73,8 @@ import org.apache.activemq.command.ConnectionInfo;
 import org.apache.activemq.command.RemoveInfo;
 import org.apache.activemq.transport.amqp.ParallelTest;
 import org.apache.activemq.util.ByteArrayInputStream;
+import org.apache.activemq.util.ByteSequence;
+import org.apache.activemq.util.MarshallingSupport.MaxInflatedDataSizeExceededException;
 import org.apache.qpid.proton.amqp.Binary;
 import org.apache.qpid.proton.amqp.Symbol;
 import org.apache.qpid.proton.amqp.messaging.AmqpSequence;
@@ -139,7 +150,7 @@ public class JMSMappingOutboundTransformerTest {
 
     @Test
     public void testConvertUncompressedBytesMessageToAmqpMessageWithDataBody() throws Exception {
-        byte[] expectedPayload = new byte[] { 8, 16, 24, 32 };
+        byte[] expectedPayload = {(byte) 0xC0, (byte) 0x80, (byte) 0xFF};
         ActiveMQBytesMessage outbound = createBytesMessage();
         outbound.writeBytes(expectedPayload);
         outbound.storeContent();
@@ -154,13 +165,7 @@ public class JMSMappingOutboundTransformerTest {
 
         assertNotNull(amqp.getBody());
         assertTrue(amqp.getBody() instanceof Data);
-        assertTrue(((Data) amqp.getBody()).getValue() instanceof Binary);
-        assertEquals(4, ((Data) amqp.getBody()).getValue().getLength());
-
-        Binary amqpData = ((Data) amqp.getBody()).getValue();
-        Binary inputData = new Binary(expectedPayload);
-
-        assertTrue(inputData.equals(amqpData));
+        assertEquals(new Binary(expectedPayload), ((Data) amqp.getBody()).getValue());
     }
 
     @Test
@@ -697,7 +702,7 @@ public class JMSMappingOutboundTransformerTest {
 
     @Test
     public void testConvertTextMessageCreatesBodyUsingOriginalEncodingWithDataSection() throws Exception {
-        String contentString = "myTextMessageContent";
+        String contentString = "Text\u0000å漢\uD800\uDC00🙏\uDBFF\uDFFF tail";
         ActiveMQTextMessage outbound = createTextMessage(contentString);
         outbound.setShortProperty(JMS_AMQP_ORIGINAL_ENCODING, AMQP_DATA);
         outbound.onSend();
@@ -715,8 +720,126 @@ public class JMSMappingOutboundTransformerTest {
         assertTrue(((Data) amqp.getBody()).getValue() instanceof Binary);
 
         Binary data = ((Data) amqp.getBody()).getValue();
-        String contents = new String(data.getArray(), data.getArrayOffset(), data.getLength(), StandardCharsets.UTF_8);
-        assertEquals(contentString, contents);
+        assertArrayEquals(contentString.getBytes(StandardCharsets.UTF_8),
+                Arrays.copyOfRange(data.getArray(), data.getArrayOffset(), data.getArrayOffset() + data.getLength()));
+    }
+
+    @Test
+    public void testConvertTextMessageWithStandardUtf8Slice() throws Exception {
+        byte[] utf8 = "ASCIIPREFIX\u0000å漢\uD800\uDC00\uDBFF\uDFFF".getBytes(StandardCharsets.UTF_8);
+        byte[] bytes = new byte[1 + Integer.BYTES + utf8.length + 1];
+        ByteBuffer.wrap(bytes).position(1).putInt(utf8.length).put(utf8).put((byte) 0xFF);
+        ActiveMQTextMessage outbound = createTextMessageWithStoredData(new ByteSequence(bytes, 1, Integer.BYTES + utf8.length));
+
+        assertTextDataBytes(outbound, utf8);
+    }
+
+    @Test
+    public void testConvertTextMessageWithMixedUtf8Forms() throws Exception {
+        byte[] standard = "\uD800\uDC00".getBytes(StandardCharsets.UTF_8);
+        byte[] bytes = ByteBuffer.allocate(Integer.BYTES + standard.length + 2)
+                .putInt(standard.length + 2).put(standard).put((byte) 0xC0).put((byte) 0x80).array();
+        ActiveMQTextMessage outbound = createTextMessageWithStoredData(new ByteSequence(bytes));
+
+        assertTextDataBytes(outbound, "\uD800\uDC00\u0000".getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    public void testRejectMalformedMarshalledTextData() throws Exception {
+        byte[][] malformed = {
+            {(byte) 0x80},                                             // stray continuation
+            {(byte) 0xC0, (byte) 0x81},                                 // overlong, not modified NUL
+            {(byte) 0xE0, (byte) 0x80, (byte) 0x80},                    // overlong three-byte form
+            {(byte) 0xED, (byte) 0xA0, (byte) 0x80},                    // unpaired high surrogate
+            {(byte) 0xED, (byte) 0xB0, (byte) 0x80},                    // unpaired low surrogate
+            {(byte) 0xF0, (byte) 0x8F, (byte) 0xBF, (byte) 0xBF},      // overlong four-byte form
+            {(byte) 0xF0, (byte) 0x90, 'A', (byte) 0x80},               // bad continuation
+            {(byte) 0xF0, (byte) 0x90, (byte) 0x80},                    // truncated sequence
+            {(byte) 0xF4, (byte) 0x90, (byte) 0x80, (byte) 0x80}       // above U+10FFFF
+        };
+        JMSMappingOutboundTransformer transformer = new JMSMappingOutboundTransformer();
+        for (byte[] payload : malformed) {
+            byte[] bytes = ByteBuffer.allocate(Integer.BYTES + payload.length).putInt(payload.length).put(payload).array();
+            ActiveMQTextMessage outbound = createTextMessageWithStoredData(new ByteSequence(bytes));
+            assertThrows(Arrays.toString(payload), MessageFormatException.class, () -> transformer.transform(outbound));
+        }
+    }
+
+    @Test
+    public void testConvertMarshalledMapAndPropertyStrings() throws Exception {
+        String text = "value\u0000🙏";
+        ActiveMQMapMessage outbound = new ActiveMQMapMessage();
+        outbound.setStringProperty("testProperty", text);
+        outbound.setString("testEntry", text);
+        outbound.beforeMarshall(null);
+        outbound.clearUnMarshalledState();
+
+        Message amqp = new JMSMappingOutboundTransformer().transform(outbound).decode();
+        assertEquals(text, amqp.getApplicationProperties().getValue().get("testProperty"));
+        assertEquals(text, ((Map<?, ?>) ((AmqpValue) amqp.getBody()).getValue()).get("testEntry"));
+    }
+
+    @Test
+    public void testConvertMarshalledStringsAtAmqpLengthBoundary() throws Exception {
+        JMSMappingOutboundTransformer transformer = new JMSMappingOutboundTransformer();
+        String prefix = "å漢\u0000🙏";
+        int prefixLength = prefix.getBytes(StandardCharsets.UTF_8).length;
+        for (int length : new int[] {255, 256}) {
+            // Both strings use more than 255 bytes before normalization. Only one fits str8 afterward.
+            String text = prefix + "x".repeat(length - prefixLength);
+            ActiveMQMapMessage outbound = new ActiveMQMapMessage();
+            outbound.setStringProperty("testProperty", text);
+            outbound.setString("testEntry", text);
+            outbound.setStringProperty(JMS_AMQP_FOOTER_PREFIX + "tail", "following section");
+            outbound.beforeMarshall(null);
+            outbound.clearUnMarshalledState();
+
+            Message amqp = transformer.transform(outbound).decode();
+            assertEquals(text, amqp.getApplicationProperties().getValue().get("testProperty"));
+            assertEquals(text, ((Map<?, ?>) ((AmqpValue) amqp.getBody()).getValue()).get("testEntry"));
+            assertEquals("following section", amqp.getFooter().getValue().get(Symbol.valueOf("tail")));
+        }
+    }
+
+    @Test
+    public void testRejectUnpairedSurrogateInUnmarshalledTextData() throws Exception {
+        ActiveMQTextMessage outbound = createTextMessage("unpaired \uD800");
+        outbound.setShortProperty(JMS_AMQP_ORIGINAL_ENCODING, AMQP_DATA);
+
+        JMSMappingOutboundTransformer transformer = new JMSMappingOutboundTransformer();
+        assertThrows(MessageFormatException.class, () -> transformer.transform(outbound));
+    }
+
+    @Test
+    public void testDiscardedMetadataDoesNotPreventDelivery() throws Exception {
+        ActiveMQTextMessage outbound = createTextMessage("Keep this text");
+        outbound.setStringProperty(JMS_AMQP_HEADER, "\uD800");
+        outbound.beforeMarshall(null);
+        outbound.clearUnMarshalledState();
+
+        Message amqp = new JMSMappingOutboundTransformer().transform(outbound).decode();
+        assertEquals("Keep this text", ((AmqpValue) amqp.getBody()).getValue());
+    }
+
+    @Test
+    public void testRejectMissingTextDataLength() throws Exception {
+        ActiveMQTextMessage outbound = createTextMessageWithStoredData(new ByteSequence(new byte[Integer.BYTES - 1]));
+        JMSMappingOutboundTransformer transformer = new JMSMappingOutboundTransformer();
+        assertThrows(MessageFormatException.class, () -> transformer.transform(outbound));
+    }
+
+    private ActiveMQTextMessage createTextMessageWithStoredData(ByteSequence content) throws JMSException {
+        ActiveMQTextMessage outbound = createTextMessage();
+        outbound.setContent(content);
+        outbound.setShortProperty(JMS_AMQP_ORIGINAL_ENCODING, AMQP_DATA);
+        return outbound;
+    }
+
+    private void assertTextDataBytes(ActiveMQTextMessage outbound, byte[] expected) throws Exception {
+        Message amqp = new JMSMappingOutboundTransformer().transform(outbound).decode();
+        Binary data = ((Data) amqp.getBody()).getValue();
+        assertArrayEquals(expected,
+                Arrays.copyOfRange(data.getArray(), data.getArrayOffset(), data.getArrayOffset() + data.getLength()));
     }
 
     @Test
@@ -780,42 +903,46 @@ public class JMSMappingOutboundTransformerTest {
     }
 
     @Test
-    public void testConvertCompressedTextMessageCreatesDataSectionBody() throws Exception {
-        ActiveMQTextMessage outbound = createTextMessage("myTextMessageContent", true);
-        ActiveMQConnection connection = Mockito.mock(ActiveMQConnection.class);
-        Mockito.when(connection.isUseCompression()).thenReturn(true);
-        // override to trigger an error with decompression
-        Mockito.when(connection.getMaxInflatedDataSize()).thenReturn(10);
-        outbound.setConnection(connection);
-        assertThrows(JMSException.class, () -> testConvertCompressedTextMessageCreatesDataSectionBody(outbound));
+    public void testConvertCompressedTextMessageAtInflatedLimit() throws Exception {
+        String text = "Text\u0000å漢🙏";
+        ActiveMQTextMessage outbound = createTextMessage(text, true);
+        outbound.setShortProperty(JMS_AMQP_ORIGINAL_ENCODING, AMQP_DATA);
+        outbound.beforeMarshall(null);
+        // The stored modified UTF-8 uses two bytes for NUL and six for the supplementary character.
+        byte[] expected = text.getBytes(StandardCharsets.UTF_8);
+        int inflatedLength = expected.length + 3;
+        ActiveMQConnection connection = outbound.getConnection();
+        Mockito.when(connection.getMaxInflatedDataSize()).thenReturn(inflatedLength);
+        assertTextDataBytes(outbound, expected);
+
+        Mockito.when(connection.getMaxInflatedDataSize()).thenReturn(inflatedLength - 1);
+        JMSMappingOutboundTransformer transformer = new JMSMappingOutboundTransformer();
+        JMSException error = assertThrows(JMSException.class, () -> transformer.transform(outbound));
+        assertTrue(error.getCause() instanceof MaxInflatedDataSizeExceededException);
     }
 
     @Test
-    public void testConvertCompressedTextMessageCreatesDataSectionBodyMaxInflatedSize() throws Exception {
-        ActiveMQTextMessage outbound = createTextMessage("myTextMessageContent", true);
-        testConvertCompressedTextMessageCreatesDataSectionBody(outbound);
+    public void testRejectInvalidCompressedTextDataLength() throws Exception {
+        JMSMappingOutboundTransformer transformer = new JMSMappingOutboundTransformer();
+        // A negative length and a declaration longer than the available inflated body.
+        for (int declaredLength : new int[] {-1, 2}) {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (DataOutputStream out = new DataOutputStream(new DeflaterOutputStream(bytes))) {
+                out.writeInt(declaredLength);
+                out.writeByte('a');
+            }
+            ActiveMQTextMessage outbound = createTextMessageWithStoredData(new ByteSequence(bytes.toByteArray()));
+            outbound.setCompressed(true);
+            assertThrows(MessageFormatException.class, () -> transformer.transform(outbound));
+        }
     }
 
-    private void testConvertCompressedTextMessageCreatesDataSectionBody(ActiveMQTextMessage outbound) throws Exception {
-        String contentString = "myTextMessageContent";
-        outbound.setShortProperty(JMS_AMQP_ORIGINAL_ENCODING, AMQP_DATA);
-        outbound.onSend();
-        outbound.storeContent();
-
+    @Test
+    public void testRejectInvalidCompressedTextStream() throws Exception {
+        ActiveMQTextMessage outbound = createTextMessageWithStoredData(new ByteSequence(new byte[Integer.BYTES]));
+        outbound.setCompressed(true);
         JMSMappingOutboundTransformer transformer = new JMSMappingOutboundTransformer();
-
-        EncodedMessage encoded = transformer.transform(outbound);
-        assertNotNull(encoded);
-
-        Message amqp = encoded.decode();
-
-        assertNotNull(amqp.getBody());
-        assertTrue(amqp.getBody() instanceof Data);
-        assertTrue(((Data) amqp.getBody()).getValue() instanceof Binary);
-
-        Binary data = ((Data) amqp.getBody()).getValue();
-        String contents = new String(data.getArray(), data.getArrayOffset(), data.getLength(), StandardCharsets.UTF_8);
-        assertEquals(contentString, contents);
+        assertThrows(MessageFormatException.class, () -> transformer.transform(outbound));
     }
 
 
