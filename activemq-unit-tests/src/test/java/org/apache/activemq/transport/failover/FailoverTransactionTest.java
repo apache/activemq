@@ -1105,6 +1105,10 @@ public class FailoverTransactionTest extends TestSupport {
         LOG.info("testWaitForMissingRedeliveries()");
         broker = createBroker(true);
         broker.start();
+
+        // Get the actual bound URI after broker starts (important for ephemeral ports)
+        url = broker.getTransportConnectors().get(0).getPublishableConnectString();
+
         ActiveMQConnectionFactory cf = new ActiveMQConnectionFactory("failover:(" + url + ")?jms.consumerFailoverRedeliveryWaitPeriod=30000");
         configureConnectionFactory(cf);
         Connection connection = cf.createConnection();
@@ -1166,6 +1170,10 @@ public class FailoverTransactionTest extends TestSupport {
         LOG.info("testReDeliveryWhilePending()");
         broker = createBroker(true);
         broker.start();
+
+        // Get the actual bound URI after broker starts (important for ephemeral ports)
+        url = broker.getTransportConnectors().get(0).getPublishableConnectString();
+
         ActiveMQConnectionFactory cf = new ActiveMQConnectionFactory("failover:(" + url + ")?jms.consumerFailoverRedeliveryWaitPeriod=10000");
         configureConnectionFactory(cf);
         Connection connection = cf.createConnection();

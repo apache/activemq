@@ -69,6 +69,12 @@ public interface BrokerViewMBean extends Service {
     long getTotalConnectionsCount();
 
     /**
+     * @return The number of connects refused because the connection id is in use by a different user.
+     */
+    @MBeanInfo("The number of connects refused because the connection id is in use by a different user")
+    long getInvalidConnectionUserIdTakeoverCount();
+
+    /**
      * The Broker will flush it's caches so that the garbage collector can
      * reclaim more memory.
      *
@@ -100,6 +106,9 @@ public interface BrokerViewMBean extends Service {
 
     @MBeanInfo("Number of message producers active on destinations on the broker.")
     long getTotalProducerCount();
+
+    @MBeanInfo("Number of message producers attached without a destination (dynamic producers).")
+    public long getTotalDynamicProducerCount();
 
     @MBeanInfo("Number of unacknowledged messages on the broker.")
     long getTotalMessageCount();
@@ -353,6 +362,30 @@ public interface BrokerViewMBean extends Service {
 
     @MBeanInfo(value="The total number of times that the max number of uncommitted count has been exceeded across all destinations")
     long getTotalMaxUncommittedExceededCount();
+
+    @MBeanInfo(value="Returns the configured max number of local transactions a single connection may hold open at once; XA transactions count only toward MaxOpenTransactions (-1 disables the check, 0 permits no local transactions)")
+    int getMaxOpenLocalTransactionsPerConnection();
+
+    @MBeanInfo(value="Temporarily set the max number of local transactions a single connection may hold open at once; XA transactions count only toward MaxOpenTransactions (-1 disables the check, 0 permits no local transactions)")
+    void setMaxOpenLocalTransactionsPerConnection(int maxOpenLocalTransactionsPerConnection);
+
+    @MBeanInfo(value="Returns the configured max number of local and XA transactions the broker may hold open at once across all connections (-1 disables the check, 0 permits no client transactions)")
+    int getMaxOpenTransactions();
+
+    @MBeanInfo(value="Temporarily set the max number of local and XA transactions the broker may hold open at once across all connections (-1 disables the check, 0 permits no client transactions)")
+    void setMaxOpenTransactions(int maxOpenTransactions);
+
+    @MBeanInfo(value="The number of transactions currently open across all connections")
+    int getCurrentOpenTransactionCount();
+
+    @MBeanInfo(value="The number of requests refused because the XA transaction belongs to a different user")
+    long getInvalidXATransactionOwnerIdCount();
+
+    @MBeanInfo(value="The number of transaction begins refused because the per-connection or broker-wide open transaction limit was reached")
+    long getOpenTransactionLimitExceededCount();
+
+    @MBeanInfo(value="The number of commands refused because the transaction id did not belong to the client")
+    long getInvalidTransactionIdCount();
 
     @MBeanInfo("Dedicated Task Runner enabled.")
     boolean isDedicatedTaskRunner();

@@ -34,47 +34,66 @@ public class DefaultBlobDownloadStrategy extends DefaultStrategy implements Blob
     }
 
     public InputStream getInputStream(ActiveMQBlobMessage message) throws IOException, JMSException {
-        URL value = message.getURL();
-        if (value == null) {
+        if (message.getURL() == null) {
             return null;
         }
+        final URL url = getBlobURL(message.getURL());
 
-        // Do some checks on the received URL against the transfer policy
-        URL uploadURL = new URL(super.transferPolicy.getUploadUrl());
-        String protocol = message.getURL().getProtocol();
-        if (!protocol.equals(uploadURL.getProtocol())) {
-            throw new IOException("The message URL protocol is incorrect");
+        if (!isHttp(url)) {
+            return url.openStream();
         }
-
-        String host = message.getURL().getHost();
-        if (!host.equals(uploadURL.getHost())) {
-            throw new IOException("The message URL host is incorrect");
-        }
-
-        int port = message.getURL().getPort();
-        if (uploadURL.getPort() != 0 && port != uploadURL.getPort()) {
-            throw new IOException("The message URL port is incorrect");
-        }
-
-        return value.openStream();
+        return sendRequest("GET", url).getInputStream();
     }
 
     public void deleteFile(ActiveMQBlobMessage message) throws IOException, JMSException {
-        URL url = createMessageURL(message);
+        if (message.getURL() == null) {
+            return;
+        }
+        final URL url = getBlobURL(message.getURL());
 
-        HttpURLConnection connection = (HttpURLConnection)url.openConnection();
-        connection.setRequestMethod("DELETE");
-        try {
-            connection.connect();
-        } catch (IOException e) {
-            throw new IOException("DELETE failed on: " + url, e);
-        } finally {
-            connection.disconnect();
+        final HttpURLConnection connection = sendRequest("DELETE", url);
+        final int responseCode = connection.getResponseCode();
+        final String responseMessage = connection.getResponseMessage();
+        connection.disconnect();
+        if (!isSuccessfulCode(responseCode)) {
+            throw new IOException("DELETE was not successful: " + responseCode + " " + responseMessage);
         }
-        if (!isSuccessfulCode(connection.getResponseCode())) {
-            throw new IOException("DELETE was not successful: " + connection.getResponseCode() + " "
-                                  + connection.getResponseMessage());
+    }
+
+    private static boolean isHttp(URL url) {
+        return "http".equalsIgnoreCase(url.getProtocol()) || "https".equalsIgnoreCase(url.getProtocol());
+    }
+
+    /**
+     * Returns the URL to request the blob of a received message from. The message URL identifies
+     * the blob. The message id does not, because a message gets a new one when it is sent on or
+     * repeated by the scheduler.
+     * <p>
+     * The message URL has to be below the upload URL, unless the policy accepts any message URL
+     * or adds the blob id to the upload URL.
+     */
+    protected URL getBlobURL(URL messageURL) throws IOException {
+        URL url = messageURL;
+        if (transferPolicy.isUseUploadUrlOnConsume()) {
+            final URL uploadURL = createUploadDirectoryURL();
+            if (messageURL.getPath().startsWith(uploadURL.getPath())) {
+                url = new URL(uploadURL.toExternalForm()
+                    + messageURL.getFile().substring(uploadURL.getPath().length()));
+            }
+        } else if (transferPolicy.isUseMessageUrlOnConsume()
+                // the upload URL selected this strategy, another protocol can need another one
+                && messageURL.getProtocol().equalsIgnoreCase(createUploadDirectoryURL().getProtocol())) {
+            checkProtocolAllowed(messageURL);
+            return messageURL;
         }
+        final String mismatch = findMismatch(url);
+        if (mismatch != null) {
+            throw new IOException("The message URL " + mismatch + " is incorrect, the URL is not below the upload URL."
+                + " Other URLs are accepted with " + BlobTransferPolicy.USE_MESSAGE_URL_ON_CONSUME_PROPERTY
+                + " or " + BlobTransferPolicy.USE_UPLOAD_URL_ON_CONSUME_PROPERTY);
+        }
+        checkProtocolAllowed(url);
+        return url;
     }
 
 }

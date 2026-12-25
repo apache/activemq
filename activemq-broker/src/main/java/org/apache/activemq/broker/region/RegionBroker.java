@@ -44,6 +44,7 @@ import org.apache.activemq.broker.ConsumerBrokerExchange;
 import org.apache.activemq.broker.EmptyBroker;
 import org.apache.activemq.broker.ProducerBrokerExchange;
 import org.apache.activemq.broker.TransportConnection;
+import org.apache.activemq.broker.TransportConnectionState;
 import org.apache.activemq.broker.TransportConnector;
 import org.apache.activemq.broker.region.policy.DeadLetterStrategy;
 import org.apache.activemq.broker.region.policy.PolicyMap;
@@ -259,6 +260,13 @@ public class RegionBroker extends EmptyBroker {
         // Clean up existing duplex network connection if this is a reconnect attempt
         // This was moved from TransportConnection
         cleanupExistingDuplexNetworkConnection(context);
+
+        // Replaces a connection with the same connection id. The plugins that authenticate
+        // are in front of this broker, so a connect they refuse does not get here.
+        if (context.getConnection() instanceof TransportConnection connection
+                && context.getConnectionState() instanceof TransportConnectionState state) {
+            connection.claimConnectionId(context, state);
+        }
 
         ConnectionContext oldContext = null;
 
@@ -504,8 +512,10 @@ public class RegionBroker extends EmptyBroker {
     public void send(ProducerBrokerExchange producerExchange, Message message) throws Exception {
         ActiveMQDestination destination = message.getDestination();
         message.setBrokerInTime(System.currentTimeMillis());
-        if (producerExchange.isMutable() || producerExchange.getRegion() == null
-            || (producerExchange.getRegionDestination() != null && producerExchange.getRegionDestination().isDisposed())) {
+        // The exchange keeps the region destination of the last message, it can be used again only for the same destination.
+        final Destination regionDestination = producerExchange.getRegionDestination();
+        if (producerExchange.isMutable() || regionDestination == null || regionDestination.isDisposed()
+            || !destination.equals(regionDestination.getActiveMQDestination())) {
             // ensure the destination is registered with the RegionBroker
             producerExchange.getConnectionContext().getBroker()
                 .addDestination(producerExchange.getConnectionContext(), destination, isAllowTempAutoCreationOnSend());
@@ -513,7 +523,8 @@ public class RegionBroker extends EmptyBroker {
             producerExchange.setRegionDestination(null);
         }
 
-        producerExchange.getRegion().send(producerExchange, message);
+        // not the region in the exchange, a message that is processed at the same time can change it
+        getRegion(destination).send(producerExchange, message);
 
         // clean up so these references aren't kept (possible leak) in the producer exchange
         // especially since temps are transitory

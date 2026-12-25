@@ -328,10 +328,12 @@ public class ActiveMQActivationSpecTest {
         assertTrue("Incorrect PropertyDescriptors returned", expectedList.containsAll(actualList));
     }
 
+    @Test(timeout = 60000)
     public void testSelfEquality() {
         assertEquality(activationSpec, activationSpec);
     }
 
+    @Test(timeout = 60000)
     public void testSamePropertiesButNotEqual() {
         assertNonEquality(new ActiveMQActivationSpec(), new ActiveMQActivationSpec());
     }
@@ -343,8 +345,8 @@ public class ActiveMQActivationSpecTest {
     }
 
     private void assertNonEquality(ActiveMQActivationSpec leftSpec, ActiveMQActivationSpec rightSpec) {
+        // Unequal specs may have the same hash code.
         assertFalse("ActiveMQActivationSpecs are equal", leftSpec.equals(rightSpec));
         assertFalse("ActiveMQActivationSpecs are equal", rightSpec.equals(leftSpec));
-        assertFalse("HashCodes are equal", leftSpec.hashCode() == rightSpec.hashCode());
     }
 }

@@ -51,6 +51,7 @@ import org.apache.activemq.command.Response;
 import org.apache.activemq.filter.DestinationFilter;
 import org.apache.activemq.filter.DestinationMap;
 import org.apache.activemq.security.SecurityContext;
+import org.apache.activemq.store.DurableSubscriptionConflictException;
 import org.apache.activemq.thread.TaskRunnerFactory;
 import org.apache.activemq.usage.SystemUsage;
 import org.slf4j.Logger;
@@ -236,27 +237,52 @@ public abstract class AbstractRegion implements Region {
     }
 
     protected List<Subscription> addSubscriptionsForDestination(ConnectionContext context, Destination dest) throws Exception {
+        return addSubscriptionsForDestination(context, dest, null);
+    }
+
+    List<Subscription> addSubscriptionsForDestination(ConnectionContext context, Destination dest,
+            Set<Subscription> deniedDurables) throws Exception {
         List<Subscription> rc = new ArrayList<Subscription>();
-        // Add all consumers that are interested in the destination.
+        // Destination creation is authorized separately from subscriber read access.
         for (Iterator<Subscription> iter = subscriptions.values().iterator(); iter.hasNext();) {
             Subscription sub = iter.next();
             if (sub.matches(dest.getActiveMQDestination())) {
-                try {
-                    ConnectionContext originalContext = sub.getContext() != null ? sub.getContext() : context;
-                    dest.addSubscription(originalContext, sub);
+                ConnectionContext originalContext = sub.getContext() != null ? sub.getContext() : context;
+                if (tryAddSubscription(originalContext, dest, sub)) {
                     rc.add(sub);
-                } catch (SecurityException e) {
-                    if (sub.isWildcard()) {
-                        LOG.debug("Subscription denied for {} to destination {}: {}",
-                                sub, dest.getActiveMQDestination(), e.getMessage());
-                    } else {
-                        throw e;
-                    }
+                } else if (deniedDurables != null && sub instanceof DurableTopicSubscription) {
+                    deniedDurables.add(sub);
                 }
             }
         }
         return rc;
+    }
 
+    static boolean tryAddSubscription(ConnectionContext context, Destination dest, Subscription sub) throws Exception {
+        try {
+            dest.addSubscription(context, sub);
+            return true;
+        } catch (DurableSubscriptionConflictException conflict) {
+            warnOnSkippedDurableSubscription(sub, dest);
+            return false;
+        } catch (SecurityException e) {
+            if (sub.isWildcard()) {
+                LOG.debug("Subscription denied for {} to destination {}: {}",
+                        sub, dest.getActiveMQDestination(), e.getMessage());
+            } else {
+                LOG.warn("Skipping subscription {} on {}: {}",
+                        sub, dest.getActiveMQDestination(), e.getMessage());
+            }
+            return false;
+        }
+    }
+
+    void removeSubscriptionsForDestination(ConnectionContext context, Destination dest) throws Exception {
+        for (Subscription sub : subscriptions.values()) {
+            if (sub.matches(dest.getActiveMQDestination())) {
+                dest.removeSubscription(context, sub, 0l);
+            }
+        }
     }
 
     @Override
@@ -292,12 +318,7 @@ public abstract class AbstractRegion implements Region {
 
                 // timeout<0 or we timed out, we now force any remaining
                 // subscriptions to un-subscribe.
-                for (Iterator<Subscription> iter = subscriptions.values().iterator(); iter.hasNext();) {
-                    Subscription sub = iter.next();
-                    if (sub.matches(destination)) {
-                        dest.removeSubscription(context, sub, 0l);
-                    }
-                }
+                removeSubscriptionsForDestination(context, dest);
                 destinationMap.unsynchronizedRemove(destination, dest);
                 if (dest instanceof Queue){
                     ((Queue) dest).purge();
@@ -335,6 +356,11 @@ public abstract class AbstractRegion implements Region {
     @Override
     public Map<ActiveMQDestination, Destination> getDestinationMap() {
         return destinations;
+    }
+
+    static void warnOnSkippedDurableSubscription(Subscription sub, Destination dest) {
+        LOG.warn("Skipping durable subscription for clientId {} and subscriptionName {} on {}: stored identity conflict",
+                sub.getContext().getClientId(), sub.getConsumerInfo().getSubscriptionName(), dest.getActiveMQDestination());
     }
 
     @Override
@@ -409,9 +435,13 @@ public abstract class AbstractRegion implements Region {
                     removeList.add(dest);
                 } catch (Exception e){
                     if (sub.isWildcard()) {
-                        LOG.debug("Subscription {} for {} to destination {}: {}",
-                                e instanceof SecurityException ? "denied" : "failed",
-                                sub, dest.getActiveMQDestination(), e.getMessage());
+                        if (e instanceof DurableSubscriptionConflictException) {
+                            warnOnSkippedDurableSubscription(sub, dest);
+                        } else {
+                            LOG.debug("Subscription {} for {} to destination {}: {}",
+                                    e instanceof SecurityException ? "denied" : "failed",
+                                    sub, dest.getActiveMQDestination(), e.getMessage());
+                        }
                     } else {
                         // Clean up current dest that failed in case it was partially added
                         // to the destination tracking, and failed after. This might be in a
@@ -518,12 +548,15 @@ public abstract class AbstractRegion implements Region {
     public void send(final ProducerBrokerExchange producerExchange, Message messageSend) throws Exception {
         final ConnectionContext context = producerExchange.getConnectionContext();
 
-        if (producerExchange.isMutable() || producerExchange.getRegionDestination() == null) {
-            final Destination regionDestination = lookup(context, messageSend.getDestination(),false);
+        // A message that is processed at the same time can change the exchange, so compare and use the same object.
+        Destination regionDestination = producerExchange.getRegionDestination();
+        if (producerExchange.isMutable() || regionDestination == null || regionDestination.isDisposed()
+            || !messageSend.getDestination().equals(regionDestination.getActiveMQDestination())) {
+            regionDestination = lookup(context, messageSend.getDestination(), false);
             producerExchange.setRegionDestination(regionDestination);
         }
 
-        producerExchange.getRegionDestination().send(producerExchange, messageSend);
+        regionDestination.send(producerExchange, messageSend);
 
         if (producerExchange.getProducerState() != null && producerExchange.getProducerState().getInfo() != null){
             producerExchange.getProducerState().getInfo().incrementSentCount();

@@ -18,6 +18,9 @@ package org.apache.activemq.transport;
 
 import java.io.IOException;
 import java.net.URI;
+
+import javax.net.ssl.SSLSession;
+
 import org.apache.activemq.util.ServiceSupport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -31,6 +34,8 @@ public abstract class TransportSupport extends ServiceSupport implements Transpo
     private static final Logger LOG = LoggerFactory.getLogger(TransportSupport.class);
 
     TransportListener transportListener;
+
+    private volatile SSLSession sslSession;
 
     /**
      * Returns the current transport listener
@@ -49,12 +54,22 @@ public abstract class TransportSupport extends ServiceSupport implements Transpo
     }
 
     /**
+     * Keeps the session of a completed TLS handshake, for {@code narrow(SSLSession.class)}.
+     */
+    public void setSslSession(SSLSession sslSession) {
+        this.sslSession = sslSession;
+    }
+
+    /**
      * narrow acceptance
      * 
      * @param target
      * @return 'this' if assignable
      */
     public <T> T narrow(Class<T> target) {
+        if (target == SSLSession.class) {
+            return target.cast(sslSession);
+        }
         boolean assignableFrom = target.isAssignableFrom(getClass());
         if (assignableFrom) {
             return target.cast(this);

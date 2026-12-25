@@ -24,12 +24,14 @@ import static org.junit.Assert.assertTrue;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
 import java.net.URI;
 import java.security.KeyStore;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.Collection;
 
+import javax.management.JMX;
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -42,6 +44,8 @@ import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.DefaultSslContext;
 import org.apache.activemq.broker.SslContext;
 import org.apache.activemq.broker.TransportConnector;
+import org.apache.activemq.broker.jmx.BrokerMBeanSupport;
+import org.apache.activemq.broker.jmx.ConnectorViewMBean;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -127,6 +131,21 @@ public class SslConnectorOptionsAndContextTest {
     }
 
     /**
+     * verifyHostName is applied to the accepted socket or engine later than the
+     * other options and has to leave them as they are.
+     */
+    @Test(timeout = 60000)
+    public void testVerifyHostNameKeepsOtherTransportOptions() throws Exception {
+        var connector = addConnector(HARDENED + "&transport.verifyHostName=true", sslContext(KEYSTORE));
+        broker.start();
+        broker.waitUntilStarted();
+
+        assertThrows(IOException.class, () -> handshake(connector, null));
+        // the certificate is trusted but names localhost, the connection comes from 127.0.0.1
+        assertThrows(IOException.class, () -> handshake(connector, keyManagers(KEYSTORE)));
+    }
+
+    /**
      * Confirms current behavior: an unknown {@code transport.} option is silently
      * dropped and the connector still binds with the valid options applied.
      * If option validation is ever tightened this test must change with it.
@@ -191,6 +210,31 @@ public class SslConnectorOptionsAndContextTest {
     }
 
     /**
+     * A connector that is stopped and started over JMX binds again, with the
+     * SslContext it was configured with and not the one of the broker.
+     */
+    @Test(timeout = 60000)
+    public void testConnectorRestartedOverJmxKeepsItsSslContext() throws Exception {
+        broker.setUseJmx(true);
+        broker.getManagementContext().setCreateConnector(false);
+        broker.setSslContext(sslContext(ALTERNATIVE_KEYSTORE));
+        addConnector("", sslContext(KEYSTORE)).setName("restarted");
+        broker.start();
+        broker.waitUntilStarted();
+
+        // the broker runs a managed copy of the connector that was added
+        var expected = certificate(KEYSTORE, KEYSTORE_ALIAS);
+        assertEquals(expected, handshake(broker.getConnectorByName("restarted"), null).leaf());
+
+        var view = JMX.newMBeanProxy(ManagementFactory.getPlatformMBeanServer(),
+                BrokerMBeanSupport.createConnectorName(broker.getBrokerObjectName().toString(), "clientConnectors", "restarted"), ConnectorViewMBean.class);
+        view.stop();
+        view.start();
+
+        assertEquals(expected, handshake(broker.getConnectorByName("restarted"), null).leaf());
+    }
+
+    /**
      * Builds the connector by hand so the bind happens at broker start with the
      * connector's own SslContext. {@code BrokerService.addConnector(URI)} binds
      * eagerly with the broker level context at the time of the call, so a
@@ -237,7 +281,7 @@ public class SslConnectorOptionsAndContextTest {
     private record Handshake(String protocol, X509Certificate leaf) {
     }
 
-    private static SslContext sslContext(String keystoreName) throws Exception {
+    static SslContext sslContext(String keystoreName) throws Exception {
         var keyStore = loadKeyStore(keystoreName);
         var kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
         kmf.init(keyStore, PASSWORD);
@@ -246,13 +290,13 @@ public class SslConnectorOptionsAndContextTest {
         return new DefaultSslContext(kmf.getKeyManagers(), tmf.getTrustManagers(), null);
     }
 
-    private static KeyManager[] keyManagers(String keystoreName) throws Exception {
+    static KeyManager[] keyManagers(String keystoreName) throws Exception {
         var kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
         kmf.init(loadKeyStore(keystoreName), PASSWORD);
         return kmf.getKeyManagers();
     }
 
-    private static X509Certificate certificate(String keystoreName, String alias) throws Exception {
+    static X509Certificate certificate(String keystoreName, String alias) throws Exception {
         var certificate = (X509Certificate) loadKeyStore(keystoreName).getCertificate(alias);
         assertNotNull("alias " + alias + " not found in " + keystoreName, certificate);
         return certificate;

@@ -54,7 +54,9 @@ import org.apache.activemq.test.annotations.ParallelTest;
 public class AMQ3537Test implements InvocationHandler, Serializable {
 
     static {
-        System.setProperty("org.apache.activemq.SERIALIZABLE_PACKAGES", "com.sun.proxy,jdk.proxy2,java.util,org.apache.activemq.bugs");
+        // Proxy deserialization validates each interface and the serializable superclass:
+        // trust java.io for Serializable and java.lang.reflect for Proxy so this tests classloader selection.
+        System.setProperty("org.apache.activemq.SERIALIZABLE_PACKAGES", "com.sun.proxy,jdk.proxy2,java.io,java.lang.reflect,java.util,org.apache.activemq.bugs");
     }
 
     private static final long serialVersionUID = 1L;

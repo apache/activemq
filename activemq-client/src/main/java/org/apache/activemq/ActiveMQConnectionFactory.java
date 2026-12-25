@@ -43,6 +43,7 @@ import org.apache.activemq.thread.TaskRunnerFactory;
 import org.apache.activemq.transport.Transport;
 import org.apache.activemq.transport.TransportFactory;
 import org.apache.activemq.transport.TransportListener;
+import org.apache.activemq.transport.tcp.SslParameterSupport;
 import org.apache.activemq.util.*;
 import org.apache.activemq.util.URISupport.CompositeData;
 import org.slf4j.Logger;
@@ -510,6 +511,7 @@ public class ActiveMQConnectionFactory extends JNDIBaseStorable implements Conne
                 Map<String,String> map = URISupport.parseQuery(this.brokerURL.getQuery());
                 Map<String,Object> jmsOptionsMap = IntrospectionSupport.extractProperties(map, "jms.");
                 if (buildFromMap(jmsOptionsMap)) {
+                    SslParameterSupport.checkRewritten(this.brokerURL);
                     if (!jmsOptionsMap.isEmpty()) {
                         String msg = "There are " + jmsOptionsMap.size()
                             + " jms options that couldn't be set on the ConnectionFactory."
@@ -519,7 +521,7 @@ public class ActiveMQConnectionFactory extends JNDIBaseStorable implements Conne
                         throw new IllegalArgumentException(msg);
                     }
 
-                    this.brokerURL = URISupport.createRemainingURI(this.brokerURL, map);
+                    this.brokerURL = URISupport.createRemainingURI(this.brokerURL, remainingOptions(map));
                 }
 
             } catch (URISyntaxException e) {
@@ -532,6 +534,7 @@ public class ActiveMQConnectionFactory extends JNDIBaseStorable implements Conne
                 CompositeData data = URISupport.parseComposite(this.brokerURL);
                 Map<String,Object> jmsOptionsMap = IntrospectionSupport.extractProperties(data.getParameters(), "jms.");
                 if (buildFromMap(jmsOptionsMap)) {
+                    SslParameterSupport.checkRewritten(this.brokerURL);
                     if (!jmsOptionsMap.isEmpty()) {
                         String msg = "There are " + jmsOptionsMap.size()
                             + " jms options that couldn't be set on the ConnectionFactory."
@@ -546,6 +549,24 @@ public class ActiveMQConnectionFactory extends JNDIBaseStorable implements Conne
             } catch (URISyntaxException e) {
             }
         }
+    }
+
+    /**
+     * The options that stay in the broker URL. In failover://(tcp://host)?option they are behind brackets, and the
+     * transport decodes them once, while the query of the URI that was parsed here is decoded twice.
+     */
+    private Map<String, String> remainingOptions(Map<String, String> parsed) throws URISyntaxException {
+        if (!URISupport.hasBrackets(this.brokerURL)) {
+            return parsed;
+        }
+        String options = URISupport.getOptions(this.brokerURL);
+        Map<String, String> remaining = URISupport.parseQuery(options != null ? options : "");
+        IntrospectionSupport.extractProperties(remaining, "jms.");
+        if (!remaining.keySet().equals(parsed.keySet())) {
+            // without the URL, which may hold a password
+            throw new IllegalArgumentException("A value in the options of the broker URL has an escaped separator that has to be escaped twice, such as %2526 for an ampersand");
+        }
+        return remaining;
     }
 
     public String getClientID() {

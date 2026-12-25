@@ -90,6 +90,8 @@ message KahaPrepareCommand {
   //| option java_type_method = "KahaEntryType";
 
   required KahaTransactionInfo transaction_info=1;
+  // Not the plain hash: older brokers cannot read past that, see UserIdConversion.
+  optional string user_id=2;
 }
 
 message KahaCommitCommand {

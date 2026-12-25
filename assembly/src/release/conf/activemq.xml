@@ -22,7 +22,8 @@
   http://activemq.apache.org/schema/core http://activemq.apache.org/schema/core/activemq-core.xsd">
 
     <!-- Allows us to use system properties as variables in this configuration file -->
-    <bean class="org.springframework.beans.factory.config.PropertyPlaceholderConfigurer">
+    <bean class="org.springframework.context.support.PropertySourcesPlaceholderConfigurer">
+        <property name="localOverride" value="true"/>
         <property name="locations">
             <value>file:${activemq.conf}/credentials.properties</value>
         </property>
@@ -189,6 +190,16 @@
                 Additional transports are disabled by default to reduce the exposed attack surface.
                 Uncomment only the protocols you actually need, and prefer the secured variants
                 (openwire+ssl, amqp+ssl, stomp+ssl, mqtt+nio+ssl, wss) in production deployments.
+
+                Post-quantum key exchange (X25519MLKEM768) needs nothing here: a Java version that has it,
+                such as 25.0.5 and later, uses it whenever the client has it too.
+                These options decide what a connector with TLS accepts. They need Java 20 or later, also where
+                an update of Java 17 negotiates it, and the TLS implementation of Java itself. The connector
+                does not start if it cannot apply them.
+                transport.requirePostQuantumKeyExchange=true refuses clients without post-quantum key exchange,
+                transport.namedGroups=X25519MLKEM768,x25519 limits the groups.
+                On a client URI the options have no prefix, as in ssl://host:61617?requirePostQuantumKeyExchange=true.
+                With failover write them on every address inside the brackets, or once as nested. options.
             -->
             <!-- <transportConnector name="amqp" uri="amqp://0.0.0.0:5672?maximumConnections=1000&amp;wireFormat.maxFrameSize=10485760"/> -->
             <!-- <transportConnector name="stomp" uri="stomp://0.0.0.0:61613?maximumConnections=1000&amp;wireFormat.maxFrameSize=10485760"/> -->

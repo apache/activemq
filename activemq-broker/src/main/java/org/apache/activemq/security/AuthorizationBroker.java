@@ -35,6 +35,7 @@ import org.apache.activemq.command.ConsumerInfo;
 import org.apache.activemq.command.DestinationInfo;
 import org.apache.activemq.command.Message;
 import org.apache.activemq.command.ProducerInfo;
+import org.apache.activemq.filter.DestinationFilter;
 import org.apache.activemq.filter.DestinationMap;
 import org.apache.activemq.security.DefaultAuthorizationMap.WildcardAwareSet;
 
@@ -168,12 +169,7 @@ public class AuthorizationBroker extends BrokerFilter implements SecurityAdminMB
         final SecurityContext securityContext = checkSecurityContext(context);
 
         if (!securityContext.isBrokerContext() && info.getDestination() != null) {
-            final Set<?> allowedACLs = getWriteACLs(info.getDestination());
-
-            if (allowedACLs != null && !securityContext.isInOneOf(allowedACLs)) {
-                throw new SecurityException("User " + securityContext.getUserName() + " is not authorized to write to: " + info.getDestination());
-            }
-            securityContext.getAuthorizedWriteDests().put(info.getDestination(), info.getDestination());
+            authorizeWrite(securityContext, info.getDestination());
         }
 
         super.addProducer(context, info);
@@ -183,16 +179,55 @@ public class AuthorizationBroker extends BrokerFilter implements SecurityAdminMB
     public void send(ProducerBrokerExchange producerExchange, Message messageSend) throws Exception {
         final SecurityContext securityContext = checkSecurityContext(producerExchange.getConnectionContext());
 
-        if (!securityContext.isBrokerContext() && !securityContext.getAuthorizedWriteDests().containsKey(messageSend.getDestination())) {
-            final Set<?> allowedACLs = getWriteACLs(messageSend.getDestination());
-
-            if (allowedACLs != null && !securityContext.isInOneOf(allowedACLs)) {
-                throw new SecurityException("User " + securityContext.getUserName() + " is not authorized to write to: " + messageSend.getDestination());
-            }
-            securityContext.getAuthorizedWriteDests().put(messageSend.getDestination(), messageSend.getDestination());
+        ActiveMQDestination destination = messageSend.getDestination();
+        if (!securityContext.isBrokerContext() && !securityContext.getAuthorizedWriteDests().containsKey(destination)) {
+            authorizeWrite(securityContext, destination);
         }
 
         super.send(producerExchange, messageSend);
+    }
+
+    private void authorizeWrite(SecurityContext securityContext, ActiveMQDestination destination) {
+        if (!canWriteWithCoverage(securityContext, destination)) {
+            throw new SecurityException("User " + securityContext.getUserName() + " is not authorized to write to: " + destination);
+        }
+        securityContext.getAuthorizedWriteDests().put(destination, destination);
+    }
+
+    private static boolean containsWritePattern(ActiveMQDestination destination) {
+        if (destination.isPattern()) {
+            for (String path : destination.getDestinationPaths()) {
+                if (DestinationFilter.ANY_CHILD.equals(path) || DestinationFilter.ANY_DESCENDENT.equals(path)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private boolean canWriteWithCoverage(SecurityContext securityContext, ActiveMQDestination destination) {
+        // Keep existing ACL checks, including aggregate and subclass-specific rules.
+        if (!canWriteDestination(securityContext, destination)) {
+            return false;
+        }
+        if (destination.isComposite()) {
+            // The combined ACLs can allow more than the ACLs of the children, so each child is also checked alone, by the
+            // same method that checks a direct send.
+            for (ActiveMQDestination child : destination.getCompositeDestinations()) {
+                if (!canWriteWithCoverage(securityContext, child)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return destination.isTemporary() || !containsWritePattern(destination)
+                || !(authorizationMap instanceof WildcardPublishAuthorization wildcardMap)
+                || wildcardMap.isAuthorizedToWriteToPattern(destination, securityContext);
+    }
+
+    private boolean canWriteDestination(SecurityContext securityContext, ActiveMQDestination destination) {
+        Set<?> allowedACLs = getWriteACLs(destination);
+        return allowedACLs == null || securityContext.isInOneOf(allowedACLs);
     }
 
     protected Set<?> getReadACLs(ActiveMQDestination destination) {

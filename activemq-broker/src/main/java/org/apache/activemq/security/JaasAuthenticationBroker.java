@@ -31,6 +31,7 @@ import org.apache.activemq.broker.Connection;
 import org.apache.activemq.broker.Connector;
 import org.apache.activemq.jaas.ConnectionCallback;
 import org.apache.activemq.jaas.ConnectionPrincipal;
+import org.apache.activemq.jaas.UserPrincipal;
 
 /**
  * Logs a user in using JAAS.
@@ -58,6 +59,36 @@ public class JaasAuthenticationBroker extends AbstractAuthenticationBroker {
         @Override
         public Set<Principal> getPrincipals() {
             return subject.getPrincipals();
+        }
+
+        /**
+         * The name that the client sent when it is the name of a user principal, else the first
+         * user principal. The login modules can add several: a guest module that is optional
+         * adds guest to every login.
+         */
+        @Override
+        public String getAuthenticatedUserName() {
+            String userName = getUserName();
+            String first = null;
+            for (Principal principal : subject.getPrincipals()) {
+                if (principal instanceof UserPrincipal) {
+                    if (principal.getName().equals(userName)) {
+                        return userName;
+                    }
+                    if (first == null) {
+                        first = principal.getName();
+                    }
+                }
+            }
+            return first != null ? first : userName;
+        }
+
+        // Stacked modules can contribute several user principals, for example an optional guest.
+        // Neither principal order nor the name supplied by the client identifies the owner.
+        @Override
+        public String getConnectionTakeoverIdentity() {
+            Set<UserPrincipal> users = subject.getPrincipals(UserPrincipal.class);
+            return users.size() == 1 ? users.iterator().next().getName() : null;
         }
 
         /**

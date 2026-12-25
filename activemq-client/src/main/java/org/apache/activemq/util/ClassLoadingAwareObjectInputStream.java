@@ -69,6 +69,8 @@ public class ClassLoadingAwareObjectInputStream extends ObjectInputStream {
         Class[] cinterfaces = new Class[interfaces.length];
         for (int i = 0; i < interfaces.length; i++) {
             cinterfaces[i] = load(interfaces[i], cl);
+            // A non-public interface can place the proxy in a trusted package even when other interfaces are untrusted.
+            checkSecurity(cinterfaces[i]);
         }
 
         Class clazz = null;

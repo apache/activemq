@@ -26,8 +26,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
 import jakarta.jms.TransactionRolledBackException;
+import javax.transaction.xa.XAException;
 import javax.transaction.xa.XAResource;
 
+import org.apache.activemq.TransactionContext;
 import org.apache.activemq.command.Command;
 import org.apache.activemq.command.ConnectionId;
 import org.apache.activemq.command.ConnectionInfo;
@@ -47,6 +49,7 @@ import org.apache.activemq.command.SessionInfo;
 import org.apache.activemq.command.TransactionInfo;
 import org.apache.activemq.transport.Transport;
 import org.apache.activemq.util.IOExceptionSupport;
+import org.apache.activemq.util.XASupport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -127,19 +130,20 @@ public class ConnectionStateTracker extends CommandVisitorAdapter {
         }
     }
 
-    private class PrepareReadonlyTransactionAction extends RemoveTransactionAction {
-        public PrepareReadonlyTransactionAction(TransactionInfo info) {
+    private class PrepareTransactionAction extends RemoveTransactionAction {
+        public PrepareTransactionAction(TransactionInfo info) {
             super(info);
         }
 
         @Override
         public void onResponse(Command command) {
-            if (command instanceof IntegerResponse) {
-                IntegerResponse response = (IntegerResponse) command;
-                if (XAResource.XA_RDONLY == response.getResult()) {
-                    // all done, no commit or rollback from TM
-                    super.onResponse(command);
-                }
+            if (command instanceof IntegerResponse response && response.getResult() == XAResource.XA_RDONLY) {
+                super.onResponse(command);
+            } else if (command instanceof ExceptionResponse response && response.getException() instanceof XAException error
+                    && XASupport.isRollbackCode(TransactionContext.getXAErrorCode(error))) {
+                // Like XA_RDONLY, XA_RB* ends the branch. Don't replay it on reconnect.
+                // Other prepare errors can leave the branch in doubt, so keep tracking those.
+                super.onResponse(command);
             }
         }
     }
@@ -571,7 +575,7 @@ public class ConnectionStateTracker extends CommandVisitorAdapter {
                     TransactionState transactionState = cs.getTransactionState(info.getTransactionId());
                     if (transactionState != null) {
                         transactionState.addCommand(info);
-                        return new Tracked(new PrepareReadonlyTransactionAction(info));
+                        return new Tracked(new PrepareTransactionAction(info));
                     }
                 }
             }

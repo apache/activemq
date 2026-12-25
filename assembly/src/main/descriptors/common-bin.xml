@@ -73,6 +73,23 @@
       <directoryMode>0755</directoryMode>
     </fileSet>
 
+    <!-- the Prometheus metrics web app -->
+    <fileSet>
+      <directory>../activemq-prometheus/src/main/webapp</directory>
+      <outputDirectory>webapps/metrics</outputDirectory>
+      <fileMode>0644</fileMode>
+      <directoryMode>0755</directoryMode>
+    </fileSet>
+    <fileSet>
+      <directory>../activemq-prometheus/target/classes</directory>
+      <outputDirectory>webapps/metrics/WEB-INF/classes</outputDirectory>
+      <includes>
+        <include>**/*.class</include>
+      </includes>
+      <fileMode>0644</fileMode>
+      <directoryMode>0755</directoryMode>
+    </fileSet>
+
     <!-- the web demo -->
     <fileSet>
       <directory>../activemq-web-demo/src/main/webapp</directory>
@@ -226,8 +243,6 @@
         <include>com.thoughtworks.xstream:xstream</include>
         <include>xpp3:xpp3</include>
         <include>org.codehaus.jettison:jettison</include>
-        <include>org.jasypt:jasypt</include>
-        <include>org.jasypt:jasypt-spring4</include>
         <include>org.jmdns:jmdns</include>
         <include>org.apache.qpid:proton-j</include>
         <include>${pom.groupId}:activemq-runtime-config</include>
