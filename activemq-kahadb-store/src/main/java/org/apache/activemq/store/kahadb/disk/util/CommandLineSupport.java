@@ -20,6 +20,7 @@ package org.apache.activemq.store.kahadb.disk.util;
 import org.apache.activemq.util.IntrospectionSupport;
 
 import java.util.ArrayList;
+import java.util.Locale;
 
 /**
  * Support utility that can be used to set the properties on any object
@@ -106,7 +107,7 @@ public class CommandLineSupport {
 			
 			// can I convert the next char to upper?
 			if( name.length() >0 ) {
-				rc += name.substring(0,1).toUpperCase();
+				rc += name.substring(0,1).toUpperCase(Locale.ROOT);
 				name = name.substring(1);
 			}
 			
