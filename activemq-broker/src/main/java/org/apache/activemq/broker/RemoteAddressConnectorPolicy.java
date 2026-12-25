@@ -35,6 +35,17 @@ import org.apache.activemq.util.RemoteAddressValidator;
  * property is set, so a broken file reference fails the broker configuration
  * instead of the first connection.
  *
+ * <p>Parsing fails closed. A list that is configured (non-blank) but yields no
+ * valid CIDR entries -- every entry malformed, or an empty or comment-only
+ * file -- throws {@link IllegalArgumentException} instead of being treated as
+ * unset, which for an allow list would admit every address. A deny list with
+ * any malformed entry also throws, because silently dropping a deny entry
+ * would admit addresses the operator meant to refuse. Malformed allow entries
+ * alongside valid ones are logged and counted but tolerated: dropping them can
+ * only narrow admission, never widen it. Unset or blank lists keep their
+ * documented meaning of no restriction. A rejected update leaves the previous
+ * configuration in force.
+ *
  * <p>The lists are configuration, set before the connector starts. At runtime
  * JMX exposes this policy as a {@link RemoteAddressConnectorPolicyMBean} under the
  * connector's object name: enforcement can be switched with the enabled
@@ -67,7 +78,7 @@ public class RemoteAddressConnectorPolicy implements TransportConnectorPolicy, R
     private final AtomicLong deniedCount = new AtomicLong();
 
     public RemoteAddressConnectorPolicy() {
-        rebuild();
+        rebuild(allowList, denyList);
     }
 
     @Override
@@ -88,14 +99,47 @@ public class RemoteAddressConnectorPolicy implements TransportConnectorPolicy, R
         return validator.isAllowed(addressOrCidr);
     }
 
-    private void rebuild() {
-        var allow = CidrListLoader.load(allowList, name + " allowList");
-        var deny = CidrListLoader.load(denyList, name + " denyList");
+    /**
+     * Parses and validates both lists, then swaps them in. Validation happens
+     * before any field is touched, so a rejected update leaves the previous
+     * configuration -- lists, counters and validator -- in force.
+     */
+    private void rebuild(final String newAllowList, final String newDenyList) {
+        var allow = CidrListLoader.load(newAllowList, name + " allowList");
+        var deny = CidrListLoader.load(newDenyList, name + " denyList");
+        requireUsable(newAllowList, allow, "allowList", false);
+        requireUsable(newDenyList, deny, "denyList", true);
+        allowList = newAllowList;
+        denyList = newDenyList;
         allowListCount = allow.cidrs().size();
         denyListCount = deny.cidrs().size();
         allowListInvalidCount = allow.invalidCount();
         denyListInvalidCount = deny.invalidCount();
         validator = new RemoteAddressValidator(allow.cidrs(), deny.cidrs());
+    }
+
+    /**
+     * Fails closed on a configured list that would not enforce what was
+     * configured. {@code rejectPartial} is set for the deny list, where a
+     * dropped entry admits addresses meant to be refused; for the allow list a
+     * dropped entry only narrows admission, so partial lists are tolerated as
+     * long as at least one valid entry remains.
+     */
+    private void requireUsable(final String configured, final CidrListLoader.CidrList parsed,
+                               final String label, final boolean rejectPartial) {
+        if (configured == null || configured.isBlank()) {
+            return;
+        }
+        if (parsed.cidrs().isEmpty()) {
+            throw new IllegalArgumentException(name + " " + label + " is configured but contains no valid CIDR entries ("
+                    + parsed.invalidCount() + " invalid): " + configured
+                    + " -- refusing to treat it as unset; fix the entries or leave " + label + " blank");
+        }
+        if (rejectPartial && parsed.invalidCount() > 0) {
+            throw new IllegalArgumentException(name + " " + label + " contains " + parsed.invalidCount()
+                    + " invalid CIDR entries: " + configured
+                    + " -- refusing to apply a partial deny list; fix the entries or leave " + label + " blank");
+        }
     }
 
     @Override
@@ -130,11 +174,11 @@ public class RemoteAddressConnectorPolicy implements TransportConnectorPolicy, R
      * separated list (e.g. {@code 10.0.0.0/8,192.168.1.0/24}) or a {@code file:}
      * URI to a file with one CIDR block per line. {@code ${activemq.conf}} and
      * {@code ${activemq.data}} may be used in the URI. Empty means no restriction
-     * beyond the deny list.
+     * beyond the deny list. A non-blank list with no valid entries throws
+     * {@link IllegalArgumentException} rather than admitting every address.
      */
     public void setAllowList(final String allowList) {
-        this.allowList = allowList;
-        rebuild();
+        rebuild(allowList, denyList);
     }
 
     @Override
@@ -145,11 +189,11 @@ public class RemoteAddressConnectorPolicy implements TransportConnectorPolicy, R
     /**
      * CIDR blocks that are refused regardless of the allow list, in the same
      * comma separated or {@code file:} URI form as the allow list. Deny entries
-     * are checked first.
+     * are checked first. Any malformed entry throws
+     * {@link IllegalArgumentException} rather than being silently dropped.
      */
     public void setDenyList(final String denyList) {
-        this.denyList = denyList;
-        rebuild();
+        rebuild(allowList, denyList);
     }
 
     @Override
