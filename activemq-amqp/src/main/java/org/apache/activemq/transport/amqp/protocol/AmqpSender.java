@@ -376,7 +376,16 @@ public class AmqpSender extends AmqpAbstractLink<Sender> {
             synchronized (outbound) {
                 outbound.addLast(dispatch);
             }
-            pumpOutbound();
+            try {
+                pumpOutbound();
+            } catch (ActiveMQMessageFormatException error) {
+                if (subscription.getPrefetchSize() == 0 && !getEndpoint().getDrain() && getEndpoint().getCredit() > 0) {
+                    // The broker consumed a prefetch extension slot, but no AMQP transfer used the credit.
+                    // Restore the slot before the broker poison-acks and dispatches the next message.
+                    prefetchExtension.incrementAndGet();
+                }
+                throw error;
+            }
             session.pumpProtonToSocket();
         }
     }

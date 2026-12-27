@@ -46,6 +46,7 @@ import static org.apache.activemq.transport.amqp.message.AmqpMessageSupport.REPL
 import static org.apache.activemq.transport.amqp.message.AmqpMessageSupport.SERIALIZED_JAVA_OBJECT_CONTENT_TYPE;
 import static org.apache.activemq.transport.amqp.message.AmqpMessageSupport.getBinaryFromMessageBody;
 import static org.apache.activemq.transport.amqp.message.AmqpMessageSupport.getMapFromMessageBody;
+import static org.apache.activemq.transport.amqp.message.AmqpMessageSupport.normalizeStringValue;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -286,7 +287,7 @@ public class JMSMappingOutboundTransformer implements OutboundTransformer {
                         maMap = new HashMap<>();
                     }
                     String name = key.substring(JMS_AMQP_MESSAGE_ANNOTATION_PREFIX.length());
-                    maMap.put(Symbol.valueOf(name), value);
+                    maMap.put(Symbol.valueOf(name), normalizeStringValue(value));
                     continue;
                 } else if (key.startsWith(FIRST_ACQUIRER, JMS_AMQP_PREFIX_LENGTH)) {
                     if (header == null) {
@@ -298,33 +299,33 @@ public class JMSMappingOutboundTransformer implements OutboundTransformer {
                     if (properties == null) {
                         properties = new Properties();
                     }
-                    properties.setContentType(Symbol.getSymbol((String) TypeConversionSupport.convert(value, String.class)));
+                    properties.setContentType(Symbol.getSymbol((String) TypeConversionSupport.convert(normalizeStringValue(value), String.class)));
                     continue;
                 } else if (key.startsWith(CONTENT_ENCODING, JMS_AMQP_PREFIX_LENGTH)) {
                     if (properties == null) {
                         properties = new Properties();
                     }
-                    properties.setContentEncoding(Symbol.getSymbol((String) TypeConversionSupport.convert(value, String.class)));
+                    properties.setContentEncoding(Symbol.getSymbol((String) TypeConversionSupport.convert(normalizeStringValue(value), String.class)));
                     continue;
                 } else if (key.startsWith(REPLYTO_GROUP_ID, JMS_AMQP_PREFIX_LENGTH)) {
                     if (properties == null) {
                         properties = new Properties();
                     }
-                    properties.setReplyToGroupId((String) TypeConversionSupport.convert(value, String.class));
+                    properties.setReplyToGroupId((String) TypeConversionSupport.convert(normalizeStringValue(value), String.class));
                     continue;
                 } else if (key.startsWith(DELIVERY_ANNOTATION_PREFIX, JMS_AMQP_PREFIX_LENGTH)) {
                     if (daMap == null) {
                         daMap = new HashMap<>();
                     }
                     String name = key.substring(JMS_AMQP_DELIVERY_ANNOTATION_PREFIX.length());
-                    daMap.put(Symbol.valueOf(name), value);
+                    daMap.put(Symbol.valueOf(name), normalizeStringValue(value));
                     continue;
                 } else if (key.startsWith(FOOTER_PREFIX, JMS_AMQP_PREFIX_LENGTH)) {
                     if (footerMap == null) {
                         footerMap = new HashMap<>();
                     }
                     String name = key.substring(JMS_AMQP_FOOTER_PREFIX.length());
-                    footerMap.put(Symbol.valueOf(name), value);
+                    footerMap.put(Symbol.valueOf(name), normalizeStringValue(value));
                     continue;
                 }
             } else if (key.startsWith(AMQ_SCHEDULED_MESSAGE_PREFIX )) {
@@ -337,7 +338,7 @@ public class JMSMappingOutboundTransformer implements OutboundTransformer {
             if (apMap == null) {
                 apMap = new HashMap<>();
             }
-            apMap.put(key, value);
+            apMap.put(key, normalizeStringValue(value));
 
             int messageType = message.getDataStructureType();
             if (messageType == CommandTypes.ACTIVEMQ_MESSAGE) {

@@ -16,6 +16,8 @@
  */
 package org.apache.activemq.transport.amqp;
 
+import static org.apache.activemq.transport.amqp.message.AmqpMessageSupport.AMQP_DATA;
+import static org.apache.activemq.transport.amqp.message.AmqpMessageSupport.JMS_AMQP_ORIGINAL_ENCODING;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -44,6 +46,7 @@ import org.apache.activemq.broker.BrokerPluginSupport;
 import org.apache.activemq.broker.ConnectionContext;
 import org.apache.activemq.broker.region.MessageReference;
 import org.apache.activemq.broker.region.Subscription;
+import org.apache.activemq.broker.region.policy.SharedDeadLetterStrategy;
 import org.apache.activemq.command.ActiveMQBytesMessage;
 import org.apache.activemq.command.ActiveMQDestination;
 import org.apache.activemq.command.ActiveMQMessage;
@@ -601,6 +604,53 @@ public class JMSInteroperabilityTest extends JMSClientTestSupport {
             message.writeBytes(UUID.randomUUID().toString().getBytes());
             return message;
         }, false);
+    }
+
+    @Test(timeout = 30000)
+    public void testMalformedAmqpDataTextGoesToDlqAndConsumerContinues() throws Exception {
+        assertMalformedUtf8GoesToDlq(session -> {
+            TextMessage message = session.createTextMessage("Unpaired surrogate: \uD800");
+            message.setShortProperty(JMS_AMQP_ORIGINAL_ENCODING, AMQP_DATA);
+            return message;
+        });
+    }
+
+    @Test(timeout = 30000)
+    public void testMalformedAmqpStringPropertyGoesToDlqAndConsumerContinues() throws Exception {
+        assertMalformedUtf8GoesToDlq(session -> {
+            TextMessage message = session.createTextMessage("Valid body");
+            message.setStringProperty("testProperty", "Unpaired surrogate: \uD800");
+            return message;
+        });
+    }
+
+    private void assertMalformedUtf8GoesToDlq(MessageCreator malformed) throws Exception {
+        assumeFalse(!transformer.equals("jms"));
+
+        try (Connection openwire = createJMSConnection(); Connection amqp = createConnection()) {
+            openwire.start();
+            amqp.start();
+
+            Session openwireSession = openwire.createSession(false, Session.AUTO_ACKNOWLEDGE);
+            Session amqpSession = amqp.createSession(false, Session.AUTO_ACKNOWLEDGE);
+            Queue queue = openwireSession.createQueue(getDestinationName());
+            MessageProducer producer = openwireSession.createProducer(queue);
+            MessageConsumer consumer = amqpSession.createConsumer(queue);
+            MessageConsumer deadLetterConsumer = openwireSession.createConsumer(
+                    openwireSession.createQueue(SharedDeadLetterStrategy.DEFAULT_DEAD_LETTER_QUEUE_NAME));
+
+            Message bad = malformed.create(openwireSession);
+            producer.send(bad);
+
+            Message deadLetter = deadLetterConsumer.receive(5000);
+            assertNotNull("Malformed message should go to the DLQ", deadLetter);
+            assertEquals(bad.getJMSMessageID(), deadLetter.getJMSMessageID());
+
+            producer.send(openwireSession.createTextMessage("Next valid message"));
+            Message received = consumer.receive(5000);
+            assertTrue("Same AMQP consumer should receive the next message", received instanceof TextMessage);
+            assertEquals("Next valid message", ((TextMessage) received).getText());
+        }
     }
 
     private void testCorruptMessageError(MessageCreator messageCreator, boolean topic) throws Exception {

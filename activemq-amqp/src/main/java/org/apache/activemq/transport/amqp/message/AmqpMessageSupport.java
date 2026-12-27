@@ -17,19 +17,21 @@
 package org.apache.activemq.transport.amqp.message;
 
 import java.io.DataInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.ObjectOutputStream;
 import java.io.Serializable;
 import java.nio.charset.Charset;
-import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.zip.InflaterInputStream;
+import java.util.zip.ZipException;
 
 import jakarta.jms.JMSException;
+import jakarta.jms.MessageFormatException;
 
 import org.apache.activemq.command.ActiveMQBytesMessage;
 import org.apache.activemq.command.ActiveMQMapMessage;
@@ -40,10 +42,12 @@ import org.apache.activemq.util.ByteArrayOutputStream;
 import org.apache.activemq.util.ByteSequence;
 import org.apache.activemq.util.JMSExceptionSupport;
 import org.apache.activemq.util.MarshallingSupport;
+import org.apache.activemq.util.MarshallingSupport.MaxInflatedDataSizeExceededException;
 import org.apache.qpid.proton.amqp.Binary;
 import org.apache.qpid.proton.amqp.Symbol;
 import org.apache.qpid.proton.amqp.messaging.Data;
 import org.apache.qpid.proton.message.Message;
+import org.fusesource.hawtbuf.UTF8Buffer;
 
 /**
  * Support class containing constant values and static methods that are
@@ -285,37 +289,58 @@ public final class AmqpMessageSupport {
      * @throws JMSException if an error occurs while fetching the binary payload.
      */
     public static Binary getBinaryFromMessageBody(ActiveMQTextMessage message) throws JMSException {
-        Binary result = null;
-
-        if (message.getContent() != null) {
-            ByteSequence contents = message.getContent();
-
+        ByteSequence contents = message.getContent();
+        try {
+            if (contents == null) {
+                String text = message.getText();
+                return text == null ? null : new Binary(AmqpUtf8.encode(text));
+            }
             if (message.isCompressed()) {
-                try (ByteArrayInputStream is = new ByteArrayInputStream(contents);
-                     // We do not need to wrap this stream, the size is validated below
-                     // before allocation
-                     InflaterInputStream iis = new InflaterInputStream(is);
-                     DataInputStream dis = new DataInputStream(iis);) {
-
-                    int size = dis.readInt();
-                    // before we allocate the buffer ensure it's not too large
+                try (DataInputStream in = new DataInputStream(new InflaterInputStream(new ByteArrayInputStream(contents)))) {
+                    int size = in.readInt();
+                    if (size < 0) {
+                        throw new MessageFormatException("Invalid compressed text length: " + size);
+                    }
+                    // Apply the limit to the stored text before normalization can shrink it.
                     MarshallingSupport.validateMaxInflatedDataSize(message.getMaxInflatedDataSize(), size);
                     byte[] uncompressed = new byte[size];
-                    dis.readFully(uncompressed);
-
-                    result = new Binary(uncompressed);
-                } catch (Exception cause) {
-                    throw JMSExceptionSupport.create(cause);
+                    in.readFully(uncompressed);
+                    return utf8Binary(uncompressed, 0, size);
                 }
-            } else {
-                // Message includes a size prefix of four bytes for the OpenWire marshaler
-                result = new Binary(contents.getData(), contents.getOffset() + 4, contents.getLength() - 4);
             }
-        } else if (message.getText() != null) {
-            result = new Binary(message.getText().getBytes(StandardCharsets.UTF_8));
-        }
 
-        return result;
+            // The marshalled body starts with a four-byte length prefix.
+            if (contents.getLength() < Integer.BYTES) {
+                throw new MessageFormatException("Missing text body length");
+            }
+            return utf8Binary(contents.getData(), contents.getOffset() + Integer.BYTES, contents.getLength() - Integer.BYTES);
+        } catch (MaxInflatedDataSizeExceededException cause) {
+            throw JMSExceptionSupport.create(cause);
+        } catch (EOFException | ZipException cause) {
+            // Keep the JMS format exception as the root for broker poison-ack classification.
+            MessageFormatException error = new MessageFormatException("Invalid compressed text body: " + cause);
+            error.setLinkedException(cause);
+            throw error;
+        } catch (IOException cause) {
+            throw JMSExceptionSupport.create(cause);
+        }
+    }
+
+    private static Binary utf8Binary(byte[] bytes, int offset, int length) throws MessageFormatException {
+        byte[] utf8 = AmqpUtf8.normalize(bytes, offset, length);
+        return utf8 == null ? new Binary(bytes, offset, length) : new Binary(utf8);
+    }
+
+    static Object normalizeStringValue(Object value) throws MessageFormatException {
+        if (value instanceof UTF8Buffer buffer) {
+            // The primitive map codec also wraps modified UTF-8 in a UTF8Buffer. Proton can
+            // write the buffer directly only if the bytes are already standard UTF-8.
+            byte[] utf8 = AmqpUtf8.normalize(buffer.getData(), buffer.getOffset(), buffer.getLength());
+            if (utf8 != null) {
+                return new UTF8Buffer(utf8);
+            }
+        }
+        return value;
     }
 
     /**
@@ -337,6 +362,8 @@ public final class AmqpMessageSupport {
                 Object value = entry.getValue();
                 if (value instanceof byte[]) {
                     value = new Binary((byte[]) value);
+                } else {
+                    value = normalizeStringValue(value);
                 }
                 map.put(entry.getKey(), value);
             }
