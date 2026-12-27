@@ -211,34 +211,44 @@ public abstract class PrefetchSubscription extends AbstractSubscription {
 
                 // Acknowledge all dispatched messages up till the message id of
                 // the acknowledgment.
-                boolean inAckRange = false;
-                List<MessageReference> removeList = new ArrayList<MessageReference>();
+                boolean inTransaction = context.isInTransaction();
+                int first = -1;
+                int end = 0;
+                int index = 0;
                 for (final MessageReference node : dispatched) {
                     MessageId messageId = node.getMessageId();
-                    if (ack.getFirstMessageId() == null
-                            || ack.getFirstMessageId().equals(messageId)) {
-                        inAckRange = true;
+                    if (first < 0 && (ack.getFirstMessageId() == null
+                            || ack.getFirstMessageId().equals(messageId))) {
+                        first = index;
                     }
-                    if (inAckRange) {
+                    if (first >= 0) {
                         // Don't remove the nodes until we are committed.
-                        if (!context.isInTransaction()) {
+                        if (!inTransaction) {
                             getSubscriptionStatistics().getDequeues().increment();
-                            removeList.add(node);
                             contractPrefetchExtension(1);
                         } else {
                             registerRemoveSync(context, node);
                         }
                         acknowledge(context, ack, node);
+                        end = index + 1;
                         if (ack.getLastMessageId().equals(messageId)) {
                             destination = (Destination) node.getRegionDestination();
                             callDispatchMatched = true;
                             break;
                         }
                     }
+                    index++;
                 }
-                for (final MessageReference node : removeList) {
-                    dispatched.remove(node);
-                    decrementPrefetchCounter(node);
+                if (!inTransaction && first >= 0) {
+                    // Shift the remaining entries once, after the ACK callbacks finish.
+                    int next = first;
+                    try {
+                        while (next < end) {
+                            decrementPrefetchCounter(dispatched.get(next++));
+                        }
+                    } finally {
+                        dispatched.subList(first, next).clear();
+                    }
                 }
                 // this only happens after a reconnect - get an ack which is not
                 // valid
