@@ -25,6 +25,10 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import javax.net.ssl.SSLSocketFactory;
+
+import org.apache.activemq.broker.SslContext;
+
 /**
  * The policy for configuring how BLOBs (Binary Large OBjects) are transferred
  * out of band between producers, brokers and consumers.
@@ -99,6 +103,20 @@ public class BlobTransferPolicy {
      */
     public static final String FOLLOW_SYMBOLIC_LINKS_PROPERTY = "org.apache.activemq.blob.followSymbolicLinks";
 
+    /**
+     * Whether the key and trust managers of the connection factory are used when neither the
+     * policy nor the {@value #USE_CONNECTION_FACTORY_SSL_CONTEXT_PROPERTY} system property set
+     * a value.
+     */
+    public static final boolean DEFAULT_USE_CONNECTION_FACTORY_SSL_CONTEXT = true;
+
+    /**
+     * System property consulted by {@link #isUseConnectionFactorySslContext()} when the
+     * behaviour is not set on the policy.
+     */
+    public static final String USE_CONNECTION_FACTORY_SSL_CONTEXT_PROPERTY =
+        "org.apache.activemq.blob.useConnectionFactorySslContext";
+
     private String defaultUploadUrl = "https://localhost:8080/uploads/";
     private String brokerUploadUrl;
     private String uploadUrl;
@@ -114,6 +132,8 @@ public class BlobTransferPolicy {
     private Boolean useMessageUrlOnConsume;
     private Boolean useUploadUrlOnConsume;
     private Boolean followSymbolicLinks;
+    private Boolean useConnectionFactorySslContext;
+    private BlobSslContext sslContext;
 
     /**
      * Returns a copy of this policy object. The copy has the same settings. It shares a
@@ -133,6 +153,8 @@ public class BlobTransferPolicy {
         that.useMessageUrlOnConsume = this.useMessageUrlOnConsume;
         that.useUploadUrlOnConsume = this.useUploadUrlOnConsume;
         that.followSymbolicLinks = this.followSymbolicLinks;
+        that.useConnectionFactorySslContext = this.useConnectionFactorySslContext;
+        that.sslContext = this.sslContext;
         return that;
     }
 
@@ -398,6 +420,56 @@ public class BlobTransferPolicy {
      */
     public void setFollowSymbolicLinks(boolean followSymbolicLinks) {
         this.followSymbolicLinks = followSymbolicLinks;
+    }
+
+    /**
+     * The SSL context for an https upload URL, or null for the default of the JVM.
+     */
+    public SslContext getSslContext() {
+        return sslContext == null ? null : sslContext.getSslContext();
+    }
+
+    /**
+     * Sets the SSL context for an https upload URL. It holds the certificates to trust and the
+     * client certificate, so that the settings of the JVM do not have to be changed for a blob
+     * server. The host name in the certificate of the server is checked in any case.
+     * <p>
+     * When left unset, the key and trust managers of the connection factory are used, see
+     * {@link #setUseConnectionFactorySslContext(boolean)}, and without them the default of the JVM.
+     * <p>
+     * The context is also used for the host that a redirect leads to.
+     */
+    public void setSslContext(SslContext sslContext) {
+        this.sslContext = sslContext == null ? null : new BlobSslContext(sslContext);
+    }
+
+    /**
+     * Whether the key and trust managers of the connection factory are used for an https upload
+     * URL. Returns the value set on this policy, otherwise the
+     * {@value #USE_CONNECTION_FACTORY_SSL_CONTEXT_PROPERTY} system property, otherwise
+     * {@value #DEFAULT_USE_CONNECTION_FACTORY_SSL_CONTEXT}.
+     */
+    public boolean isUseConnectionFactorySslContext() {
+        return resolve(useConnectionFactorySslContext, USE_CONNECTION_FACTORY_SSL_CONTEXT_PROPERTY,
+            DEFAULT_USE_CONNECTION_FACTORY_SSL_CONTEXT);
+    }
+
+    /**
+     * Sets whether the key and trust managers of an
+     * {@link org.apache.activemq.ActiveMQSslConnectionFactory} are used for an https upload URL
+     * when this policy has no SSL context. Set it to false to use the default of the JVM, for
+     * example when the trust store of the factory does not have the certificate of the blob
+     * server. It is read when the connection is created.
+     */
+    public void setUseConnectionFactorySslContext(boolean useConnectionFactorySslContext) {
+        this.useConnectionFactorySslContext = useConnectionFactorySslContext;
+    }
+
+    /**
+     * The socket factory of the SSL context, or null when there is none.
+     */
+    SSLSocketFactory getSslSocketFactory() throws IOException {
+        return sslContext == null ? null : sslContext.getSocketFactory();
     }
 
     /**

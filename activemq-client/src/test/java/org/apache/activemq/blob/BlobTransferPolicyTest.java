@@ -48,7 +48,8 @@ public class BlobTransferPolicyTest {
         BlobTransferPolicy.ALLOWED_REDIRECT_DOMAINS_PROPERTY,
         BlobTransferPolicy.USE_MESSAGE_URL_ON_CONSUME_PROPERTY,
         BlobTransferPolicy.USE_UPLOAD_URL_ON_CONSUME_PROPERTY,
-        BlobTransferPolicy.FOLLOW_SYMBOLIC_LINKS_PROPERTY);
+        BlobTransferPolicy.FOLLOW_SYMBOLIC_LINKS_PROPERTY,
+        BlobTransferPolicy.USE_CONNECTION_FACTORY_SSL_CONTEXT_PROPERTY);
 
     private final Map<String, String> saved = new HashMap<>();
 
@@ -238,6 +239,9 @@ public class BlobTransferPolicyTest {
             BlobTransferPolicy::isUseUploadUrlOnConsume, BlobTransferPolicy::setUseUploadUrlOnConsume);
         assertBooleanSetting(BlobTransferPolicy.FOLLOW_SYMBOLIC_LINKS_PROPERTY, true,
             BlobTransferPolicy::isFollowSymbolicLinks, BlobTransferPolicy::setFollowSymbolicLinks);
+        assertBooleanSetting(BlobTransferPolicy.USE_CONNECTION_FACTORY_SSL_CONTEXT_PROPERTY, true,
+            BlobTransferPolicy::isUseConnectionFactorySslContext,
+            BlobTransferPolicy::setUseConnectionFactorySslContext);
     }
 
     @Test
