@@ -86,6 +86,7 @@ public class HttpClientTransport extends HttpTransportSupport {
     private volatile int receiveCounter;
 
     private int soTimeout = MAX_CLIENT_TIMEOUT;
+    private boolean batchedPoll = false;
 
     private boolean useCompression = false;
     protected boolean canSendCompressed = false;
@@ -175,6 +176,9 @@ public class HttpClientTransport extends HttpTransportSupport {
 
             httpMethod = new HttpGet(remoteUrl.toString());
             configureMethod(httpMethod);
+            if (batchedPoll) {
+                httpMethod.setHeader(BATCHED_POLL_HEADER, "true");
+            }
             HttpResponse answer = null;
 
             try {
@@ -195,13 +199,16 @@ public class HttpClientTransport extends HttpTransportSupport {
                         break;
                     }
                 } else {
-                    receiveCounter++;
+                    int commandCount = commandCount(answer);
                     DataInputStream stream = createDataInputStream(answer);
-                    Object command = getTextWireFormat().unmarshal(stream);
-                    if (command == null) {
-                        LOG.debug("Received null command from url: " + remoteUrl);
-                    } else {
-                        doConsume(command);
+                    for (int i = 0; i < commandCount; i++) {
+                        receiveCounter++;
+                        Object command = getTextWireFormat().unmarshal(stream);
+                        if (command == null) {
+                            LOG.debug("Received null command from url: " + remoteUrl);
+                        } else {
+                            doConsume(command);
+                        }
                     }
                     stream.close();
                 }
@@ -220,6 +227,22 @@ public class HttpClientTransport extends HttpTransportSupport {
                     }
                 }
             }
+        }
+    }
+
+    private static int commandCount(HttpResponse answer) throws IOException {
+        Header header = answer.getFirstHeader(COMMAND_COUNT_HEADER);
+        if (header == null) {
+            return 1;
+        }
+        try {
+            int count = Integer.parseInt(header.getValue().trim());
+            if (count < 1) {
+                throw new IOException("Invalid " + COMMAND_COUNT_HEADER + " header: " + header.getValue());
+            }
+            return count;
+        } catch (NumberFormatException e) {
+            throw new IOException("Invalid " + COMMAND_COUNT_HEADER + " header: " + header.getValue(), e);
         }
     }
 
@@ -399,6 +422,18 @@ public class HttpClientTransport extends HttpTransportSupport {
 
     public void setSoTimeout(int soTimeout) {
         this.soTimeout = soTimeout;
+    }
+
+    public boolean isBatchedPoll() {
+        return batchedPoll;
+    }
+
+    /**
+     * Asks the broker to return all commands already queued for this client in each HTTP GET, sized by its
+     * prefetch and maxFrameSize, instead of one. Brokers without support keep returning one command.
+     */
+    public void setBatchedPoll(boolean batchedPoll) {
+        this.batchedPoll = batchedPoll;
     }
 
     public void setUseCompression(boolean useCompression) {
