@@ -50,6 +50,8 @@ public class MQTTInactivityMonitor extends TransportFilter {
     private final AtomicBoolean failed = new AtomicBoolean(false);
     private final AtomicBoolean inReceive = new AtomicBoolean(false);
     private final AtomicInteger lastReceiveCounter = new AtomicInteger(0);
+    private volatile long lastReceiveTime = System.currentTimeMillis();
+    private volatile long lastCheckTime = lastReceiveTime;
 
     private final ReentrantLock sendLock = new ReentrantLock();
     private SchedulerTimerTask readCheckerTask;
@@ -93,7 +95,6 @@ public class MQTTInactivityMonitor extends TransportFilter {
     };
 
     private final Runnable readChecker = new Runnable() {
-        long lastReceiveTime = System.currentTimeMillis();
 
         @Override
         public void run() {
@@ -108,16 +109,21 @@ public class MQTTInactivityMonitor extends TransportFilter {
             // If there were random data, or something
             // outside the scope of the spec, the wire format unrmarshalling
             // would fail, so we don't need to handle
-            // PINGREQ/RESP explicitly here
-            if (inReceive.get() || currentCounter != previousCounter) {
+            // PINGREQ/RESP explicitly here.
+            // onCommand() records the exact receive time when frames pass
+            // through this monitor; only fall back to the check time for
+            // transports (e.g. WebSocket) that bypass onCommand(), which is
+            // detected by lastReceiveTime not having moved since the
+            // previous check.
+            if (currentCounter != previousCounter && lastReceiveTime <= lastCheckTime) {
                 if (LOG.isTraceEnabled()) {
                     LOG.trace("Command received since last read check.");
                 }
                 lastReceiveTime = now;
-                return;
             }
+            lastCheckTime = now;
 
-            if ((now - lastReceiveTime) >= readKeepAliveTime + readGraceTime && readCheckerTask != null && !ASYNC_TASKS.isShutdown()) {
+            if (!inReceive.get() && (now - lastReceiveTime) >= readKeepAliveTime + readGraceTime && readCheckerTask != null && !ASYNC_TASKS.isShutdown()) {
                 if (LOG.isDebugEnabled()) {
                     LOG.debug("No message received since last read check for " + MQTTInactivityMonitor.this.toString() + "! Throwing InactivityIOException.");
                 }
@@ -126,7 +132,7 @@ public class MQTTInactivityMonitor extends TransportFilter {
                         @Override
                         public void run() {
                             onException(new InactivityIOException("Channel was inactive for too (>" +
-                                        (connectionTimeout) + ") long: " + next.getRemoteAddress()));
+                                        (readKeepAliveTime + readGraceTime) + ") long: " + next.getRemoteAddress()));
                         }
                     });
                 } catch (RejectedExecutionException ex) {
@@ -157,6 +163,7 @@ public class MQTTInactivityMonitor extends TransportFilter {
 
     @Override
     public void onCommand(Object command) {
+        lastReceiveTime = System.currentTimeMillis();
         inReceive.set(true);
         try {
             transportListener.onCommand(command);
@@ -245,6 +252,21 @@ public class MQTTInactivityMonitor extends TransportFilter {
         if (readKeepAliveTime > 0 && readCheckerTask == null) {
             readCheckerTask = new SchedulerTimerTask(readChecker);
 
+            // The CONNECT frame that triggered this call is the last
+            // received packet, so the 1.5x keep-alive deadline runs from
+            // now. Align the receive counter with it as well, otherwise
+            // the first check would treat CONNECT as newly received and
+            // push the deadline out by a whole check interval.
+            lastReceiveTime = System.currentTimeMillis();
+            lastCheckTime = lastReceiveTime;
+            lastReceiveCounter.set(next.getReceiveCounter());
+
+            // Check often enough that the deadline is honoured closely
+            // (MQTT-3.1.2-24 requires disconnecting within 1.5x the
+            // keep-alive period), instead of only once per grace period.
+            long checkInterval = Math.min(readGraceTime > 0 ? readGraceTime : readKeepAliveTime, 1000L);
+            checkInterval = Math.max(checkInterval, 1L);
+
             synchronized (AbstractInactivityMonitor.class) {
                 if (CHECKER_COUNTER == 0) {
                     if (ASYNC_TASKS == null || ASYNC_TASKS.isShutdown()) {
@@ -253,7 +275,7 @@ public class MQTTInactivityMonitor extends TransportFilter {
                     READ_CHECK_TIMER = new Timer("InactivityMonitor ReadCheck", true);
                 }
                 CHECKER_COUNTER++;
-                READ_CHECK_TIMER.schedule(readCheckerTask, readKeepAliveTime, readGraceTime);
+                READ_CHECK_TIMER.schedule(readCheckerTask, checkInterval, checkInterval);
             }
         }
     }
