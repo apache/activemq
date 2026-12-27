@@ -2282,26 +2282,29 @@ public class Queue extends BaseDestination implements Task, UsageListener, Index
      */
     private PendingList doActualDispatch(PendingList list) throws Exception {
 
-        List<Subscription> consumers;
+        Object[] consumers;
+        int consumerCount;
         consumersLock.readLock().lock();
 
         try {
-            if (this.consumers.isEmpty()) {
+            consumerCount = this.consumers.size();
+            if (consumerCount == 0) {
                 // slave dispatch happens in processDispatchNotification
                 return list;
             }
-            consumers = new ArrayList<Subscription>(this.consumers);
+            consumers = this.consumers.toArray();
         } finally {
             consumersLock.readLock().unlock();
         }
 
-        Set<Subscription> fullConsumers = new HashSet<Subscription>(this.consumers.size());
+        Set<Subscription> fullConsumers = new HashSet<>(consumerCount);
 
         for (Iterator<MessageReference> iterator = list.iterator(); iterator.hasNext();) {
 
             MessageReference node = iterator.next();
             Subscription target = null;
-            for (Subscription s : consumers) {
+            for (int i = 0; i < consumerCount; i++) {
+                Subscription s = (Subscription) consumers[i];
                 if (s instanceof QueueBrowserSubscription) {
                     continue;
                 }
@@ -2354,19 +2357,21 @@ public class Queue extends BaseDestination implements Task, UsageListener, Index
             }
 
             // return if there are no consumers or all consumers are full
-            if (target == null && consumers.size() == fullConsumers.size()) {
+            if (target == null && consumerCount == fullConsumers.size()) {
                 return list;
             }
 
             // If it got dispatched, rotate the consumer list to get round robin
             // distribution.
-            if (target != null && !strictOrderDispatch && consumers.size() > 1
+            if (target != null && !strictOrderDispatch && consumerCount > 1
                     && !dispatchSelector.isExclusiveConsumer(target)) {
                 consumersLock.writeLock().lock();
                 try {
                     if (removeFromConsumerList(target)) {
                         addToConsumerList(target);
-                        consumers = new ArrayList<Subscription>(this.consumers);
+                        // Reuse the snapshot; Object[] lets ArrayList copy without per-entry type checks.
+                        consumers = this.consumers.toArray(consumers);
+                        consumerCount = this.consumers.size();
                     }
                 } finally {
                     consumersLock.writeLock().unlock();
@@ -2447,11 +2452,9 @@ public class Queue extends BaseDestination implements Task, UsageListener, Index
     }
 
     private void addToConsumerList(Subscription sub) {
+        consumers.add(sub);
         if (useConsumerPriority) {
-            consumers.add(sub);
             Collections.sort(consumers, orderedCompare);
-        } else {
-            consumers.add(sub);
         }
     }
 
