@@ -16,28 +16,28 @@
  */
 package org.apache.activemq;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.LinkedList;
 import java.util.List;
+import java.util.StringJoiner;
 import org.apache.activemq.command.MessageDispatch;
 
 public class FifoMessageDispatchChannel implements MessageDispatchChannel {
 
+    // ArrayDeque does not accept the null wake-up used by zero-prefetch consumers.
+    private static final MessageDispatch NULL_DISPATCH = new MessageDispatch();
+
     private final Object mutex = new Object();
-    private final LinkedList<MessageDispatch> list;
+    private final ArrayDeque<MessageDispatch> queue = new ArrayDeque<>();
     private boolean closed;
     private boolean running;
-
-    public FifoMessageDispatchChannel() {
-        this.list = new LinkedList<MessageDispatch>();
-    }
 
     /* (non-Javadoc)
      * @see org.apache.activemq.MessageDispatchChannelI#enqueue(org.apache.activemq.command.MessageDispatch)
      */
     public void enqueue(MessageDispatch message) {
         synchronized (mutex) {
-            list.addLast(message);
+            queue.addLast(message == null ? NULL_DISPATCH : message);
             mutex.notify();
         }
     }
@@ -47,7 +47,7 @@ public class FifoMessageDispatchChannel implements MessageDispatchChannel {
      */
     public void enqueueFirst(MessageDispatch message) {
         synchronized (mutex) {
-            list.addFirst(message);
+            queue.addFirst(message == null ? NULL_DISPATCH : message);
             mutex.notify();
         }
     }
@@ -57,7 +57,7 @@ public class FifoMessageDispatchChannel implements MessageDispatchChannel {
      */
     public boolean isEmpty() {
         synchronized (mutex) {
-            return list.isEmpty();
+            return queue.isEmpty();
         }
     }
 
@@ -67,7 +67,7 @@ public class FifoMessageDispatchChannel implements MessageDispatchChannel {
     public MessageDispatch dequeue(long timeout) throws InterruptedException {
         synchronized (mutex) {
             // Wait until the consumer is ready to deliver messages.
-            while (timeout != 0 && !closed && (list.isEmpty() || !running)) {
+            while (timeout != 0 && !closed && (queue.isEmpty() || !running)) {
                 if (timeout == -1) {
                     mutex.wait();
                 } else {
@@ -75,10 +75,10 @@ public class FifoMessageDispatchChannel implements MessageDispatchChannel {
                     break;
                 }
             }
-            if (closed || !running || list.isEmpty()) {
+            if (closed || !running) {
                 return null;
             }
-            return list.removeFirst();
+            return unwrap(queue.pollFirst());
         }
     }
 
@@ -87,10 +87,10 @@ public class FifoMessageDispatchChannel implements MessageDispatchChannel {
      */
     public MessageDispatch dequeueNoWait() {
         synchronized (mutex) {
-            if (closed || !running || list.isEmpty()) {
+            if (closed || !running) {
                 return null;
             }
-            return list.removeFirst();
+            return unwrap(queue.pollFirst());
         }
     }
 
@@ -99,10 +99,10 @@ public class FifoMessageDispatchChannel implements MessageDispatchChannel {
      */
     public MessageDispatch peek() {
         synchronized (mutex) {
-            if (closed || !running || list.isEmpty()) {
+            if (closed || !running) {
                 return null;
             }
-            return list.getFirst();
+            return unwrap(queue.peekFirst());
         }
     }
 
@@ -144,7 +144,7 @@ public class FifoMessageDispatchChannel implements MessageDispatchChannel {
      */
     public void clear() {
         synchronized (mutex) {
-            list.clear();
+            queue.clear();
         }
     }
 
@@ -160,7 +160,7 @@ public class FifoMessageDispatchChannel implements MessageDispatchChannel {
      */
     public int size() {
         synchronized (mutex) {
-            return list.size();
+            return queue.size();
         }
     }
 
@@ -183,16 +183,27 @@ public class FifoMessageDispatchChannel implements MessageDispatchChannel {
      */
     public List<MessageDispatch> removeAll() {
         synchronized (mutex) {
-            ArrayList<MessageDispatch> rc = new ArrayList<MessageDispatch>(list);
-            list.clear();
-            return rc;
+            List<MessageDispatch> result = new ArrayList<>(queue.size());
+            MessageDispatch message;
+            while ((message = queue.pollFirst()) != null) {
+                result.add(unwrap(message));
+            }
+            return result;
         }
+    }
+
+    private static MessageDispatch unwrap(MessageDispatch message) {
+        return message == NULL_DISPATCH ? null : message;
     }
 
     @Override
     public String toString() {
         synchronized (mutex) {
-            return list.toString();
+            StringJoiner entries = new StringJoiner(", ", "[", "]");
+            for (MessageDispatch message : queue) {
+                entries.add(String.valueOf(unwrap(message)));
+            }
+            return entries.toString();
         }
     }
 }
