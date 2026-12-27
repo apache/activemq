@@ -143,9 +143,9 @@ public interface SubscriptionViewMBean {
     boolean isRetroactive();
 
     /**
-     * @return whether or not the subscriber is an exclusive consumer
+     * @return whether or not the subscriber has the exclusive option. The queue shows which one is selected.
      */
-    @MBeanInfo("The subscriber is exclusive (no other subscribers may receive messages from the destination as long as this one is)")
+    @MBeanInfo("The subscriber asked to be an exclusive consumer (see ExclusiveConsumer of the queue for the one that gets the messages)")
     boolean isExclusive();
 
     /**

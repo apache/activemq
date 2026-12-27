@@ -23,7 +23,9 @@ import static org.junit.Assert.assertTrue;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
+import jakarta.jms.MessageProducer;
 import jakarta.jms.Session;
 
 import org.apache.activemq.ActiveMQConnection;
@@ -40,6 +42,7 @@ import org.apache.activemq.command.ActiveMQQueue;
 import org.apache.activemq.command.ActiveMQTopic;
 import org.apache.activemq.plugin.java.JavaRuntimeConfigurationBroker;
 import org.apache.activemq.plugin.java.JavaRuntimeConfigurationPlugin;
+import org.apache.activemq.util.Wait;
 import org.junit.Test;
 
 public class JavaPolicyEntryTest extends RuntimeConfigTestSupport {
@@ -128,6 +131,52 @@ public class JavaPolicyEntryTest extends RuntimeConfigTestSupport {
         verifyQueueLimit("Before", 4194304);
         assertEquals(300, getQueue("Before").getMaxPageSize());
         assertEquals(100, getQueue("Before").getMaxBrowsePageSize());
+    }
+
+    /**
+     * Turning allConsumersExclusiveByDefault off shares the messages of a queue with consumers again
+     *
+     * @throws Exception
+     */
+    @Test(timeout = 60000)
+    public void testModAllConsumersExclusiveByDefault() throws Exception {
+        BrokerService brokerService = new BrokerService();
+        PolicyMap policyMap = new PolicyMap();
+        PolicyEntry entry = new PolicyEntry();
+        entry.setQueue(">");
+        entry.setAllConsumersExclusiveByDefault(true);
+        policyMap.setPolicyEntries(Arrays.asList(entry));
+        brokerService.setDestinationPolicy(policyMap);
+        startBroker(brokerService);
+
+        ActiveMQConnection connection = (ActiveMQConnection)
+                new ActiveMQConnectionFactory(brokerService.getVmConnectorURI()).createConnection();
+        try {
+            connection.start();
+            AtomicInteger first = new AtomicInteger();
+            AtomicInteger second = new AtomicInteger();
+            ActiveMQQueue queue = new ActiveMQQueue("Exclusive?consumer.prefetchSize=1");
+            for (AtomicInteger received : new AtomicInteger[] {first, second}) {
+                connection.createSession(false, Session.AUTO_ACKNOWLEDGE).createConsumer(queue)
+                        .setMessageListener(message -> received.incrementAndGet());
+            }
+            Session session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+            MessageProducer producer = session.createProducer(new ActiveMQQueue("Exclusive"));
+            for (int i = 0; i < 20; i++) {
+                producer.send(session.createMessage());
+            }
+            assertTrue("one consumer has all", Wait.waitFor(() -> first.get() == 20, 10000, 25));
+
+            entry.setAllConsumersExclusiveByDefault(false);
+            javaConfigBroker.modifyPolicyEntry(entry);
+            for (int i = 0; i < 20; i++) {
+                producer.send(session.createMessage());
+            }
+            assertTrue("all received", Wait.waitFor(() -> first.get() + second.get() == 40, 10000, 25));
+            assertTrue("both have some: " + first + ", " + second, first.get() > 20 && second.get() > 0);
+        } finally {
+            connection.close();
+        }
     }
 
     @Test
