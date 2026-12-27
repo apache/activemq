@@ -16,6 +16,7 @@
  */
 package org.apache.activemq.command;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
@@ -29,6 +30,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.Map;
 
 import jakarta.jms.JMSException;
 import jakarta.jms.MessageFormatException;
@@ -514,5 +516,35 @@ public class ActiveMQMapMessageTest {
             assertTrue(
                     ExceptionUtils.getRootCause(e) instanceof ActiveMQUnmarshalEOFException);
         }
+    }
+
+    @Test(timeout = 10000)
+    @SuppressWarnings("unchecked")
+    public void testGetBodyIsDetachedFromMessage() throws Exception {
+        ActiveMQMapMessage msg = new ActiveMQMapMessage();
+        msg.setString("key", "value");
+        msg.setBytes("bytes", new byte[] {1, 2, 3});
+        msg.setObject("map", Collections.singletonMap("nested", "value"));
+        msg.setObject("list", Arrays.asList(new byte[] {1}, "two"));
+        // as on the consumer side: only the serialized content is available
+        msg.storeContentAndClear();
+        msg.setReadOnlyBody(true);
+
+        Map<String, Object> body = msg.getBody(Map.class);
+        assertEquals("value", body.remove("key"));
+        ((byte[]) body.get("bytes"))[0] = 99;
+        ((Map<String, Object>) body.get("map")).clear();
+        ((byte[]) ((List<Object>) body.get("list")).get(0))[0] = 99;
+        ((List<Object>) body.get("list")).remove(1);
+
+        assertEquals("value", msg.getString("key"));
+        assertArrayEquals(new byte[] {1, 2, 3}, msg.getBytes("bytes"));
+        assertEquals(Collections.singletonMap("nested", "value"), msg.getObject("map"));
+        List<Object> list = (List<Object>) msg.getObject("list");
+        assertEquals(2, list.size());
+        assertArrayEquals(new byte[] {1}, (byte[]) list.get(0));
+
+        // a later getBody() is not affected either
+        assertEquals("value", msg.getBody(Map.class).get("key"));
     }
 }

@@ -838,7 +838,7 @@ public class ActiveMQMessage extends Message implements org.apache.activemq.Mess
 	}
 
     @Override
-    public final <T> T getBody(Class<T> asType) throws JMSException {
+    public <T> T getBody(Class<T> asType) throws JMSException {
         if (isBodyAssignableTo(asType)) {
             return doGetBody(asType);
         }
