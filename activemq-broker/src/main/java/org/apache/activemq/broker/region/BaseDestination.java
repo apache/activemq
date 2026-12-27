@@ -751,6 +751,19 @@ public abstract class BaseDestination implements Destination {
         }
     }
 
+    /**
+     * Whether a send stopped by producer flow control can wait for space off the connection's
+     * thread instead of blocking it. That needs a client that waits for the send's reply or a
+     * producer window. A one way send in a transaction always blocks the connection's thread,
+     * so the commands that end, prepare or commit the transaction are processed after it.
+     */
+    protected static boolean canDeferSend(ConnectionContext context, ProducerInfo producerInfo, Message message) {
+        if (message.isResponseRequired()) {
+            return true;
+        }
+        return producerInfo.getWindowSize() > 0 && !context.isInTransaction();
+    }
+
     protected boolean isFlowControlLogRequired() {
         boolean answer = false;
         if (blockedProducerWarningInterval > 0) {
