@@ -132,7 +132,7 @@ public abstract class AbstractRegion implements Region {
 
         destinationsLock.writeLock().lock();
         try {
-            destinations.clear();
+            clearDestinations();
             regionStatistics.getAdvisoryDestinations().reset();
             regionStatistics.getDestinations().reset();
             regionStatistics.getAllDestinations().reset();
@@ -155,7 +155,8 @@ public abstract class AbstractRegion implements Region {
                     validateMaxDestinations(destination);
 
                     LOG.debug("{} adding destination: {}", broker.getBrokerName(), destination);
-                    dest = createDestination(context, destination);
+                    Destination original = createDestination(context, destination);
+                    dest = original;
                     // intercept if there is a valid interceptor defined
                     DestinationInterceptor destinationInterceptor = broker.getDestinationInterceptor();
                     if (destinationInterceptor != null) {
@@ -163,6 +164,7 @@ public abstract class AbstractRegion implements Region {
                     }
                     dest.start();
                     addSubscriptionsForDestination(context, dest);
+                    onDestinationAdded(destination, original);
                     destinations.put(destination, dest);
                     updateRegionDestCounts(destination, 1);
                     destinationMap.unsynchronizedPut(destination, dest);
@@ -175,6 +177,19 @@ public abstract class AbstractRegion implements Region {
         } finally {
             destinationsLock.writeLock().unlock();
         }
+    }
+
+    // Called under the destinations write lock when the region stops.
+    void clearDestinations() {
+        destinations.clear();
+    }
+
+    // Called under the destinations write lock, immediately before publishing the destination.
+    void onDestinationAdded(ActiveMQDestination destination, Destination original) {
+    }
+
+    // Called under the destinations write lock, immediately after unpublishing the destination.
+    void onDestinationRemoved(ActiveMQDestination destination) {
     }
 
     public Map<ConsumerId, Subscription> getSubscriptions() {
@@ -314,6 +329,7 @@ public abstract class AbstractRegion implements Region {
         try {
             Destination dest = destinations.remove(destination);
             if (dest != null) {
+                onDestinationRemoved(destination);
                 updateRegionDestCounts(destination, -1);
 
                 // timeout<0 or we timed out, we now force any remaining
