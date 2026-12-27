@@ -33,7 +33,9 @@ import jakarta.jms.TextMessage;
 
 import org.apache.activemq.ActiveMQConnectionFactory;
 import org.apache.activemq.broker.BrokerService;
+import org.apache.activemq.broker.region.DestinationStatistics;
 import org.apache.activemq.command.ActiveMQQueue;
+import org.apache.activemq.util.Wait;
 import org.junit.After;
 import org.junit.AfterClass;
 import org.junit.Before;
@@ -74,7 +76,9 @@ public class RawRollbackSharedConsumerTests {
 	@After
 	public void checkPostConditions() throws Exception {
 
-		Thread.sleep(1000L);
+		// the messages are back on the queue once no consumer holds one of them
+		final DestinationStatistics stats = broker.getDestination((ActiveMQQueue) queue).getDestinationStatistics();
+		assertTrue(Wait.waitFor(() -> stats.getMessages().getCount() == 2 && stats.getInflight().getCount() == 0, 5000, 10));
 		List<String> list = getMessages(false);
 		assertEquals(2, list.size());
 

@@ -433,6 +433,8 @@
           </statelessTestsetInfoReporter>
           <includes>
             <include>**/*Test.*</include>
+            <!-- some test classes are named ...Tests, for example AdvisoryTests -->
+            <include>**/*Tests.*</include>
           </includes>
           <excludes>
             <!-- temporarily exclude failing tests so that CI works; fix asap and reenable -->

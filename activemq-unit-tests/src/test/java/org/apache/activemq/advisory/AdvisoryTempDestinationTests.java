@@ -19,9 +19,12 @@ package org.apache.activemq.advisory;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import jakarta.jms.BytesMessage;
 import jakarta.jms.Connection;
@@ -30,7 +33,6 @@ import jakarta.jms.Message;
 import jakarta.jms.MessageConsumer;
 import jakarta.jms.MessageListener;
 import jakarta.jms.MessageProducer;
-import jakarta.jms.Queue;
 import jakarta.jms.Session;
 import jakarta.jms.TemporaryQueue;
 import jakarta.jms.Topic;
@@ -52,7 +54,10 @@ import org.junit.experimental.categories.Category;
 public class AdvisoryTempDestinationTests {
 
     protected static final int MESSAGE_COUNT = 2000;
-    protected static final int EXPIRE_MESSAGE_PERIOD = 10000;
+    protected static final int EXPIRE_MESSAGE_PERIOD = 200;
+    // How long to look for an advisory that must not be sent, after the event that
+    // would have caused it.
+    protected static final int NO_ADVISORY_WAIT = 100;
 
     protected BrokerService broker;
     protected Connection connection;
@@ -64,9 +69,11 @@ public class AdvisoryTempDestinationTests {
         Session s = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
         TemporaryQueue queue = s.createTemporaryQueue();
         MessageConsumer consumer = s.createConsumer(queue);
+        final CountDownLatch consumed = new CountDownLatch(MESSAGE_COUNT);
         consumer.setMessageListener(new MessageListener() {
             @Override
             public void onMessage(Message message) {
+                consumed.countDown();
             }
         });
 
@@ -80,7 +87,10 @@ public class AdvisoryTempDestinationTests {
             m.writeBytes(new byte[1024]);
             producer.send(m);
         }
-        Message msg = advisoryConsumer.receive(1000);
+        // A consumer is reported as slow while it is full and more messages wait for
+        // it. That can no longer happen once it has taken every message.
+        assertTrue(consumed.await(30, TimeUnit.SECONDS));
+        Message msg = advisoryConsumer.receive(NO_ADVISORY_WAIT);
         assertNull(msg);
     }
 
@@ -155,7 +165,11 @@ public class AdvisoryTempDestinationTests {
     @Test(timeout = 60000)
     public void testMessageExpiredAdvisory() throws Exception {
         Session s = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
-        Queue queue = s.createQueue(getClass().getName());
+        // A temporary queue, so that the expiry period of the policy in this test
+        // applies. The periodic expiry check of the broker then finds the messages,
+        // also when none of them had expired by the time it reached the broker or
+        // the consumer.
+        TemporaryQueue queue = s.createTemporaryQueue();
         MessageConsumer consumer = s.createConsumer(queue);
         assertNotNull(consumer);
 
@@ -170,7 +184,7 @@ public class AdvisoryTempDestinationTests {
             producer.send(m);
         }
 
-        Message msg = advisoryConsumer.receive(EXPIRE_MESSAGE_PERIOD);
+        Message msg = advisoryConsumer.receive(5000);
         assertNotNull(msg);
     }
 
