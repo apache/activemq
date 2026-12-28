@@ -99,6 +99,8 @@ public abstract class Message extends BaseCommand implements MarshallAware, Mess
     transient MessageDestination regionDestination;
     transient MemoryUsage memoryUsage;
     transient AtomicBoolean processAsExpired = new AtomicBoolean(false);
+    // Not copied, a copy is a new message that can expire on its own
+    private transient volatile boolean expiryNotified;
 
     private BrokerId[] brokerPath;
     private BrokerId[] cluster;
@@ -864,6 +866,27 @@ public abstract class Message extends BaseCommand implements MarshallAware, Mess
     @Override
     public boolean canProcessAsExpired() {
         return processAsExpired.compareAndSet(false, true);
+    }
+
+    /** Allow expiry to be processed again after a failed attempt */
+    public void resetProcessAsExpired() {
+        processAsExpired.set(false);
+    }
+
+    /**
+     * Only call after winning canProcessAsExpired().
+     *
+     * @return true if the broker has not been notified of the expiry yet
+     */
+    public boolean markExpiryNotified() {
+        final boolean first = !expiryNotified;
+        expiryNotified = true;
+        return first;
+    }
+
+    /** Allow the broker to be notified of the expiry again */
+    public void resetExpiryNotified() {
+        expiryNotified = false;
     }
 
     /**

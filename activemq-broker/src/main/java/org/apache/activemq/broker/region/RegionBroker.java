@@ -856,9 +856,25 @@ public class RegionBroker extends EmptyBroker {
             }
         } catch (Exception e) {
             LOG.warn("Caught an exception sending to DLQ: {}", node, e);
+            allowDeadLetterRetry(node);
         }
 
         return false;
+    }
+
+    // The message did not reach the DLQ, so do not treat another attempt as a duplicate
+    private void allowDeadLetterRetry(MessageReference node) {
+        final Message message = node.getMessage();
+        if (message != null) {
+            message.resetExpiryNotified();
+            final Destination destination = (Destination) node.getRegionDestination();
+            if (destination != null && destination.getDeadLetterStrategy() != null) {
+                // The audit is kept by the current destination, rollback looks at the original one first
+                final Message copy = message.copy();
+                copy.setOriginalDestination(null);
+                destination.getDeadLetterStrategy().rollback(copy);
+            }
+        }
     }
 
     @Override
