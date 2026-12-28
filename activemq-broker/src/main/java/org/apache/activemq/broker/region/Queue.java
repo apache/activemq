@@ -58,6 +58,7 @@ import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.BrokerStoppedException;
 import org.apache.activemq.broker.ConnectionContext;
 import org.apache.activemq.broker.ProducerBrokerExchange;
+import org.apache.activemq.broker.SuppressReplyException;
 import org.apache.activemq.broker.region.cursors.OrderedPendingList;
 import org.apache.activemq.broker.region.cursors.PendingList;
 import org.apache.activemq.broker.region.cursors.PendingMessageCursor;
@@ -358,7 +359,18 @@ public class Queue extends BaseDestination implements Task, UsageListener, Index
 
         public void processExpired() {
             for (Message message: toExpire) {
-                messageExpired(createConnectionContext(), createMessageReference(message));
+                final QueueMessageReference ref = createMessageReference(message);
+                messageExpired(createConnectionContext(), ref);
+                if (!ref.isDropped()) {
+                    // Not removed, keep it paged in so expiry can be retried
+                    ref.incrementReferenceCount();
+                    pagedInMessagesLock.writeLock().lock();
+                    try {
+                        pagedInMessages.addMessageLast(ref);
+                    } finally {
+                        pagedInMessagesLock.writeLock().unlock();
+                    }
+                }
                 // drop message will decrement so counter
                 // balance here
                 destinationStatistics.getMessages().increment();
@@ -1246,17 +1258,17 @@ public class Queue extends BaseDestination implements Task, UsageListener, Index
             lock.readLock().unlock();
         }
         for (MessageReference ref : toExpire) {
-            if (broker.isExpired(ref)) {
-                LOG.debug("expiring from {}: {}", name, ref);
-                messageExpired(connectionContext, ref);
-            } else {
+            if (((QueueMessageReference) ref).isDropped()) {
+                // Already removed, by a consumer ack for example
                 lock.writeLock().lock();
                 try {
                     list.remove(ref);
                 } finally {
                     lock.writeLock().unlock();
                 }
-                ref.decrementReferenceCount();
+            } else if (broker.isExpired(ref)) {
+                LOG.debug("expiring from {}: {}", name, ref);
+                messageExpired(connectionContext, ref);
             }
         }
     }
@@ -1998,7 +2010,7 @@ public class Queue extends BaseDestination implements Task, UsageListener, Index
         try {
             try {
                 removeMessage(context, subs, (QueueMessageReference) reference);
-            } catch (IOException e) {
+            } catch (IOException | RuntimeException e) {
                 // Allow a later expiry check to try again
                 message.resetProcessAsExpired();
                 throw e;
@@ -2011,7 +2023,8 @@ public class Queue extends BaseDestination implements Task, UsageListener, Index
             }
             // Count only after the removal succeeds
             destinationStatistics.getExpired().increment();
-        } catch (IOException e) {
+        } catch (IOException | SuppressReplyException e) {
+            // The IOExceptionHandler throws SuppressReplyException when it stops the broker or its connectors
             LOG.warn("Failed to remove expired message {} from the store, expiry may be retried", reference.getMessageId(), e);
         }
     }

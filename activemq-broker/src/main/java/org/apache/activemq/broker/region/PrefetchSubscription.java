@@ -305,6 +305,7 @@ public abstract class PrefetchSubscription extends AbstractSubscription {
                         }
                         iter.remove();
                         decrementPrefetchCounter(node);
+                        unlockIfOwner(node);
 
                         if (ack.getLastMessageId().equals(messageId)) {
                             contractPrefetchExtension(1);
@@ -400,6 +401,14 @@ public abstract class PrefetchSubscription extends AbstractSubscription {
     protected void processExpiredAck(final ConnectionContext context, final Destination dest,
                                      final MessageReference node) {
         dest.messageExpired(context, this, node);
+    }
+
+    // An expired message that could not be removed must not stay locked,
+    // the queue skips locked messages when it checks for expiry
+    private void unlockIfOwner(final MessageReference node) {
+        if (node instanceof QueueMessageReference && ((QueueMessageReference) node).getLockOwner() == this) {
+            ((QueueMessageReference) node).unlock();
+        }
     }
 
     private void registerRemoveSync(ConnectionContext context, final MessageReference node) {
@@ -664,6 +673,7 @@ public abstract class PrefetchSubscription extends AbstractSubscription {
                                     }
 
                                     if (!isBrowser()) {
+                                        unlockIfOwner(node);
                                         node.decrementReferenceCount();
                                         continue;
                                     }

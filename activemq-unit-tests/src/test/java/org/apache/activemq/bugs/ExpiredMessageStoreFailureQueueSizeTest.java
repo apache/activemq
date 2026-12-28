@@ -17,6 +17,7 @@
 package org.apache.activemq.bugs;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -24,6 +25,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import jakarta.jms.Connection;
 import jakarta.jms.DeliveryMode;
@@ -35,11 +37,14 @@ import org.apache.activemq.ActiveMQConnectionFactory;
 import org.apache.activemq.advisory.AdvisorySupport;
 import org.apache.activemq.broker.BrokerService;
 import org.apache.activemq.broker.ConnectionContext;
+import org.apache.activemq.broker.SuppressReplyException;
 import org.apache.activemq.broker.region.BaseDestination;
 import org.apache.activemq.broker.region.Queue;
+import org.apache.activemq.broker.region.cursors.PendingList;
 import org.apache.activemq.broker.region.policy.PolicyEntry;
 import org.apache.activemq.broker.region.policy.PolicyMap;
 import org.apache.activemq.broker.region.policy.SharedDeadLetterStrategy;
+import org.apache.activemq.broker.region.policy.VMPendingQueueMessageStoragePolicy;
 import org.apache.activemq.command.ActiveMQDestination;
 import org.apache.activemq.command.ActiveMQQueue;
 import org.apache.activemq.command.Message;
@@ -49,6 +54,7 @@ import org.apache.activemq.store.MessageStore;
 import org.apache.activemq.store.ProxyMessageStore;
 import org.apache.activemq.store.kahadb.KahaDBPersistenceAdapter;
 import org.apache.activemq.test.annotations.ParallelTest;
+import org.apache.activemq.util.DefaultIOExceptionHandler;
 import org.apache.activemq.util.IOHelper;
 import org.apache.activemq.util.Wait;
 import org.junit.After;
@@ -208,6 +214,131 @@ public class ExpiredMessageStoreFailureQueueSizeTest {
         assertEquals("expired count", 1, queue.getDestinationStatistics().getExpired().getCount());
     }
 
+    // The second failure happens after the consumer has locked the message
+    @Test(timeout = 60_000)
+    public void testRemoveFailsDuringDispatch() throws Exception {
+        var queue = getQueue(QUEUE);
+        var store = failingStore(queue);
+        var consumer = consumer(QUEUE);
+        expireWhilePaused(queue);
+
+        store.removesToFail.set(2);
+        queue.resumeDispatch();
+
+        assertFailures(store, 2);
+        assertQueueEmpty(queue);
+        assertNull("expired message must not be consumable", consumer.receive(500));
+    }
+
+    @Test(timeout = 60_000)
+    public void testRemoveFailsOnExpiredAck() throws Exception {
+        var queue = getQueue(QUEUE);
+        var store = failingStore(queue);
+        var consumer = consumer(QUEUE);
+
+        send(1000);
+        assertTrue("message should be dispatched",
+                Wait.waitFor(() -> queue.getDestinationStatistics().getInflight().getCount() == 1, 5000, 10));
+        Thread.sleep(1200);
+
+        store.removesToFail.set(1);
+        assertNull("client should drop the expired message", consumer.receive(500));
+
+        assertFailures(store, 1);
+        assertQueueEmpty(queue);
+        assertEquals("inflight", 0, queue.getDestinationStatistics().getInflight().getCount());
+    }
+
+    // The handler throws a RuntimeException when it stops the connectors and the broker stays up
+    @Test(timeout = 60_000)
+    public void testRemoveFailsWithSuppressReplyException() throws Exception {
+        broker.setIoExceptionHandler(new DefaultIOExceptionHandler() {
+            @Override
+            public void handle(IOException e) {
+                throw new SuppressReplyException("Stop/RestartTransportsInitiated", e);
+            }
+        });
+        var queue = getQueue(QUEUE);
+        var store = failingStore(queue);
+        expireWhilePaused(queue);
+
+        store.removesToFail.set(1);
+        queue.resumeDispatch();
+
+        assertFailures(store, 1);
+        assertQueueEmpty(queue);
+    }
+
+    // Another expiry check sees the message while the first one is still removing it
+    @Test(timeout = 60_000)
+    public void testRemoveFailsDuringConcurrentBrowse() throws Exception {
+        var queue = getQueue(QUEUE);
+        var store = failingStore(queue);
+        store.beforeFailure = () -> {
+            var browse = new Thread(queue::browse);
+            browse.start();
+            try {
+                browse.join(5000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+
+        send(1500);
+        assertEquals("message should be paged in", 1, queue.browse().length);
+        store.removesToFail.set(1);
+
+        assertFailures(store, 1);
+        assertQueueEmpty(queue);
+    }
+
+    // An ack drops the message before it takes it out of the paged in list, put it back to get that state
+    @Test(timeout = 60_000)
+    public void testConsumedMessageIsNotExpired() throws Exception {
+        var queue = getQueue(QUEUE);
+        var session = connection.createSession(false, Session.CLIENT_ACKNOWLEDGE);
+        var consumer = session.createConsumer(QUEUE);
+        send(1000);
+        var message = consumer.receive(5000);
+        assertNotNull("message should be received", message);
+        var ref = queue.getMessage(message.getJMSMessageID());
+        Thread.sleep(1200);
+
+        message.acknowledge();
+        PendingList pagedIn = getField(Queue.class, "pagedInMessages", queue);
+        ReentrantReadWriteLock lock = getField(Queue.class, "pagedInMessagesLock", queue);
+        assertTrue("message should be acked", Wait.waitFor(() -> isEmpty(pagedIn, lock), 5000, 10));
+        assertTrue("message should be dropped", ref.isDropped());
+        lock.writeLock().lock();
+        try {
+            pagedIn.addMessageLast(ref);
+        } finally {
+            lock.writeLock().unlock();
+        }
+        queue.browse();
+
+        assertQueueEmpty(queue);
+        assertEquals("expired count", 0, queue.getDestinationStatistics().getExpired().getCount());
+        assertEquals("DLQ copies", 0, drain(consumer(DLQ)));
+        assertTrue("dropped message should be cleaned up", isEmpty(pagedIn, lock));
+    }
+
+    private static boolean isEmpty(PendingList list, ReentrantReadWriteLock lock) {
+        lock.readLock().lock();
+        try {
+            return list.isEmpty();
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> T getField(Class<?> type, String name, Object target) throws Exception {
+        var field = type.getDeclaredField(name);
+        field.setAccessible(true);
+        return (T) field.get(target);
+    }
+
     @Test(timeout = 60_000)
     public void testSentToDlqOnce() throws Exception {
         // the audit would hide a second send
@@ -228,6 +359,23 @@ public class ExpiredMessageStoreFailureQueueSizeTest {
         assertEquals("DLQ copies", 1, drain(consumer(DLQ)));
     }
 
+    // Both writes fail, as they do on a full disk
+    @Test(timeout = 60_000)
+    public void testSentToDlqOnRetryAfterDlqFailure() throws Exception {
+        var queue = getQueue(QUEUE);
+        var store = failingStore(queue);
+        var dlqStore = failingStore(getQueue(DLQ));
+
+        send(1000);
+        dlqStore.addsToFail.set(1);
+        store.removesToFail.set(1);
+
+        assertFailures(dlqStore, 1);
+        assertFailures(store, 1);
+        assertQueueEmpty(queue);
+        assertEquals("DLQ copies", 1, drain(consumer(DLQ)));
+    }
+
     @Test(timeout = 60_000)
     public void testConsumedAdvisoryOnce() throws Exception {
         var queue = getQueue(QUEUE);
@@ -240,6 +388,33 @@ public class ExpiredMessageStoreFailureQueueSizeTest {
         assertFailures(store, 1);
         assertQueueEmpty(queue);
         assertEquals("consumed advisories", 1, drain(consumed));
+    }
+
+    // The VM cursor loads the queue at startup and expires messages while it does
+    @Test(timeout = 60_000)
+    public void testRemoveFailsDuringRecovery() throws Exception {
+        policy.setPendingQueuePolicy(new VMPendingQueueMessageStoragePolicy());
+        expireWhilePaused(getQueue(QUEUE));
+        stopBroker();
+
+        var stores = new FailingStore[1];
+        startBroker(new KahaDBPersistenceAdapter() {
+            @Override
+            public MessageStore createQueueMessageStore(ActiveMQQueue destination) throws IOException {
+                var store = super.createQueueMessageStore(destination);
+                if (destination.equals(QUEUE)) {
+                    stores[0] = new FailingStore(store, broker);
+                    stores[0].removesToFail.set(1);
+                    return stores[0];
+                }
+                return store;
+            }
+        }, false);
+
+        var queue = getQueue(QUEUE);
+        assertFailures(stores[0], 1);
+        assertQueueEmpty(queue);
+        assertEquals("expired count", 1, queue.getDestinationStatistics().getExpired().getCount());
     }
 
     private Queue getQueue(ActiveMQQueue destination) throws Exception {

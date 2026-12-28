@@ -884,6 +884,11 @@ public abstract class Message extends BaseCommand implements MarshallAware, Mess
         return first;
     }
 
+    /** Allow the broker to be notified of the expiry again */
+    public void resetExpiryNotified() {
+        expiryNotified = false;
+    }
+
     /**
      * Initialize the transient fields at deserialization to get a normal state.
      *
