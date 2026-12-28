@@ -1006,10 +1006,10 @@ public class Queue extends BaseDestination implements Task, UsageListener, Index
     @Override
     public void acknowledge(ConnectionContext context, Subscription sub, MessageAck ack, MessageReference node)
             throws IOException {
-        messageConsumed(context, node);
         if (store != null && node.isPersistent()) {
             store.removeAsyncMessage(context, convertToNonRangedAck(ack, node));
         }
+        messageConsumed(context, node);
     }
 
     Message loadMessage(MessageId messageId) throws IOException {
@@ -1990,28 +1990,29 @@ public class Queue extends BaseDestination implements Task, UsageListener, Index
     @Override
     public void messageExpired(ConnectionContext context, Subscription subs, MessageReference reference) {
         LOG.debug("message expired: {}", reference);
+        final Message message = reference.getMessage();
+        // Goes to the DLQ, so do it before the removal. A retry skips it.
+        if (message.markExpiryNotified()) {
+            broker.messageExpired(context, reference, subs);
+        }
         try {
-            removeMessage(context, subs, (QueueMessageReference) reference);
+            try {
+                removeMessage(context, subs, (QueueMessageReference) reference);
+            } catch (IOException e) {
+                // Allow a later expiry check to try again
+                message.resetProcessAsExpired();
+                throw e;
+            }
             messagesLock.writeLock().lock();
             try {
                 messages.rollback(reference.getMessageId());
             } finally {
                 messagesLock.writeLock().unlock();
             }
-            // Advertise and count the expiry only after the store removal and the
-            // messages decrement (dropMessage) have succeeded. A failed attempt
-            // signals and counts nothing, so a retried expiry is advertised and
-            // counted exactly once no matter how many attempts it took.
-            broker.messageExpired(context, reference, subs);
+            // Count only after the removal succeeds
             destinationStatistics.getExpired().increment();
         } catch (IOException e) {
-            // The expiry CAS (canProcessAsExpired) was consumed by the caller and
-            // dropMessage has not run: without a reset the failed expiry would
-            // never be retried and the messages counter would stay inflated while
-            // the row remains orphaned in the store. Reset so a later expiry
-            // check can process this message again.
-            reference.getMessage().resetProcessAsExpired();
-            LOG.warn("Failed to remove expired message {} from the store, expiry processing will be retried", reference.getMessageId(), e);
+            LOG.warn("Failed to remove expired message {} from the store, expiry may be retried", reference.getMessageId(), e);
         }
     }
 
@@ -2158,6 +2159,11 @@ public class Queue extends BaseDestination implements Task, UsageListener, Index
                         if (processExpired && ref.isExpired()) {
                             if (broker.isExpired(ref)) {
                                 messageExpired(createConnectionContext(), ref);
+                                if (!ref.isDropped()) {
+                                    // Not removed, keep it paged in so expiry can be retried
+                                    result.add(ref);
+                                    count++;
+                                }
                             } else {
                                 ref.decrementReferenceCount();
                             }

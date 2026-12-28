@@ -23,11 +23,12 @@ import static org.junit.Assert.assertTrue;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import jakarta.jms.Connection;
 import jakarta.jms.DeliveryMode;
+import jakarta.jms.JMSException;
+import jakarta.jms.MessageConsumer;
 import jakarta.jms.Session;
 
 import org.apache.activemq.ActiveMQConnectionFactory;
@@ -38,112 +39,55 @@ import org.apache.activemq.broker.region.BaseDestination;
 import org.apache.activemq.broker.region.Queue;
 import org.apache.activemq.broker.region.policy.PolicyEntry;
 import org.apache.activemq.broker.region.policy.PolicyMap;
+import org.apache.activemq.broker.region.policy.SharedDeadLetterStrategy;
+import org.apache.activemq.command.ActiveMQDestination;
 import org.apache.activemq.command.ActiveMQQueue;
+import org.apache.activemq.command.Message;
 import org.apache.activemq.command.MessageAck;
+import org.apache.activemq.store.ListenableFuture;
 import org.apache.activemq.store.MessageStore;
 import org.apache.activemq.store.ProxyMessageStore;
 import org.apache.activemq.store.kahadb.KahaDBPersistenceAdapter;
 import org.apache.activemq.test.annotations.ParallelTest;
-import org.apache.activemq.util.DefaultIOExceptionHandler;
 import org.apache.activemq.util.IOHelper;
 import org.apache.activemq.util.Wait;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.experimental.categories.Category;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
- * Reproduces queue size defect D2: the expiry decrement lost to a
- * swallowed store exception (docs/bugs/queuesize-deep-dive.md).
- *
- * Message expiry is gated by a one-shot CAS (Message.canProcessAsExpired,
- * consumed via RegionBroker.isExpired). The CAS winner is responsible for
- * completing removal and the statistics decrement. Queue.messageExpired
- * swallows IOException from removeMessage ("Failed to remove expired
- * Message from the store") AFTER the CAS is consumed and AFTER the expired
- * counter incremented, but BEFORE dropMessage (the only decrement of the
- * queue messages counter) has run.
- *
- * With the CAS consumed, every later encounter of the message takes a
- * CAS-loser branch that discards the reference from in-memory lists WITHOUT
- * decrementing, and the expiry is never retried: the messages counter stays
- * +1 permanently while nothing is browsable, dispatchable, or inflight,
- * the production queue size fingerprint.
- *
- * The tests wrap the queue's MessageStore with a proxy whose remove throws
- * IOException once during the periodic expiry sweep, then assert the counter
- * recovers to 0 once the store is healthy again (a later sweep must be able to
- * retry the expiry):
- *
- * - testExpiryRetriedAfterStoreFailure injects a plain IOException above the
- *   store (the broker IOExceptionHandler is not consulted on this path).
- * - testNoSpaceExpiryRetriesWithoutStoppingBroker mimics the real store
- *   contract: it consults the broker IOExceptionHandler with a no-space
- *   IOException (which DefaultIOExceptionHandler ignores by default) before
- *   throwing, and additionally asserts the broker is not stopped and the
- *   expiry resumes once space is available.
+ * Expiry must be retried when removing the expired message from the store
+ * fails, so that the queue size returns to zero.
  */
 @Category(ParallelTest.class)
 public class ExpiredMessageStoreFailureQueueSizeTest {
 
-    private static final Logger LOG = LoggerFactory.getLogger(ExpiredMessageStoreFailureQueueSizeTest.class);
-    private static final String QUEUE_NAME = "TEST.EXPIRY.STORE.FAIL";
+    private static final ActiveMQQueue QUEUE = new ActiveMQQueue("TEST.EXPIRY.STORE.FAIL");
+    private static final ActiveMQQueue DLQ = new ActiveMQQueue(SharedDeadLetterStrategy.DEFAULT_DEAD_LETTER_QUEUE_NAME);
 
     private BrokerService broker;
     private Connection connection;
+    private PolicyEntry policy;
     private File dataDir;
 
-    /** MessageStore proxy that fails message removal once while armed. */
-    static class FailingRemoveMessageStore extends ProxyMessageStore {
-        final AtomicBoolean armed = new AtomicBoolean(false);
-        final AtomicInteger throwCount = new AtomicInteger(0);
+    /** Fails the next adds or removes, after giving the IOExceptionHandler a look like KahaDB and JDBC do */
+    private static class FailingStore extends ProxyMessageStore {
+        final AtomicInteger removesToFail = new AtomicInteger();
+        final AtomicInteger addsToFail = new AtomicInteger();
+        final AtomicInteger failures = new AtomicInteger();
+        final BrokerService broker;
+        volatile Runnable beforeFailure = () -> {};
 
-        FailingRemoveMessageStore(MessageStore delegate) {
-            super(delegate);
-        }
-
-        private void maybeThrow() throws IOException {
-            if (armed.compareAndSet(true, false)) {
-                throwCount.incrementAndGet();
-                throw new IOException("injected: store failure removing expired message");
-            }
-        }
-
-        @Override
-        public void removeMessage(ConnectionContext context, MessageAck ack) throws IOException {
-            maybeThrow();
-            super.removeMessage(context, ack);
-        }
-
-        @Override
-        public void removeAsyncMessage(ConnectionContext context, MessageAck ack) throws IOException {
-            maybeThrow();
-            super.removeAsyncMessage(context, ack);
-        }
-    }
-
-    /**
-     * MessageStore proxy that, while armed, fails removal once with a no-space
-     * IOException the way MessageDatabase.store() does: consult the broker
-     * IOExceptionHandler first, then throw. With the default handler a no-space
-     * error is ignored (the broker keeps running) and the exception reaches
-     * Queue.messageExpired, which retries on the next sweep.
-     */
-    static class NoSpaceRemoveMessageStore extends ProxyMessageStore {
-        final AtomicBoolean armed = new AtomicBoolean(false);
-        final AtomicInteger throwCount = new AtomicInteger(0);
-        private final BrokerService broker;
-
-        NoSpaceRemoveMessageStore(MessageStore delegate, BrokerService broker) {
+        FailingStore(MessageStore delegate, BrokerService broker) {
             super(delegate);
             this.broker = broker;
         }
 
-        private void maybeThrow() throws IOException {
-            if (armed.compareAndSet(true, false)) {
-                throwCount.incrementAndGet();
+        private void maybeFail(AtomicInteger toFail) throws IOException {
+            if (toFail.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                failures.incrementAndGet();
+                beforeFailure.run();
                 var noSpace = new IOException("No space left on device");
                 broker.handleIOException(noSpace);
                 throw noSpace;
@@ -152,14 +96,32 @@ public class ExpiredMessageStoreFailureQueueSizeTest {
 
         @Override
         public void removeMessage(ConnectionContext context, MessageAck ack) throws IOException {
-            maybeThrow();
+            maybeFail(removesToFail);
             super.removeMessage(context, ack);
         }
 
         @Override
         public void removeAsyncMessage(ConnectionContext context, MessageAck ack) throws IOException {
-            maybeThrow();
+            maybeFail(removesToFail);
             super.removeAsyncMessage(context, ack);
+        }
+
+        @Override
+        public void addMessage(ConnectionContext context, Message message) throws IOException {
+            maybeFail(addsToFail);
+            super.addMessage(context, message);
+        }
+
+        @Override
+        public ListenableFuture<Object> asyncAddQueueMessage(ConnectionContext context, Message message) throws IOException {
+            maybeFail(addsToFail);
+            return super.asyncAddQueueMessage(context, message);
+        }
+
+        @Override
+        public ListenableFuture<Object> asyncAddQueueMessage(ConnectionContext context, Message message, boolean canOptimize) throws IOException {
+            maybeFail(addsToFail);
+            return super.asyncAddQueueMessage(context, message, canOptimize);
         }
     }
 
@@ -170,223 +132,165 @@ public class ExpiredMessageStoreFailureQueueSizeTest {
         dataDir = Files.createTempDirectory(baseDir.toPath(), "ExpiryStoreFail-").toFile();
         dataDir.deleteOnExit();
 
+        policy = new PolicyEntry();
+        policy.setQueue(">");
+        policy.setUseCache(false);
+        policy.setExpireMessagesPeriod(500);
+        policy.setAdvisoryForConsumed(true);
+
+        startBroker(new KahaDBPersistenceAdapter(), true);
+    }
+
+    private void startBroker(KahaDBPersistenceAdapter adapter, boolean deleteAllMessages) throws Exception {
         broker = new BrokerService();
         broker.setDataDirectoryFile(dataDir);
         broker.setUseJmx(false);
-        broker.setDeleteAllMessagesOnStartup(true);
-        broker.getSystemUsage().getMemoryUsage().setLimit(64 * 1024 * 1024);
-
-        var pa = new KahaDBPersistenceAdapter();
-        pa.setDirectory(new File(dataDir, "kahadb"));
-        broker.setPersistenceAdapter(pa);
-
-        // Production profile plus a fast periodic expiry sweep
+        broker.setDeleteAllMessagesOnStartup(deleteAllMessages);
+        adapter.setDirectory(new File(dataDir, "kahadb"));
+        broker.setPersistenceAdapter(adapter);
         var policyMap = new PolicyMap();
-        var entry = new PolicyEntry();
-        entry.setQueue(">");
-        entry.setUseCache(false);
-        entry.setMaxPageSize(60);
-        entry.setExpireMessagesPeriod(500);
-        policyMap.setDefaultEntry(entry);
+        policyMap.setDefaultEntry(policy);
         broker.setDestinationPolicy(policyMap);
-
         broker.addConnector("tcp://localhost:0");
         broker.start();
         broker.waitUntilStarted();
 
-        var factory = new ActiveMQConnectionFactory(
-                broker.getTransportConnectors().get(0).getConnectUri());
-        connection = factory.createConnection();
+        connection = new ActiveMQConnectionFactory(
+                broker.getTransportConnectors().get(0).getConnectUri()).createConnection();
         connection.start();
     }
 
-    @After
-    public void tearDown() throws Exception {
+    private void stopBroker() throws Exception {
         if (connection != null) {
             connection.close();
         }
         if (broker != null) {
-            broker.deleteAllMessages();
             broker.stop();
             broker.waitUntilStopped();
         }
     }
 
+    @After
+    public void tearDown() throws Exception {
+        stopBroker();
+        IOHelper.deleteFile(dataDir);
+    }
+
     @Test(timeout = 60_000)
     public void testExpiryRetriedAfterStoreFailure() throws Exception {
-        var dest = new ActiveMQQueue(QUEUE_NAME);
-        var queue = (Queue) broker.getDestination(dest);
-        var stats = queue.getDestinationStatistics();
+        var queue = getQueue(QUEUE);
+        var store = failingStore(queue);
+        var expired = consumer(AdvisorySupport.getExpiredMessageTopic(QUEUE));
 
-        // Wrap the queue's store so the expiry removal fails exactly once
-        var failingStore = swapStore(queue);
+        send(1000);
+        store.removesToFail.set(1);
 
-        // Watch the expiry advisory so we can prove it fires exactly once, not
-        // once per attempt.
-        try (var advisorySession = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
-             var advisoryConsumer = advisorySession.createConsumer(AdvisorySupport.getExpiredMessageTopic(dest))) {
+        assertFailures(store, 1);
+        assertQueueEmpty(queue);
+        assertTrue("broker should still be running", broker.isStarted());
+        assertEquals("expired count", 1, queue.getDestinationStatistics().getExpired().getCount());
+        assertEquals("expired advisories", 1, drain(expired));
+        assertNull("expired message must not be consumable", consumer(QUEUE).receive(500));
+    }
 
-            // One persistent message with a short TTL and no consumer, so the
-            // periodic sweep owns the expiry.
-            try (var session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
-                 var producer = session.createProducer(dest)) {
-                producer.setDeliveryMode(DeliveryMode.PERSISTENT);
-                producer.setTimeToLive(1000);
-                producer.send(session.createTextMessage("will-expire"));
-            }
+    // The message leaves the cursor before it is expired, with nothing else to page in
+    @Test(timeout = 60_000)
+    public void testOnlyMessageExpiredWhenFirstPagedIn() throws Exception {
+        var queue = getQueue(QUEUE);
+        var store = failingStore(queue);
+        expireWhilePaused(queue);
 
-            assertTrue("message should be counted",
-                    Wait.waitFor(() -> stats.getMessages().getCount() == 1, 5000, 10));
+        store.removesToFail.set(1);
+        queue.resumeDispatch();
 
-            failingStore.armed.set(true);
-
-            // The first sweep hits the injected store failure; messageExpired
-            // resets processAsExpired so a later sweep can retry.
-            assertTrue("injected store failure should fire during the expiry sweep",
-                    Wait.waitFor(() -> failingStore.throwCount.get() >= 1, 10_000, 50));
-
-            // Store is healthy again from here on. The retry removes the row and
-            // decrements the messages counter.
-            var settled = Wait.waitFor(() -> stats.getMessages().getCount() == 0, 10_000, 100);
-
-            var storeCount = queue.getMessageStore().getMessageCount();
-            LOG.info("Final stats: messages={}, enqueues={}, dequeues={}, expired={}, inflight={}, storeCount={}",
-                    stats.getMessages().getCount(), stats.getEnqueues().getCount(),
-                    stats.getDequeues().getCount(), stats.getExpired().getCount(),
-                    stats.getInflight().getCount(), storeCount);
-
-            // Nothing must be browsable/consumable either way (the message is expired)
-            try (var verifySession = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
-                 var verifyConsumer = verifySession.createConsumer(dest)) {
-                assertNull("expired message must not be consumable", verifyConsumer.receive(1000));
-            }
-
-            assertTrue("INCORRECT QUEUE SIZE (D2): expiry store removal failed once and was never " +
-                    "retried; the expiry CAS was already consumed, so the messages counter is " +
-                    "stuck at " + stats.getMessages().getCount() + " (store row count " + storeCount +
-                    ") with nothing consumable, browsable or inflight. Queue.messageExpired must " +
-                    "reset the message's processAsExpired state when the store removal fails so a " +
-                    "later sweep can retry", settled);
-
-            assertTrue("store should be empty after the retried expiry",
-                    Wait.waitFor(() -> {
-                        try {
-                            return queue.getMessageStore().getMessageCount() == 0;
-                        } catch (Exception e) {
-                            return false;
-                        }
-                    }, 5000, 100));
-
-            // messageExpired advertises and counts the expiry only after the store
-            // removal and messages decrement succeed, so the failed attempt
-            // contributes nothing: the expiry is counted once and advertised once
-            // despite the retry.
-            assertEquals("expiry must be counted once despite the failed attempt and retry",
-                    1, stats.getExpired().getCount());
-
-            var advisoryCount = 0;
-            while (advisoryConsumer.receive(500) != null) {
-                advisoryCount++;
-            }
-            assertEquals("expiry advisory must fire once despite the failed attempt and retry",
-                    1, advisoryCount);
-        }
+        assertFailures(store, 1);
+        assertQueueEmpty(queue);
+        assertEquals("expired count", 1, queue.getDestinationStatistics().getExpired().getCount());
     }
 
     @Test(timeout = 60_000)
-    public void testNoSpaceExpiryRetriesWithoutStoppingBroker() throws Exception {
-        // The default handler ignores no-space errors rather than stopping the
-        // broker; set one explicitly so the test does not depend on defaults.
-        broker.setIoExceptionHandler(new DefaultIOExceptionHandler());
+    public void testSentToDlqOnce() throws Exception {
+        // the audit would hide a second send
+        var strategy = new SharedDeadLetterStrategy();
+        strategy.setEnableAudit(false);
+        policy.setDeadLetterStrategy(strategy);
 
-        var dest = new ActiveMQQueue(QUEUE_NAME);
-        var queue = (Queue) broker.getDestination(dest);
-        var stats = queue.getDestinationStatistics();
+        var queue = getQueue(QUEUE);
+        var store = failingStore(queue);
+        var expired = consumer(AdvisorySupport.getExpiredMessageTopic(QUEUE));
 
-        var failingStore = swapNoSpaceStore(queue);
+        send(1000);
+        store.removesToFail.set(1);
 
-        try (var advisorySession = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
-             var advisoryConsumer = advisorySession.createConsumer(AdvisorySupport.getExpiredMessageTopic(dest))) {
+        assertFailures(store, 1);
+        assertQueueEmpty(queue);
+        assertEquals("expired advisories", 1, drain(expired));
+        assertEquals("DLQ copies", 1, drain(consumer(DLQ)));
+    }
 
-            try (var session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
-                 var producer = session.createProducer(dest)) {
-                producer.setDeliveryMode(DeliveryMode.PERSISTENT);
-                producer.setTimeToLive(1000);
-                producer.send(session.createTextMessage("will-expire"));
-            }
+    @Test(timeout = 60_000)
+    public void testConsumedAdvisoryOnce() throws Exception {
+        var queue = getQueue(QUEUE);
+        var store = failingStore(queue);
+        var consumed = consumer(AdvisorySupport.getMessageConsumedAdvisoryTopic((ActiveMQDestination) QUEUE));
 
-            assertTrue("message should be counted",
-                    Wait.waitFor(() -> stats.getMessages().getCount() == 1, 5000, 10));
+        send(1000);
+        store.removesToFail.set(1);
 
-            failingStore.armed.set(true);
+        assertFailures(store, 1);
+        assertQueueEmpty(queue);
+        assertEquals("consumed advisories", 1, drain(consumed));
+    }
 
-            // First sweep: the no-space removal is consulted with the handler
-            // (which ignores it) and then throws; messageExpired resets so a
-            // later sweep retries.
-            assertTrue("injected no-space failure should fire during the expiry sweep",
-                    Wait.waitFor(() -> failingStore.throwCount.get() >= 1, 10_000, 50));
+    private Queue getQueue(ActiveMQQueue destination) throws Exception {
+        return (Queue) broker.getDestination(destination);
+    }
 
-            // A no-space error must not stop or slave the broker.
-            assertTrue("broker must stay started after a no-space expiry failure",
-                    broker.isStarted());
-
-            // Space is available again (the one-shot failure is consumed), so a
-            // later sweep removes the row and decrements the counter.
-            var settled = Wait.waitFor(() -> stats.getMessages().getCount() == 0, 10_000, 100);
-
-            var storeCount = queue.getMessageStore().getMessageCount();
-            LOG.info("No-space final stats: messages={}, enqueues={}, dequeues={}, expired={}, inflight={}, storeCount={}",
-                    stats.getMessages().getCount(), stats.getEnqueues().getCount(),
-                    stats.getDequeues().getCount(), stats.getExpired().getCount(),
-                    stats.getInflight().getCount(), storeCount);
-
-            try (var verifySession = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
-                 var verifyConsumer = verifySession.createConsumer(dest)) {
-                assertNull("expired message must not be consumable", verifyConsumer.receive(1000));
-            }
-
-            assertTrue("INCORRECT QUEUE SIZE (D2): no-space expiry failure was not retried; messages " +
-                    "counter stuck at " + stats.getMessages().getCount() + " (store row count " +
-                    storeCount + ") after space became available", settled);
-
-            assertTrue("broker must still be started after the expiry resumes",
-                    broker.isStarted());
-
-            assertTrue("store should be empty after the retried expiry",
-                    Wait.waitFor(() -> {
-                        try {
-                            return queue.getMessageStore().getMessageCount() == 0;
-                        } catch (Exception e) {
-                            return false;
-                        }
-                    }, 5000, 100));
-
-            assertEquals("expiry must be counted once despite the failed attempt and retry",
-                    1, stats.getExpired().getCount());
-
-            var advisoryCount = 0;
-            while (advisoryConsumer.receive(500) != null) {
-                advisoryCount++;
-            }
-            assertEquals("expiry advisory must fire once despite the failed attempt and retry",
-                    1, advisoryCount);
+    private void send(long timeToLive) throws JMSException {
+        try (var session = connection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+             var producer = session.createProducer(QUEUE)) {
+            producer.setDeliveryMode(DeliveryMode.PERSISTENT);
+            producer.setTimeToLive(timeToLive);
+            producer.send(session.createTextMessage("will-expire"));
         }
     }
 
-    private FailingRemoveMessageStore swapStore(Queue queue) throws Exception {
-        var storeField = BaseDestination.class.getDeclaredField("store");
-        storeField.setAccessible(true);
-        var original = (MessageStore) storeField.get(queue);
-        var failing = new FailingRemoveMessageStore(original);
-        storeField.set(queue, failing);
-        return failing;
+    // A paused queue skips the expiry check, so the message stays in the store
+    private void expireWhilePaused(Queue queue) throws Exception {
+        queue.pauseDispatch();
+        send(100);
+        Thread.sleep(300);
+        assertEquals("message should be counted", 1, queue.getDestinationStatistics().getMessages().getCount());
     }
 
-    private NoSpaceRemoveMessageStore swapNoSpaceStore(Queue queue) throws Exception {
+    private MessageConsumer consumer(ActiveMQDestination destination) throws JMSException {
+        return connection.createSession(false, Session.AUTO_ACKNOWLEDGE).createConsumer(destination);
+    }
+
+    private int drain(MessageConsumer consumer) throws JMSException {
+        var count = 0;
+        while (consumer.receive(1000) != null) {
+            count++;
+        }
+        return count;
+    }
+
+    private void assertFailures(FailingStore store, int expected) throws Exception {
+        assertTrue("store should have failed " + expected + " times",
+                Wait.waitFor(() -> store.failures.get() == expected, 10_000, 50));
+    }
+
+    private void assertQueueEmpty(Queue queue) throws Exception {
+        Wait.waitFor(() -> queue.getDestinationStatistics().getMessages().getCount() == 0, 5000, 50);
+        assertEquals("queue size", 0, queue.getDestinationStatistics().getMessages().getCount());
+        assertEquals("messages in store", 0, queue.getMessageStore().getMessageCount());
+        assertEquals("queue memory usage", 0, queue.getMemoryUsage().getUsage());
+    }
+
+    private FailingStore failingStore(Queue queue) throws Exception {
         var storeField = BaseDestination.class.getDeclaredField("store");
         storeField.setAccessible(true);
-        var original = (MessageStore) storeField.get(queue);
-        var failing = new NoSpaceRemoveMessageStore(original, broker);
+        var failing = new FailingStore((MessageStore) storeField.get(queue), broker);
         storeField.set(queue, failing);
         return failing;
     }
