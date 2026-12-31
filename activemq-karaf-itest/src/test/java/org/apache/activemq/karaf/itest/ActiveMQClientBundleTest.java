@@ -16,7 +16,11 @@
  */
 package org.apache.activemq.karaf.itest;
 
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+
 import org.apache.activemq.ActiveMQConnectionFactory;
+import org.apache.activemq.ActiveMQConnectionMetaData;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.ops4j.pax.exam.Configuration;
@@ -40,5 +44,14 @@ public class ActiveMQClientBundleTest extends AbstractFeatureTest {
         factory.getBrokerURL();
 
         // todo: validate connection to remote broker
+    }
+
+    /**
+     * The version comes from the Implementation-Version of the activemq-osgi bundle
+     */
+    @Test(timeout = 2 * 60 * 1000)
+    public void testProviderVersion() throws Exception {
+        assertNotNull("activemq-osgi has no Implementation-Version", ActiveMQConnectionMetaData.PROVIDER_VERSION);
+        assertEquals(6, ActiveMQConnectionMetaData.PROVIDER_MAJOR_VERSION);
     }
 }
