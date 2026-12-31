@@ -944,7 +944,7 @@ public class JMSMappingOutboundTransformerTest {
         }
 
         if (jmsDestination != null) {
-            assertEquals("Unexpected 'to' address", jmsDestination.getQualifiedName(), amqp.getAddress());
+            assertEquals("Unexpected 'to' address", jmsDestination.getPhysicalName(), amqp.getAddress());
         }
     }
 
@@ -997,8 +997,26 @@ public class JMSMappingOutboundTransformerTest {
         }
 
         if (jmsReplyTo != null) {
-            assertEquals("Unexpected 'reply-to' address", jmsReplyTo.getQualifiedName(), amqp.getReplyTo());
+            assertEquals("Unexpected 'reply-to' address", jmsReplyTo.getPhysicalName(), amqp.getReplyTo());
         }
+    }
+
+    @Test
+    public void testConvertMessagePreservesDestinationOptions() throws Exception {
+        ActiveMQTextMessage mockTextMessage = createMockTextMessage();
+        Mockito.when(mockTextMessage.getText()).thenReturn("myTextMessageContent");
+        Mockito.when(mockTextMessage.getDestination()).thenReturn(new ActiveMQQueue("orders?foo=bar"));
+        Mockito.when(mockTextMessage.getReplyTo()).thenReturn(new ActiveMQTopic("replies?foo=baz"));
+
+        JMSMappingOutboundTransformer transformer = new JMSMappingOutboundTransformer();
+
+        EncodedMessage encoded = transformer.transform(mockTextMessage);
+        assertNotNull(encoded);
+
+        Message amqp = encoded.decode();
+
+        assertEquals("orders?foo=bar", amqp.getAddress());
+        assertEquals("replies?foo=baz", amqp.getReplyTo());
     }
 
     //----- Utility Methods used for this Test -------------------------------//
@@ -1040,6 +1058,7 @@ public class JMSMappingOutboundTransformerTest {
                 throw new IllegalArgumentException("Invliad Destination Type given/");
         }
 
+        Mockito.when(mockDestination.getPhysicalName()).thenReturn(TEST_ADDRESS);
         return mockDestination;
     }
 

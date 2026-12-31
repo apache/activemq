@@ -48,6 +48,7 @@ import static org.apache.activemq.transport.amqp.message.AmqpMessageSupport.getB
 import static org.apache.activemq.transport.amqp.message.AmqpMessageSupport.getMapFromMessageBody;
 
 import java.io.IOException;
+import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Date;
@@ -76,6 +77,7 @@ import org.apache.activemq.command.RemoveInfo;
 import org.apache.activemq.transport.amqp.AmqpProtocolException;
 import org.apache.activemq.util.JMSExceptionSupport;
 import org.apache.activemq.util.TypeConversionSupport;
+import org.apache.activemq.util.URISupport;
 import org.apache.qpid.proton.amqp.Binary;
 import org.apache.qpid.proton.amqp.Symbol;
 import org.apache.qpid.proton.amqp.UnsignedByte;
@@ -167,7 +169,7 @@ public class JMSMappingOutboundTransformer implements OutboundTransformer {
             if (properties == null) {
                 properties = new Properties();
             }
-            properties.setTo(destination.getQualifiedName());
+            properties.setTo(destinationAddress(destination));
             if (maMap == null) {
                 maMap = new HashMap<>();
             }
@@ -178,7 +180,7 @@ public class JMSMappingOutboundTransformer implements OutboundTransformer {
             if (properties == null) {
                 properties = new Properties();
             }
-            properties.setReplyTo(replyTo.getQualifiedName());
+            properties.setReplyTo(destinationAddress(replyTo));
             if (maMap == null) {
                 maMap = new HashMap<>();
             }
@@ -505,6 +507,15 @@ public class JMSMappingOutboundTransformer implements OutboundTransformer {
         }
 
         return body;
+    }
+
+    private static String destinationAddress(ActiveMQDestination destination) throws URISyntaxException {
+        String address = destination.getPhysicalName();
+        Map<String, String> options = destination.getOptions();
+        if (options != null && !options.isEmpty()) {
+            address += "?" + URISupport.createQueryString(options);
+        }
+        return address;
     }
 
     private static byte destinationType(ActiveMQDestination destination) {
