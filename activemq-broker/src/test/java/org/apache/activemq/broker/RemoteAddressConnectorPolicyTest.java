@@ -61,6 +61,81 @@ public class RemoteAddressConnectorPolicyTest {
         assertEquals("10.0.5.0/24", policy.getDenyList());
     }
 
+    /** A configured allow list whose entries are all malformed must not degrade to "allow everything". */
+    @Test
+    public void testAllInvalidAllowListFailsClosed() {
+        var policy = new RemoteAddressConnectorPolicy();
+        assertThrows(IllegalArgumentException.class, () -> policy.setAllowList("10.0.0.0/33,192.168.1.0/99"));
+        assertThrows(IllegalArgumentException.class, () -> policy.setAllowList("10.0.0.0/8x"));
+        assertThrows(IllegalArgumentException.class, () -> policy.setAllowList(","));
+    }
+
+    /** A configured deny list whose entries are all malformed must not be silently dropped. */
+    @Test
+    public void testAllInvalidDenyListFailsClosed() {
+        var policy = new RemoteAddressConnectorPolicy();
+        policy.setAllowList("10.0.0.0/8");
+        assertThrows(IllegalArgumentException.class, () -> policy.setDenyList("10.1.0.0/99"));
+        assertFalse("valid allow list still restricts", policy.allowed("203.0.113.9"));
+    }
+
+    /** Dropping a malformed deny entry would admit addresses meant to be refused, so partial deny lists fail too. */
+    @Test
+    public void testPartiallyInvalidDenyListFailsClosed() {
+        var policy = new RemoteAddressConnectorPolicy();
+        assertThrows(IllegalArgumentException.class, () -> policy.setDenyList("10.1.0.0/16,bogus"));
+    }
+
+    /** Dropping a malformed allow entry only narrows admission, so a partial allow list still restricts. */
+    @Test
+    public void testPartiallyInvalidAllowListStillRestricts() {
+        var policy = new RemoteAddressConnectorPolicy();
+        policy.setAllowList("10.0.0.0/8,bogus");
+        assertEquals(1, policy.getAllowListCount());
+        assertEquals(1, policy.getAllowListInvalidCount());
+        assertTrue(policy.allowed("10.1.2.3"));
+        assertFalse(policy.allowed("203.0.113.9"));
+    }
+
+    /** Blank is unset, not a configured-but-empty list. */
+    @Test
+    public void testBlankListsMeanNoRestriction() {
+        var policy = new RemoteAddressConnectorPolicy();
+        policy.setAllowList("  ");
+        policy.setDenyList("");
+        assertEquals(0, policy.getAllowListCount());
+        assertEquals(0, policy.getDenyListCount());
+        assertTrue(policy.allowed("203.0.113.9"));
+    }
+
+    /** An empty or comment-only file is configured but yields no entries, so it fails closed. */
+    @Test
+    public void testEmptyListFileFailsClosed() throws Exception {
+        var dir = Files.createDirectories(Path.of("target", "remote-address-server-policy-test"));
+        var file = Files.writeString(dir.resolve("empty-allow.txt"), "# no entries yet\n", StandardCharsets.UTF_8);
+        var policy = new RemoteAddressConnectorPolicy();
+        assertThrows(IllegalArgumentException.class, () -> policy.setAllowList("file:" + file.toAbsolutePath()));
+    }
+
+    /** A rejected update leaves the previous lists, counters and decisions in force. */
+    @Test
+    public void testRejectedUpdateKeepsPreviousConfiguration() {
+        var policy = new RemoteAddressConnectorPolicy();
+        policy.setAllowList("10.0.0.0/8");
+        policy.setDenyList("10.1.0.0/16");
+        assertThrows(IllegalArgumentException.class, () -> policy.setAllowList("10.0.0.0/33"));
+        assertThrows(IllegalArgumentException.class, () -> policy.setDenyList("10.2.0.0/16,bogus"));
+        assertEquals("10.0.0.0/8", policy.getAllowList());
+        assertEquals("10.1.0.0/16", policy.getDenyList());
+        assertEquals(1, policy.getAllowListCount());
+        assertEquals(1, policy.getDenyListCount());
+        assertEquals(0, policy.getAllowListInvalidCount());
+        assertEquals(0, policy.getDenyListInvalidCount());
+        assertTrue(policy.allowed("10.2.3.4"));
+        assertFalse("previous deny entry still applies", policy.allowed("10.1.2.3"));
+        assertFalse("previous allow list still restricts", policy.allowed("203.0.113.9"));
+    }
+
     @Test
     public void testBrokenFileReferenceFailsAtConfigurationTime() {
         var policy = new RemoteAddressConnectorPolicy();
