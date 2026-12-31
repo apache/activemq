@@ -141,6 +141,14 @@
           <compilerArgument>-proc:none</compilerArgument>
 	</configuration>
       </plugin>
+      <!-- Not run here: maven-bundle-plugin takes the archive configuration of this plugin (from the
+           Apache parent POM) only when the module declares it. Without it the manifest has no
+           Implementation-Version, and ActiveMQConnectionMetaData and the BrokerVersion attribute of
+           the broker MBean are null in OSGi. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-jar-plugin</artifactId>
+      </plugin>
       <plugin>
         <groupId>org.apache.felix</groupId>
         <artifactId>maven-bundle-plugin</artifactId>
