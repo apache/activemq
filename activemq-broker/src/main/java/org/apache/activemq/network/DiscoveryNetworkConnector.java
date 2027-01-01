@@ -163,6 +163,11 @@ public class DiscoveryNetworkConnector extends NetworkConnector implements Disco
                 bridge.start();
             } catch (Exception e) {
                 bridgeExceptionCounter.increment();
+                // Some discovery agents do not send a removal event on failure.
+                synchronized (bridges) {
+                    bridges.remove(uri, bridge);
+                    activeEvents.remove(uri, event);
+                }
                 ServiceSupport.dispose(localTransport);
                 ServiceSupport.dispose(remoteTransport);
                 LOG.warn("Could not start network bridge between: {} and: {} due to: {}", localURI, uri, e.getMessage());
@@ -190,8 +195,8 @@ public class DiscoveryNetworkConnector extends NetworkConnector implements Disco
             }
 
             // Only remove bridge if this is the active discovery event for the URL.
-            if (activeEvents.remove(uri, event)) {
-                synchronized (bridges) {
+            synchronized (bridges) {
+                if (activeEvents.remove(uri, event)) {
                     bridges.remove(uri);
                 }
             }
