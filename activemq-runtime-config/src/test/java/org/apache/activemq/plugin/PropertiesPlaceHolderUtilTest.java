@@ -50,6 +50,32 @@ public class PropertiesPlaceHolderUtilTest {
         assertLocationsLoaded("org.apache.activemq.spring.EncryptablePropertySourcesPlaceholderConfigurer");
     }
 
+    @Test
+    public void testEmptyLocation() throws Exception {
+        var properties = new Properties();
+        mergeLocations("<value/>", properties);
+        assertEquals(0, properties.size());
+    }
+
+    @Test
+    public void testEmptyLocationInList() throws Exception {
+        var file = folder.newFile();
+        Files.writeString(file.toPath(), "example=value\n");
+        var properties = new Properties();
+        mergeLocations("<list><value/><value>" + file.toURI() + "</value></list>", properties);
+        assertEquals("value", properties.getProperty("example"));
+    }
+
+    private void mergeLocations(String locations, Properties properties) throws Exception {
+        var xml = "<beans xmlns=\"http://www.springframework.org/schema/beans\">"
+            + "<bean class=\"org.springframework.beans.factory.config.PropertyPlaceholderConfigurer\">"
+            + "<property name=\"locations\">" + locations + "</property></bean></beans>";
+        var factory = DocumentBuilderFactory.newInstance();
+        factory.setNamespaceAware(true);
+        var document = factory.newDocumentBuilder().parse(new InputSource(new StringReader(xml)));
+        new PropertiesPlaceHolderUtil(properties).mergeProperties(document, properties, null);
+    }
+
     private void assertLocationsLoaded(String configurerClass) throws Exception {
         var file = folder.newFile();
         Files.writeString(file.toPath(), "activemq.username=system\nactivemq.password=manager\n");

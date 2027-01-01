@@ -118,7 +118,7 @@ public class PropertiesPlaceHolderUtil {
                                 NodeList values = beanPropElement.getElementsByTagNameNS("*", "value");
                                 for (int k = 0; k < values.getLength(); k++) {
                                     Node value = values.item(k);
-                                    resources.add(value.getFirstChild().getTextContent());
+                                    resources.add(value.getTextContent());
                                 }
                             } else if ("properties".equals(propertyName)) {
 
