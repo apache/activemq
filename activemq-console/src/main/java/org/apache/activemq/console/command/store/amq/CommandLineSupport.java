@@ -17,6 +17,7 @@
 package org.apache.activemq.console.command.store.amq;
 
 import java.util.ArrayList;
+import java.util.Locale;
 
 import org.apache.activemq.util.IntrospectionSupport;
 
@@ -112,7 +113,7 @@ public final class CommandLineSupport {
 
             // can I convert the next char to upper?
             if (name.length() > 0) {
-                rc += name.substring(0, 1).toUpperCase();
+                rc += name.substring(0, 1).toUpperCase(Locale.ROOT);
                 name = name.substring(1);
             }
 
